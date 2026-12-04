@@ -1,0 +1,769 @@
+#![cfg(windows)]
+
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::{self, Read, Write};
+use std::mem::{size_of, size_of_val};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
+use std::ptr::{null, null_mut};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON};
+use windows_sys::Win32::System::Threading::{
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+};
+
+struct Console(HPCON);
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        unsafe { ClosePseudoConsole(self.0) };
+    }
+}
+
+struct Shell {
+    process: OwnedHandle,
+    _console: Console,
+    input: io::PipeWriter,
+    output: mpsc::Receiver<Vec<u8>>,
+    pending: Vec<u8>,
+}
+
+impl Shell {
+    fn start(directory: &Path) -> Self {
+        Self::with_history(directory, OsStr::new(""))
+    }
+
+    fn with_history(directory: &Path, history_path: &OsStr) -> Self {
+        let (reader, input) = io::pipe().unwrap();
+        let (mut output, writer) = io::pipe().unwrap();
+        let mut console = 0;
+        let result = unsafe {
+            CreatePseudoConsole(
+                COORD { X: 120, Y: 30 },
+                reader.as_raw_handle(),
+                writer.as_raw_handle(),
+                0,
+                &mut console,
+            )
+        };
+        assert_eq!(result, 0);
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(count @ 1..) = output.read(&mut buffer) {
+                if sender.send(buffer[..count].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let console = Console(console);
+        drop(reader);
+        drop(writer);
+
+        let mut bytes = 0;
+        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes) };
+        let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+        let attributes = storage.as_mut_ptr().cast();
+        assert_ne!(
+            unsafe { InitializeProcThreadAttributeList(attributes, 1, 0, &mut bytes) },
+            0
+        );
+        let mut startup = STARTUPINFOEXW::default();
+        startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.lpAttributeList = attributes;
+        let binary = wide(Path::new(env!("CARGO_BIN_EXE_wbash")));
+        let mut command = OsString::from("\"");
+        command.push(env!("CARGO_BIN_EXE_wbash"));
+        command.push("\" --wbash-terminal-session");
+        let mut command: Vec<_> = command.encode_wide().chain([0]).collect();
+        let directory = wide(directory);
+        let mut variables: Vec<_> = std::env::vars_os()
+            .filter(|(name, _)| {
+                ![
+                    "HISTFILE",
+                    "HISTCONTROL",
+                    "HISTIGNORE",
+                    "HISTSIZE",
+                    "HISTFILESIZE",
+                ]
+                .iter()
+                .any(|variable| name.eq_ignore_ascii_case(variable))
+            })
+            .collect();
+        variables.push(("HISTFILE".into(), history_path.to_owned()));
+        variables.sort_by_cached_key(|(name, _)| name.to_ascii_uppercase());
+        let environment: Vec<_> = variables
+            .iter()
+            .flat_map(|(name, value)| {
+                name.encode_wide()
+                    .chain([u16::from(b'=')])
+                    .chain(value.encode_wide())
+                    .chain([0])
+            })
+            .chain([0])
+            .collect();
+        let mut info = PROCESS_INFORMATION::default();
+        let result = unsafe {
+            let updated = UpdateProcThreadAttribute(
+                attributes,
+                0,
+                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+                console.0 as *const _,
+                size_of_val(&console.0),
+                null_mut(),
+                null_mut(),
+            );
+            let result = if updated == 0 {
+                0
+            } else {
+                CreateProcessW(
+                    binary.as_ptr(),
+                    command.as_mut_ptr(),
+                    null(),
+                    null(),
+                    0,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                    environment.as_ptr().cast(),
+                    directory.as_ptr(),
+                    &startup.StartupInfo,
+                    &mut info,
+                )
+            };
+            let error = io::Error::last_os_error();
+            DeleteProcThreadAttributeList(attributes);
+            (result, error)
+        };
+        assert_ne!(result.0, 0, "{}", result.1);
+        drop(unsafe { OwnedHandle::from_raw_handle(info.hThread) });
+        Self {
+            process: unsafe { OwnedHandle::from_raw_handle(info.hProcess) },
+            _console: console,
+            input,
+            output: receiver,
+            pending: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, source: &str) {
+        self.input.write_all(source.as_bytes()).unwrap();
+    }
+
+    fn expect(&mut self, text: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(offset) = self
+                .pending
+                .windows(text.len())
+                .position(|window| window == text.as_bytes())
+            {
+                self.pending.drain(..offset + text.len());
+                return;
+            }
+            match self
+                .output
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(bytes) => self.pending.extend(bytes),
+                Err(error) => panic!(
+                    "expected {text:?}: {error}; output: {:?}",
+                    String::from_utf8_lossy(&self.pending)
+                ),
+            }
+        }
+    }
+
+    fn exit_code(&self) -> u32 {
+        let process = self.process.as_raw_handle();
+        let mut status = 0;
+        assert_eq!(
+            unsafe { WaitForSingleObject(process, 10_000) },
+            WAIT_OBJECT_0
+        );
+        assert_ne!(unsafe { GetExitCodeProcess(process, &mut status) }, 0);
+        status
+    }
+}
+
+#[test]
+fn history_is_listed_in_the_console_and_shared_across_sessions() {
+    let directory = tempfile::tempdir().unwrap();
+    let history = directory.path().join("历史 文件");
+    fs::write(&history, "echo previous\r\n").unwrap();
+    let mut first = Shell::with_history(directory.path(), history.as_os_str());
+    let mut second = Shell::with_history(directory.path(), history.as_os_str());
+    first.expect("wbash$");
+    second.expect("wbash$");
+    first.send("echo 中文\r");
+    first.expect("wbash$");
+    first.send("history 3 | cat\r");
+    first.expect("    1  echo previous");
+    first.expect("    2  echo 中文");
+    first.expect("    3  history 3 | cat");
+    first.expect("wbash$");
+    first.send("echo remembered\r");
+    first.expect("remembered");
+    first.expect("wbash$");
+    first.send("!!\r");
+    first.expect("remembered");
+    first.expect("wbash$");
+    first.send("!echo\r");
+    first.expect("remembered");
+    first.expect("wbash$");
+    first.send("echo '!!'\r");
+    first.expect("!!");
+    first.expect("wbash$");
+    second.send("echo second\r");
+    second.expect("wbash$");
+    first.send("exit\r");
+    second.send("exit\r");
+    assert_eq!(first.exit_code(), 0);
+    assert_eq!(second.exit_code(), 0);
+
+    let saved = fs::read_to_string(&history).unwrap();
+    assert_eq!(
+        saved
+            .lines()
+            .filter(|line| *line == "echo previous")
+            .count(),
+        1
+    );
+    assert!(saved.lines().any(|line| line == "echo 中文"));
+    assert_eq!(
+        saved
+            .lines()
+            .filter(|line| *line == "echo remembered")
+            .count(),
+        3
+    );
+    assert!(saved.lines().any(|line| line == "echo second"));
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        unsafe { TerminateProcess(self.process.as_raw_handle(), 1) };
+    }
+}
+
+#[test]
+fn loop_control_works_in_a_console_and_recovers_after_invalid_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("for item in first second third; do if test \"$item\" = first; then continue; fi; printf 'kept:%s\\n' \"$item\"; break; done\r");
+    shell.expect("kept:second");
+    shell.expect("wbash$");
+    shell.send("for item in once; do break bad; done\r");
+    shell.expect("break: bad: numeric argument required");
+    shell.expect("wbash$");
+    shell.send("printf 'previous:%s\\n' \"$?\"\r");
+    shell.expect("previous:128");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn case_selects_and_falls_through_in_a_console() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("touch marker; case x x) printf wrong;; esac\r");
+    shell.expect("invalid 'case' command");
+    shell.expect("wbash$");
+    assert!(!directory.path().join("marker").exists());
+    shell.send("case x in x) printf 'selected:%s\\n' x ;& skip) ;;& miss) printf wrong;; x) case y in y) printf 'nested:%s\\n' y;; esac;; esac\r");
+    shell.expect("selected:x");
+    shell.expect("nested:y");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn here_documents_read_body_lines_with_a_secondary_prompt() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("value='interactive body'\r");
+    shell.expect("wbash$");
+    shell.send("cat <<END\r");
+    shell.expect(">");
+    shell.send("$value\r");
+    shell.expect(">");
+    shell.send("END\r");
+    shell.expect("interactive body");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn here_strings_expand_input_words_in_a_console() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("value='interactive here string'\r");
+    shell.expect("wbash$");
+    shell.send("cat <<< \"$value\"\r");
+    shell.expect("interactive here string");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn read_prompts_on_console_input_and_sets_an_indexed_element() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("read -p \"$(printf 'value-%s> ' prompt)\" 'values[2]' > stdout.log\r");
+    shell.expect("value-prompt>");
+    shell.send("two words\r");
+    shell.expect("wbash$");
+    shell.send("printf 'stored:<%s>\\n' \"${values[2]}\"\r");
+    shell.expect("stored:<two words>");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+    assert!(
+        fs::read(directory.path().join("stdout.log"))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn ansi_c_quoted_words_expand_in_a_console() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("printf '<%s>\\n' $'\\101'\r");
+    shell.expect("<A>");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn array_star_preserves_elements_when_ifs_is_empty_in_a_console() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send(
+        "IFS=; values=(bob joe); set ${values[*]}; printf '%s:%s:%s\\n' \"$#\" \"$1\" \"$2\"\r",
+    );
+    shell.expect("2:bob:joe");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn function_keyword_definitions_work_in_a_console() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("function greet { printf '<%s>\\n' \"$1\"; }\r");
+    shell.expect("wbash$");
+    shell.send("greet 'two words'\r");
+    shell.expect("<two words>");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn function_keyword_if_bodies_work_in_a_console() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("function choose if [ \"$1\" = yes ]; then printf yes; else printf no; fi\r");
+    shell.expect("wbash$");
+    shell.send("choose yes; choose no\r");
+    shell.expect("yesno");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn incomplete_commands_read_more_lines_with_a_secondary_prompt() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("printf '<%s>\\n' 'continued\r");
+    shell.expect(">");
+    shell.send("quote'\r");
+    shell.expect("quote>");
+    shell.expect("wbash$");
+    shell.send("printf 'pipeline'\r");
+    shell.expect("wbash$");
+    shell.send("printf 'left' |\r");
+    shell.expect(">");
+    shell.send("cat\r");
+    shell.expect("left");
+    shell.expect("wbash$");
+    shell.send("if true; then\r");
+    shell.expect(">");
+    shell.send("printf 'compound'\r");
+    shell.expect(">");
+    shell.send("fi\r");
+    shell.expect("compound");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn arithmetic_commands_update_variables_and_keep_the_console_usable() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("count=0; (( count++ )); printf 'increment:%s:%s\\n' \"$count\" \"$?\"\r");
+    shell.expect("increment:1:1");
+    shell.expect("wbash$");
+    shell.send("(( 1/0 )); printf 'after:%s\\n' \"$?\"\r");
+    shell.expect("division by 0");
+    shell.expect("after:1");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn arithmetic_for_loops_run_in_the_console() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("total=0; for ((i=0; i<4; i++)); do ((total+=i)); done; printf 'loop:%s:%s\\n' \"$total\" \"$i\"\r");
+    shell.expect("loop:6:4");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn test_builtins_work_in_an_interactive_shell() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("present"), b"content").unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("test -t 0 && printf 'terminal-stdin=true\\n'; test -t 1 && printf 'terminal-stdout=true\\n'; test -t 2 && printf 'terminal-stderr=true\\n'; if test -f present && [ value = value ]; then printf 'condition=true\\n'; fi\r");
+    shell.expect("terminal-stdin=true");
+    shell.expect("terminal-stdout=true");
+    shell.expect("terminal-stderr=true");
+    shell.expect("condition=true");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn sourced_files_expand_interactive_aliases() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("alias.sh"), b"say\n").unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("alias say='printf \"%s-%s\\n\" alias expanded'\r");
+    shell.expect("wbash$");
+    shell.send("source alias.sh\r");
+    shell.expect("alias-expanded");
+    shell.expect("wbash$");
+    shell.send("source alias.sh | cat\r");
+    shell.expect("alias-expanded");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn expand_aliases_option_persists_across_interactive_commands() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("alias say='printf alias-enabled\\n'\r");
+    shell.expect("wbash$");
+    shell.send("shopt -u expand_aliases\r");
+    shell.expect("wbash$");
+    shell.send("say 2>/dev/null; printf 'disabled=%s\\n' \"$?\"\r");
+    shell.expect("disabled=127");
+    shell.expect("wbash$");
+    shell.send("shopt -s expand_aliases\r");
+    shell.expect("wbash$");
+    shell.send("say\r");
+    shell.expect("alias-enabled");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn globstar_option_persists_across_interactive_commands() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::create_dir_all(directory.path().join("tree/sub")).unwrap();
+    fs::write(directory.path().join("tree/top.txt"), b"").unwrap();
+    fs::write(directory.path().join("tree/sub/bottom.txt"), b"").unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("printf 'off=%s\\n' tree/**/*.txt\r");
+    shell.expect("off=tree/sub/bottom.txt");
+    shell.expect("wbash$");
+    shell.send("shopt -s globstar\r");
+    shell.expect("wbash$");
+    shell.send("printf 'on=%s\\n' tree/**/*.txt | cat\r");
+    shell.expect("on=tree/sub/bottom.txt");
+    shell.expect("on=tree/top.txt");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn nounset_reports_unbound_parameters_and_keeps_the_console_usable() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("set -u\r");
+    shell.expect("wbash$");
+    shell.send("printf '<%s>\\n' \"$missing\"\r");
+    shell.expect("missing: unbound variable");
+    shell.expect("wbash$");
+    shell.send("printf 'previous:%s\\n' \"$?\"\r");
+    shell.expect("previous:1");
+    shell.expect("wbash$");
+    shell.send("let missing && printf 'unexpected\\n'\r");
+    shell.expect("missing: unbound variable");
+    shell.expect("wbash$");
+    shell.send("printf 'after-let:%s\\n' \"$?\"\r");
+    shell.expect("after-let:1");
+    shell.expect("wbash$");
+    shell.send("set +u; printf 'recovered:<%s>\\n' \"$missing\"\r");
+    shell.expect("recovered:<>");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn sourced_files_expand_aliases_when_the_next_complete_command_is_read() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        directory.path().join("alias.sh"),
+        br#"say
+alias say='printf "%s-%s\n" second alias'; say
+if true; then
+    alias say='printf "%s-%s\n" third alias'
+    say
+fi
+say
+"#,
+    )
+    .unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("alias say='printf \"%s-%s\\n\" first alias'\r");
+    shell.expect("wbash$");
+    shell.send("source alias.sh\r");
+    shell.expect("first-alias");
+    shell.expect("first-alias");
+    shell.expect("second-alias");
+    shell.expect("third-alias");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+#[test]
+fn public_entry_reports_a_missing_command_string() {
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .arg("-c")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert!(result.stderr.starts_with(b"usage: wbash [-c command "));
+}
+
+#[test]
+fn more_pages_a_file_and_returns_to_the_shell() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        directory.path().join("pager rows"),
+        b"pager line one\npager line two\npager line three\npager line four\npager line five\n",
+    )
+    .unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("more -2 \"pager rows\"\r");
+    shell.expect("pager line two");
+    shell.send(" ");
+    shell.expect("pager line four");
+    shell.send("q");
+    shell.expect("wbash$");
+    shell.send("cat \"pager rows\" | more -2\r");
+    shell.expect("pager line two");
+    shell.send(" ");
+    shell.expect("pager line four");
+    shell.send("q");
+    shell.expect("wbash$");
+    shell.send("printf 'pager done %s\\n' ok\r");
+    shell.expect("pager done ok");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn less_pages_searches_and_reads_piped_input() {
+    let directory = tempfile::tempdir().unwrap();
+    let rows: String = (1..=100)
+        .map(|number| format!("pager row {number:03}\n"))
+        .collect();
+    fs::write(directory.path().join("pager rows"), rows).unwrap();
+    fs::write(directory.path().join("next file"), b"second page file\n").unwrap();
+
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("less -I \"pager rows\" \"next file\"\r");
+    shell.expect("pager row 029");
+    shell.send(" ");
+    shell.expect("pager row 058");
+    shell.send("b");
+    shell.expect("pager row 001");
+    shell.send("/PAGER ROW 090\r");
+    shell.expect("pager row 090");
+    shell.send(":n");
+    shell.expect("second page file");
+    shell.send(":p");
+    shell.expect("pager row 090");
+    shell.send("q");
+    shell.expect("wbash$");
+
+    shell.send("cat \"pager rows\" | less\r");
+    shell.expect("pager row 029");
+    shell.send("G");
+    shell.expect("pager row 100");
+    shell.send("g");
+    shell.expect("pager row 001");
+    shell.send("q");
+    shell.expect("wbash$");
+    shell.send("less +G \"pager rows\"\r");
+    shell.expect("pager row 100");
+    shell.send("q");
+    shell.expect("wbash$");
+    shell.send("less -F \"next file\"\r");
+    shell.expect("second page file");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn compressed_pagers_read_gzip_in_the_console() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = fs::File::create(directory.path().join("pager rows.gz")).unwrap();
+    let mut gzip = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+    for number in 1..=90 {
+        writeln!(gzip, "compressed row {number:03}").unwrap();
+    }
+    gzip.finish().unwrap();
+
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("zless \"pager rows.gz\"\r");
+    shell.expect("compressed row 029");
+    shell.send("/compressed row 080\r");
+    shell.expect("compressed row 080");
+    shell.send("q");
+    shell.expect("wbash$");
+
+    shell.send("cat \"pager rows.gz\" | zmore\r");
+    shell.expect("compressed row 029");
+    shell.send(" ");
+    shell.expect("compressed row 058");
+    shell.send("q");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn console_preserves_quotes_and_cwd_and_recovers_from_interruptions() {
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let directory = std::env::temp_dir().join(format!(
+        "wbash-console-{}-{}",
+        std::process::id(),
+        timestamp.as_nanos()
+    ));
+    let work = directory.join("child folder");
+    let logs = work.join("日志");
+    let log = logs.join("build log.txt");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(&log, b"first\nCentOS 8\n").unwrap();
+
+    let mut shell = Shell::start(&directory);
+    shell.expect("wbash$");
+    shell.send("cd \"child folder\"\r");
+    shell.expect("wbash$");
+    shell.send("cat \"日志\\build log.txt\" | grep -n \"CentOS\"\r");
+    shell.expect("2:CentOS 8");
+    shell.expect("wbash$");
+    shell.send(
+        "tac \"日志/build log.txt\" | fgrep -n \"CentOS 8\" && printf '<%s>\\n' conditional\r",
+    );
+    shell.expect("1:CentOS 8");
+    shell.expect("<conditional>");
+    shell.expect("wbash$");
+    shell.send("printf '<%s>\\n' \"$(head -n 1 \"日志\\build log.txt\")\"\r");
+    shell.expect("<first>");
+    shell.expect("wbash$");
+    shell.send("alias show='cat \"日志\\build log.txt\"'\r");
+    shell.expect("wbash$");
+    shell.send("show | grep -n CentOS\r");
+    shell.expect("2:CentOS 8");
+    shell.expect("wbash$");
+    shell.send("unalias show\r");
+    shell.expect("wbash$");
+
+    shell.send("echo \"discard this input");
+    shell.expect("discard this input");
+    shell.send("\u{3}");
+    shell.expect("wbash$");
+    shell.send("tail -n 1 -f \"日志\\build log.txt\" | cat\r");
+    shell.expect("CentOS 8");
+    shell.send("\u{3}");
+    shell.expect("wbash$");
+    shell.send(
+        "printf '<%s>\\n' \"$(cat missing-substitution-marker; tail -n 1 -f \"日志\\build log.txt\")\"\r",
+    );
+    shell.expect("cat: missing-substitution-marker:");
+    shell.send("\u{3}");
+    shell.expect("wbash$");
+    shell.send("printf '<%s>\\n' \"$?\" \"\"\r");
+    shell.expect("<130>");
+    shell.expect("<>");
+    shell.expect("wbash$");
+    shell.send("exit 1 2\r");
+    shell.expect("exit: too many arguments");
+    shell.expect("wbash$");
+    shell.send("exit \"$?\"\r");
+    assert_eq!(shell.exit_code(), 1);
+    drop(shell);
+    fs::remove_file(log).unwrap();
+    fs::remove_dir(logs).unwrap();
+    fs::remove_dir(work).unwrap();
+    fs::remove_dir(directory).unwrap();
+}

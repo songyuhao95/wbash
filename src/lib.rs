@@ -1,0 +1,432 @@
+mod aliases;
+mod awk;
+mod checksum;
+mod children;
+mod cmp;
+mod compression;
+mod cpio;
+mod diff;
+mod external;
+mod file_management;
+mod file_modes;
+mod file_type;
+mod files;
+mod glob;
+mod grep;
+mod hexdump;
+mod history;
+mod iconv;
+mod install;
+mod interactive;
+mod less;
+mod line_endings;
+mod locate;
+mod pager;
+mod pipeline;
+mod printf;
+mod regex_tools;
+mod rename;
+mod rev;
+mod search;
+mod sed;
+mod shell;
+mod shell_arithmetic;
+mod shell_builtins;
+mod shell_state;
+#[cfg(windows)]
+mod stat;
+mod storage;
+mod strings;
+mod tar;
+mod text;
+mod tree;
+mod type_builtin;
+mod upstream;
+mod whereis;
+mod which;
+#[cfg(windows)]
+mod windows_acl;
+#[cfg(windows)]
+mod windows_attributes;
+#[cfg(windows)]
+mod windows_metadata;
+#[cfg(windows)]
+mod windows_permissions;
+#[cfg(windows)]
+mod windows_sync;
+mod xxd;
+mod zip_archive;
+mod zipinfo;
+
+use std::ffi::{OsStr, OsString};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::{env, process};
+
+use crate::shell_state::{Invocation, ShellState, has_session_builtin};
+
+pub fn main() {
+    process::exit(run(false));
+}
+
+#[doc(hidden)]
+pub fn test_driver() {
+    process::exit(run(true));
+}
+
+fn run(test_driver: bool) -> i32 {
+    let mut arguments = env::args_os();
+    let argv_zero = arguments.next();
+    let executable = env::current_exe()
+        .ok()
+        .or_else(|| argv_zero.as_ref().map(Into::into));
+    let arguments: Vec<_> = arguments.collect();
+    if let [flag, command, operands @ ..] = arguments.as_slice()
+        && flag == pipeline::BUILTIN_FLAG
+    {
+        return command.to_str().map_or(127, |name| {
+            if grep::handles(name) {
+                pipeline::grep(name, operands)
+            } else if let Some(utility) = builtin(name) {
+                pipeline::utility(utility, operands)
+            } else {
+                upstream::resolve(name)
+                    .map_or(127, |utility| upstream::run(name, utility, operands))
+            }
+        });
+    }
+    if let [flag, program, snapshot, operands @ ..] = arguments.as_slice()
+        && flag == pipeline::SESSION_BUILTIN_FLAG
+        && let Some(program) = program
+            .to_str()
+            .filter(|program| has_session_builtin(program))
+    {
+        return with_state(snapshot, |state| {
+            pipeline::run_session_builtin_worker(program, operands, state)
+        });
+    }
+    if let [
+        flag,
+        snapshot,
+        status,
+        loop_depth,
+        expand_aliases,
+        operands @ ..,
+    ] = arguments.as_slice()
+        && flag == pipeline::SOURCE_FLAG
+    {
+        let Some(status) = status.to_str().and_then(|value| value.parse().ok()) else {
+            return 2;
+        };
+        let Some(loop_depth) = loop_depth.to_str().and_then(|value| value.parse().ok()) else {
+            return 2;
+        };
+        return with_state(snapshot, |state| {
+            pipeline::run_source_worker(operands, status, loop_depth, expand_aliases == "1", state)
+        });
+    }
+    if let [flag, source, snapshot, status, loop_depth] = arguments.as_slice()
+        && matches!(
+            flag.to_str(),
+            Some(
+                pipeline::SUBSTITUTION_FLAG | pipeline::STAGE_FLAG | pipeline::EXPANSION_STAGE_FLAG
+            )
+        )
+    {
+        let Some(status) = status.to_str().and_then(|value| value.parse().ok()) else {
+            return 2;
+        };
+        let Some(loop_depth) = loop_depth.to_str().and_then(|value| value.parse().ok()) else {
+            return 2;
+        };
+        return with_state(snapshot, |state| {
+            source.to_str().map_or(2, |source| {
+                if flag == pipeline::SUBSTITUTION_FLAG {
+                    interactive::substitute(source, status, state, loop_depth)
+                } else {
+                    let mode = if flag == pipeline::EXPANSION_STAGE_FLAG {
+                        pipeline::RunMode::CommandString
+                    } else {
+                        pipeline::RunMode::Worker
+                    };
+                    pipeline::run_script(source, status, state, mode, loop_depth)
+                }
+            })
+        });
+    }
+    let entry = executable
+        .as_deref()
+        .and_then(Path::file_stem)
+        .and_then(OsStr::to_str)
+        .unwrap_or("wbash")
+        .to_ascii_lowercase();
+
+    if entry != "wbash" {
+        if grep::handles(&entry) {
+            return pipeline::grep(&entry, &arguments);
+        }
+        if let Some(utility) = builtin(&entry) {
+            return pipeline::standalone(&entry, utility, &arguments);
+        }
+        if let Some(utility) = upstream::resolve(&entry) {
+            return upstream::run(&entry, utility, &arguments);
+        }
+    }
+
+    if test_driver && let [flag, source] = arguments.as_slice() {
+        if flag == "-c" {
+            return source.to_str().map_or(2, |source| {
+                interactive::execute(source, 0, &mut ShellState::default())
+            });
+        }
+        if flag == "--wbash-test-session" {
+            return source.to_str().map_or(2, interactive::execute_session);
+        }
+    }
+    match arguments.as_slice() {
+        [] => interactive::launch(),
+        #[cfg(windows)]
+        [flag] if flag == interactive::SESSION_FLAG => interactive::console_session(),
+        [flag, source, operands @ ..] if flag == "-c" => {
+            let (name, parameters) = operands.split_first().map_or_else(
+                || (OsStr::new("wbash"), &[][..]),
+                |(name, parameters)| (name.as_os_str(), parameters),
+            );
+            let mut state = ShellState {
+                invocation: Invocation::new(name, parameters),
+                ..ShellState::default()
+            };
+            let Some(source) = source.to_str() else {
+                eprintln!("wbash: command text is not valid Unicode");
+                return 2;
+            };
+            execute_noninteractive(source, &mut state, true, None)
+        }
+        [flag, parameters @ ..] if flag == "-s" => run_stdin_script(parameters),
+        [flag, script, parameters @ ..] if flag == "--" => run_script(script, parameters),
+        [script, parameters @ ..] if !script.as_encoded_bytes().starts_with(b"-") => {
+            run_script(script, parameters)
+        }
+        _ => {
+            eprintln!(
+                "usage: wbash [-c command [name [argument ...]] | -s [argument ...] | [--] script [argument ...]]"
+            );
+            2
+        }
+    }
+}
+
+fn run_stdin_script(parameters: &[OsString]) -> i32 {
+    let mut source = String::new();
+    if let Err(error) = std::io::stdin().read_to_string(&mut source) {
+        eprintln!("wbash: -s: {error}");
+        return 2;
+    }
+    let mut state = ShellState {
+        invocation: Invocation::new(OsStr::new("wbash"), parameters),
+        ..ShellState::default()
+    };
+    execute_noninteractive(&source, &mut state, false, None)
+}
+
+fn run_script(script: &OsStr, parameters: &[OsString]) -> i32 {
+    let path = files::windows_path(script);
+    let source = std::fs::metadata(&path).and_then(|metadata| {
+        if metadata.is_dir() {
+            return Err(std::io::ErrorKind::IsADirectory.into());
+        }
+        std::fs::read_to_string(&path)
+    });
+    match source {
+        Ok(source) => {
+            let mut state = ShellState {
+                invocation: Invocation::new(script, parameters),
+                ..ShellState::default()
+            };
+            execute_noninteractive(&source, &mut state, false, Some(script))
+        }
+        Err(error) => {
+            eprintln!("wbash: {}: {error}", script.to_string_lossy());
+            if error.kind() == std::io::ErrorKind::NotFound {
+                127
+            } else {
+                126
+            }
+        }
+    }
+}
+
+fn execute_noninteractive(
+    source: &str,
+    state: &mut ShellState,
+    command_string: bool,
+    source_name: Option<&OsStr>,
+) -> i32 {
+    state.initialize_bash(source_name);
+    if let Some(startup) = env::var_os("BASH_ENV")
+        && let Ok(startup) = std::fs::read_to_string(files::windows_path(&startup))
+    {
+        interactive::execute_noninteractive(&startup, state, false);
+    }
+    interactive::execute_noninteractive(source, state, command_string)
+}
+
+fn with_state(snapshot: &OsStr, run: impl FnOnce(&mut ShellState) -> i32) -> i32 {
+    match ShellState::from_snapshot(snapshot) {
+        Ok(mut state) => run(&mut state),
+        Err(error) => {
+            eprintln!("wbash: cannot load shell state: {error}");
+            1
+        }
+    }
+}
+
+type Utility = fn(&[OsString], &mut dyn Read, &mut dyn Write, &mut dyn Write) -> i32;
+
+fn has_utility(name: &str) -> bool {
+    grep::handles(name) || builtin(name).is_some() || upstream::resolve(name).is_some()
+}
+
+fn builtin(command: &str) -> Option<Utility> {
+    match command {
+        "cat" => Some(files::cat),
+        "hexdump" => Some(hexdump::hexdump),
+        "strings" => Some(strings::strings),
+        "xxd" => Some(xxd::xxd),
+        "install" => Some(install::install),
+        "file" => Some(file_type::file),
+        "cmp" => Some(cmp::cmp),
+        "gzip" => Some(|args, input, output, errors| {
+            compression::run("gzip", args, input, output, errors)
+        }),
+        "gunzip" => Some(|args, input, output, errors| {
+            compression::run("gunzip", args, input, output, errors)
+        }),
+        "zcat" => Some(|args, input, output, errors| {
+            compression::run("zcat", args, input, output, errors)
+        }),
+        "zgrep" => Some(compression::zgrep),
+        "bzip2" => Some(|args, input, output, errors| {
+            compression::run("bzip2", args, input, output, errors)
+        }),
+        "bunzip2" => Some(|args, input, output, errors| {
+            compression::run("bunzip2", args, input, output, errors)
+        }),
+        "bzcat" => Some(|args, input, output, errors| {
+            compression::run("bzcat", args, input, output, errors)
+        }),
+        "xz" => {
+            Some(|args, input, output, errors| compression::run("xz", args, input, output, errors))
+        }
+        "unxz" => Some(|args, input, output, errors| {
+            compression::run("unxz", args, input, output, errors)
+        }),
+        "xzcat" => Some(|args, input, output, errors| {
+            compression::run("xzcat", args, input, output, errors)
+        }),
+        "tar" => Some(tar::tar),
+        "cpio" => Some(cpio::cpio),
+        "zip" => Some(zip_archive::zip),
+        "unzip" => Some(zip_archive::unzip),
+        "zipinfo" => Some(zipinfo::zipinfo),
+        "which" => Some(which::which),
+        "whereis" => Some(whereis::whereis),
+        "locate" => Some(locate::locate),
+        "updatedb" => Some(locate::updatedb),
+        "rename" => Some(rename::rename),
+        "dos2unix" => Some(line_endings::dos2unix),
+        "iconv" => Some(iconv::iconv),
+        "unix2dos" => Some(line_endings::unix2dos),
+        "tree" => Some(tree::tree),
+        #[cfg(windows)]
+        "stat" => Some(stat::stat),
+        #[cfg(windows)]
+        "chmod" => Some(|args, _, output, errors| windows_permissions::chmod(args, output, errors)),
+        #[cfg(windows)]
+        "chown" => Some(|args, _, output, errors| {
+            windows_permissions::ownership("chown", args, output, errors)
+        }),
+        #[cfg(windows)]
+        "chgrp" => Some(|args, _, output, errors| {
+            windows_permissions::ownership("chgrp", args, output, errors)
+        }),
+        #[cfg(windows)]
+        "chattr" => Some(|args, _, output, errors| {
+            windows_attributes::flags("chattr", args, output, errors)
+        }),
+        #[cfg(windows)]
+        "lsattr" => Some(|args, _, output, errors| {
+            windows_attributes::flags("lsattr", args, output, errors)
+        }),
+        #[cfg(windows)]
+        "getfacl" => {
+            Some(|args, _, output, errors| windows_acl::run("getfacl", args, output, errors))
+        }
+        #[cfg(windows)]
+        "setfacl" => {
+            Some(|args, _, output, errors| windows_acl::run("setfacl", args, output, errors))
+        }
+        #[cfg(windows)]
+        "getfattr" => Some(|args, _, output, errors| {
+            windows_attributes::xattr("getfattr", args, output, errors)
+        }),
+        #[cfg(windows)]
+        "setfattr" => Some(|args, _, output, errors| {
+            windows_attributes::xattr("setfattr", args, output, errors)
+        }),
+        #[cfg(windows)]
+        "shred" => Some(|args, _, output, errors| windows_sync::shred(args, output, errors)),
+        #[cfg(windows)]
+        "sync" => Some(|args, _, output, errors| windows_sync::sync(args, output, errors)),
+        "rev" => Some(rev::rev),
+        "head" => Some(files::head),
+        "tail" => Some(files::tail),
+        "sed" => Some(sed::sed),
+        "awk" => Some(awk::awk),
+        "cut" => Some(text::cut),
+        "sort" => Some(text::sort),
+        "uniq" => Some(text::uniq),
+        "wc" => Some(text::wc),
+        "tr" => Some(text::tr),
+        "tee" => Some(text::tee),
+        "find" => Some(search::find),
+        "xargs" => Some(search::xargs),
+        "cd" => Some(shell_builtins::cd),
+        "pwd" => Some(shell_builtins::pwd),
+        "echo" => Some(shell_builtins::echo),
+        ":" | "true" => Some(shell_builtins::no_op),
+        "false" => Some(shell_builtins::false_command),
+        "export" => Some(shell_builtins::export),
+        "test" => Some(shell_builtins::test),
+        "[" => Some(shell_builtins::bracket),
+        "printf" => Some(printf::printf),
+        "ls" => Some(file_management::ls),
+        "ll" => Some(ll),
+        "touch" => Some(file_management::touch),
+        "mkdir" => Some(file_management::mkdir),
+        "rmdir" => Some(file_management::rmdir),
+        "cp" => Some(file_management::cp),
+        "mv" => Some(file_management::mv),
+        "rm" => Some(file_management::rm),
+        "du" => Some(storage::du),
+        "df" => Some(storage::df),
+        "diff" => Some(diff::diff),
+        "sdiff" => Some(diff::sdiff),
+        "diff3" => Some(diff::diff3),
+        "patch" => Some(diff::patch),
+        "sum" => Some(checksum::sum),
+        _ => None,
+    }
+}
+
+fn ll(
+    arguments: &[OsString],
+    input: &mut dyn Read,
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> i32 {
+    let arguments = std::iter::once("-l".into())
+        .chain(arguments.iter().cloned())
+        .collect::<Vec<_>>();
+    file_management::ls(&arguments, input, output, errors)
+}

@@ -1,0 +1,302 @@
+use std::io::{self, IsTerminal, Write};
+#[cfg(windows)]
+use std::process::Command;
+
+use crate::{aliases::Aliases, children, pipeline, shell, shell_state::ShellState};
+
+#[cfg(windows)]
+pub const SESSION_FLAG: &str = "--wbash-terminal-session";
+
+#[cfg(windows)]
+pub fn launch() -> i32 {
+    use std::time::{Duration, Instant};
+
+    let result = std::env::current_exe().and_then(|executable| {
+        if let Ok(directory) = std::env::current_dir()
+            && let Ok(mut terminal) = Command::new("wt.exe")
+                .args(["--window", "new", "new-tab", "--startingDirectory"])
+                .arg(directory)
+                .arg(&executable)
+                .arg(SESSION_FLAG)
+                .spawn()
+        {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            loop {
+                match terminal.try_wait() {
+                    Ok(Some(status)) if status.success() => return Ok(()),
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Ok(None) => return Ok(()),
+                    _ => break,
+                }
+            }
+        }
+        children::spawn_console(&executable, &[SESSION_FLAG.into()])
+    });
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("wbash: cannot open a console session: {error}");
+            1
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn launch() -> i32 {
+    console_session()
+}
+
+pub fn console_session() -> i32 {
+    if !io::stdin().is_terminal() {
+        eprintln!("wbash: interactive mode requires a terminal");
+        return 1;
+    }
+    if let Err(error) = children::attach_interrupt() {
+        eprintln!("wbash: cannot handle interrupt: {error}");
+        return 1;
+    }
+
+    let mut state = ShellState::default();
+    state.initialize_bash(None);
+    if let Err(error) = state.history.load() {
+        eprintln!("wbash: cannot read history: {error}");
+    }
+    let status = read_commands(&mut state);
+    if let Err(error) = state.history.save() {
+        eprintln!("wbash: cannot save history: {error}");
+    }
+    status
+}
+
+fn read_commands(state: &mut ShellState) -> i32 {
+    let mut status = 0;
+    loop {
+        if let Err(error) = write!(io::stderr().lock(), "wbash$ ") {
+            eprintln!("wbash: cannot write prompt: {error}");
+            return 1;
+        }
+        let source = match read_line() {
+            Ok(Some(source)) => source,
+            Ok(None) => return status,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                eprintln!();
+                status = 130;
+                continue;
+            }
+            Err(error) => {
+                eprintln!("wbash: cannot read command: {error}");
+                return 1;
+            }
+        };
+
+        children::clear_interrupt();
+        let mut source = source.trim_end_matches(['\r', '\n']).to_owned();
+        let mut incomplete = false;
+        loop {
+            let no_aliases = Aliases::default();
+            let aliases = if state.shopt_enabled("expand_aliases") {
+                &state.aliases
+            } else {
+                &no_aliases
+            };
+            let parse_result =
+                shell::commands_with_extglob(&source, aliases, state.shopt_enabled("extglob"));
+            let Some(error) = parse_result
+                .err()
+                .filter(|error| shell::needs_more_input(error))
+            else {
+                break;
+            };
+            if let Err(error) = write!(io::stderr().lock(), "> ") {
+                eprintln!("wbash: cannot write prompt: {error}");
+                return 1;
+            }
+            match read_line() {
+                Ok(Some(line)) => {
+                    source.push('\n');
+                    source.push_str(line.trim_end_matches(['\r', '\n']));
+                }
+                Ok(None) => {
+                    eprintln!("wbash: {error}");
+                    status = 2;
+                    incomplete = true;
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    eprintln!();
+                    status = 130;
+                    incomplete = true;
+                    break;
+                }
+                Err(error) => {
+                    eprintln!("wbash: cannot read here-document: {error}");
+                    return 1;
+                }
+            }
+        }
+        if incomplete {
+            continue;
+        }
+        let result = execute_line(&source, status, state);
+        status = result.status;
+        if result.exit {
+            return status;
+        }
+        if children::interrupted() {
+            eprintln!();
+        }
+    }
+}
+
+pub fn execute(source: &str, status: i32, state: &mut ShellState) -> i32 {
+    state.initialize_bash(None);
+    run_parsed(
+        shell::commands_with_extglob(source, &Aliases::default(), state.shopt_enabled("extglob")),
+        status,
+        state,
+        0,
+        pipeline::RunMode::CommandString,
+    )
+}
+
+pub fn execute_noninteractive(source: &str, state: &mut ShellState, command_string: bool) -> i32 {
+    state.initialize_bash(None);
+    let mode = if command_string {
+        pipeline::RunMode::CommandString
+    } else {
+        pipeline::RunMode::Script
+    };
+    pipeline::run_script(source, 0, state, mode, 0)
+}
+
+pub fn substitute(source: &str, status: i32, state: &mut ShellState, loop_depth: usize) -> i32 {
+    run_parsed(
+        shell::substitution_commands(source, &state.aliases, state.shopt_enabled("extglob")),
+        status,
+        state,
+        loop_depth,
+        pipeline::RunMode::Worker,
+    )
+}
+
+pub fn execute_session(source: &str) -> i32 {
+    let mut state = ShellState::default();
+    state.initialize_bash(None);
+    let mut status = 0;
+    for line in source.lines() {
+        let outcome = execute_line(line, status, &mut state);
+        status = outcome.status;
+        if outcome.exit {
+            break;
+        }
+    }
+    status
+}
+
+fn execute_line(source: &str, status: i32, state: &mut ShellState) -> pipeline::Outcome {
+    let source = match state.history.expand(source) {
+        Ok(source) => source,
+        Err(event) => {
+            state.history.record(source);
+            eprintln!("wbash: {event}: event not found");
+            return pipeline::Outcome {
+                status: 1,
+                exit: false,
+            };
+        }
+    };
+    state.history.record(&source);
+    if !state.shopt.contains("expand_aliases") && !state.disabled_shopt.contains("expand_aliases") {
+        state.shopt.insert("expand_aliases".to_owned());
+    }
+    let no_aliases = Aliases::default();
+    let aliases = if state.shopt_enabled("expand_aliases") {
+        &state.aliases
+    } else {
+        &no_aliases
+    };
+    let status =
+        match shell::commands_with_extglob(&source, aliases, state.shopt_enabled("extglob")) {
+            Ok(commands) if commands.is_empty() => status,
+            Ok(commands) => {
+                return pipeline::run(commands, status, state, pipeline::RunMode::Interactive, 0);
+            }
+            Err(error) => {
+                eprintln!("wbash: {error}");
+                2
+            }
+        };
+    pipeline::Outcome {
+        status,
+        exit: false,
+    }
+}
+
+fn run_parsed(
+    commands: Result<Vec<shell::Pipeline>, &'static str>,
+    status: i32,
+    state: &mut ShellState,
+    loop_depth: usize,
+    mode: pipeline::RunMode,
+) -> i32 {
+    match commands {
+        Ok(commands) => pipeline::run(commands, status, state, mode, loop_depth).status,
+        Err(error) => {
+            eprintln!("wbash: {error}");
+            2
+        }
+    }
+}
+
+#[cfg(windows)]
+fn read_line() -> io::Result<Option<String>> {
+    use std::ptr::null;
+    use windows_sys::Win32::Foundation::{ERROR_OPERATION_ABORTED, GetLastError, SetLastError};
+    use windows_sys::Win32::System::Console::{GetStdHandle, ReadConsoleW, STD_INPUT_HANDLE};
+
+    const CTRL_Z: u16 = 0x1a;
+    let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    let mut buffer = [0u16; 1024];
+    let mut line = Vec::new();
+    loop {
+        let mut count = 0;
+        let (read, error) = unsafe {
+            SetLastError(0);
+            let read = ReadConsoleW(
+                input,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+                &mut count,
+                null(),
+            );
+            (read, GetLastError())
+        };
+        if error == ERROR_OPERATION_ABORTED {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if read == 0 {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        line.extend_from_slice(&buffer[..count as usize]);
+        if count == 0 || line.ends_with(&[u16::from(b'\n')]) {
+            break;
+        }
+    }
+    if line.is_empty() || line.first() == Some(&CTRL_Z) {
+        Ok(None)
+    } else {
+        String::from_utf16(&line)
+            .map(Some)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+}
+
+#[cfg(not(windows))]
+fn read_line() -> io::Result<Option<String>> {
+    let mut line = String::new();
+    io::stdin()
+        .read_line(&mut line)
+        .map(|count| (count != 0).then_some(line))
+}
