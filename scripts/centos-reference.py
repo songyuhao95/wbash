@@ -4048,24 +4048,34 @@ def compare(guest, shell_driver, package, output):
                 if case.public_stdin is not None
                 else {"stdin": subprocess.DEVNULL}
             )
-            native = subprocess.run(
-                invocation, cwd=directory, env=environment,
-                capture_output=True, timeout=case.timeout, **native_input
-            )
+            try:
+                native = subprocess.run(
+                    invocation, cwd=directory, env=environment,
+                    capture_output=True, timeout=case.timeout, **native_input
+                )
+                native_status = native.returncode
+                native_stdout = native.stdout
+                native_stderr = native.stderr
+            except subprocess.TimeoutExpired as error:
+                native_status = None
+                native_stdout = error.stdout or b""
+                native_stderr = (error.stderr or b"") + (
+                    f"\nnative command timed out after {case.timeout} seconds\n"
+                ).encode()
             state = "".join("1" if (directory / name).exists() else "0" for name in case.presence)
             expected_state = "".join("1" if present else "0" for present in case.presence.values())
             status, stdout, stderr, guest_state = guest[case.name]
             passed = bool(
-                case.status == native.returncode
+                case.status == native_status
                 and status == (case.reference_status if case.reference_status is not None else case.status)
-                and diagnostics_match(case, stderr, native.stderr)
+                and diagnostics_match(case, stderr, native_stderr)
                 and expected_state == state == guest_state
                 and (
                     stdout == b"bash\n0\n" and native.stdout == b"wbash\n0\n"
                     if case.name == "public-command-default-name"
                     else stdout.replace(b"<bash>", b"<wbash>") == native.stdout
                     if case.name == "public-stdin-script"
-                    else platform_checks(case, stdout, native.stdout, directory)
+                    else platform_checks(case, stdout, native_stdout, directory)
                 )
             )
             report[case.name] = {
@@ -4077,7 +4087,7 @@ def compare(guest, shell_driver, package, output):
                     else case.windows or case.source
                 ),
                 "centos": describe(status, stdout, stderr, guest_state),
-                "windows": describe(native.returncode, native.stdout, native.stderr, state),
+                "windows": describe(native_status, native_stdout, native_stderr, state),
             }
         finally:
             shutil.rmtree(temp, ignore_errors=True)
@@ -4104,6 +4114,11 @@ def upstream_bash_tests(archive_path):
         raise ValueError(f"Expected the GNU Bash 4.4 release archive, got SHA-256 {digest}")
     explicit_group_files = {
         "appendop": ["appendop.tests", "appendop.right", "appendop1.sub", "appendop2.sub"],
+        "arith": [
+            "arith.tests",
+            "arith.right",
+            *(f"arith{index}.sub" for index in range(1, 8)),
+        ],
         "rhs-exp": ["rhs-exp.tests", "rhs-exp.right", "rhs-exp1.sub"],
         "tilde2": ["tilde2.tests", "tilde2.right"],
         "attr": ["attr.tests", "attr.right", "attr1.sub", "attr2.sub"],
@@ -4171,7 +4186,7 @@ def upstream_bash_tests(archive_path):
         ],
 
     }
-    helper_groups = {"rhs-exp", "tilde2", "mapfile"}
+    helper_groups = {"rhs-exp", "tilde2", "mapfile", "arith"}
     gnu_helper = (
         b"""recho() {
   recho_index=1
@@ -4399,7 +4414,7 @@ zecho() {
     ] + [
         public_invocation(
             f"upstream-run-{group}", f"./run-{group}", files=files, exact_stderr=True,
-            timeout=60 if group == "dollars" else 30 if group == "arith-for" else 15,
+            timeout=60 if group == "dollars" else 30,
             status=1 if group == "array" else 0,
             presence={f"{group}.output": group == "array"},
             environment={

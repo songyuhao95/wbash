@@ -8,8 +8,8 @@ wbash 用 Rust 和 Win32 在 Windows x64 上原生实现 Bash。兼容基准是 
 
 | 验收项 | 当前结果 |
 | --- | --- |
-| 固定 CentOS 全量差分矩阵 | 839/840 通过（`acl-named` 环境 ACL 受限） |
-| GNU Bash 4.4 默认 79 组 | 已登记 31 组，全部通过 |
+| 固定 CentOS 全量差分矩阵 | 840/841 通过（`acl-named` 环境 ACL 受限） |
+| GNU Bash 4.4 默认 79 组 | 已登记 32 组，全部通过 |
 | Windows x64 release 串行测试 | 360 通过 / 0 失败（entry 250，ConPTY 24，其余分散在各集成测试） |
 | 数组定向 / 别名定向测试 | 68 / 4 通过 |
 | 手动性能基准 | 1 项，未运行 |
@@ -57,7 +57,7 @@ wbash 用 Rust 和 Win32 在 Windows x64 上原生实现 Bash。兼容基准是 
 | `src/upstream.rs`、`Cargo.toml`、`Cargo.lock` | 工具注册与锁定的 Rust 依赖（uutils Coreutils、`awk-rs`）；`sed`、`grep`、`regex_tools` 有各自模块。 |
 | `tests/`、`scripts/` | 发布入口、ConPTY、字节流、外部进程、文件与工具回归，以及打包、参考矩阵和字符类生成脚本。 |
 
-重点能力现状：调用与控制流、展开（参数、`IFS`、波浪号、大括号、路径名、命令、算术、ANSI-C 引用、here-document、here-string）、变量与数组（标量、只读、整数属性、索引/关联数组、`declare -p`、`local`/`declare -g`）、内建与选项（`source`、`eval`、`let`、`test`、`[[`、`alias`、`type`、`read`、`unset`、`readonly`、`declare`、`trap` 基础、`getopts`、`mapfile`/`readarray`、`shopt` 的 9 个选项、`set -f` 的 noglob）、目录状态（`PWD`/`OLDPWD`/`cd -`）、执行（管道、基础重定向、数字描述符、异步列表与 `wait`）。详见下节缺口。
+重点能力现状：调用与控制流、展开（参数、`IFS`、波浪号、大括号、路径名、命令、算术、ANSI-C 引用、here-document、here-string）、变量与数组（标量、只读、整数属性、`RANDOM`、索引/关联数组、`declare -p`、`local`/`declare -g`）、内建与选项（`source`、`eval`、`let`、`test`、`[[`、`alias`、`type`、`read`、`unset`、`readonly`、`declare`、`trap` 基础、`getopts`、`mapfile`/`readarray`、`shopt` 的 9 个选项、`set -f` 的 noglob）、目录状态（`PWD`/`OLDPWD`/`cd -`）、执行（管道、基础重定向、数字描述符、异步列表与 `wait`）。详见下节缺口。
 
 差分默认 `LC_ALL=C`；显式 C/POSIX locale 按字节处理，`C.UTF-8` 使用 Unicode 字符和固定 CentOS 的字符类与大小写映射。ANSI-C 八进制/十六进制转义保留原始字节。重定向目标 `/dev/null` 在 Windows 映射为 `NUL`；`stat` 投影文件 ID 与 SID，`chmod`/`getfacl`/`setfacl`/`getfattr`/`setfattr` 映射到 Windows ACL、属性和命名数据流。
 
@@ -115,11 +115,11 @@ GNU 组登记位置：`scripts/centos-reference.py` 的 `explicit_group_files`�
 
 ## 7. GNU 组进度与路线图
 
-已登记并通过固定客体差分的 31 组：`alias`、`appendop`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`getopts`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`mapfile`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`precedence`、`rhs-exp`、`strip`、`tilde2`。
+已登记并通过固定客体差分的 32 组：`alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`getopts`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`mapfile`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`precedence`、`rhs-exp`、`strip`、`tilde2`。
 
-规格与决策记录在 GitHub：决策图 [#28](https://github.com/songyuhao95/wbash/issues/28)、总规格 [#32](https://github.com/songyuhao95/wbash/issues/32)、Windows 平台 [#31](https://github.com/songyuhao95/wbash/issues/31)、循环 [#39](https://github.com/songyuhao95/wbash/issues/39)、`case` [#40](https://github.com/songyuhao95/wbash/issues/40)。剩余 48 组按改造量分桶（详见历史分析，当前仓库不保留 `target/` 内的路线图文件）：
+规格与决策记录在 GitHub：决策图 [#28](https://github.com/songyuhao95/wbash/issues/28)、总规格 [#32](https://github.com/songyuhao95/wbash/issues/32)、Windows 平台 [#31](https://github.com/songyuhao95/wbash/issues/31)、循环 [#39](https://github.com/songyuhao95/wbash/issues/39)、`case` [#40](https://github.com/songyuhao95/wbash/issues/40)。剩余 47 组按改造量分桶（详见历史分析，当前仓库不保留 `target/` 内的路线图文件）：
 
-- **夹具/接线为主（约 7 组）**：`arith`、`posixexp`、`posixexp2`、`quote` 等。先试跑 `run-<group>`，多数可能已能通过，只需登记与 helper；`iquote`、`nquote5` 已按此路径完成。
+- **夹具/接线为主（约 6 组）**：`posixexp`、`posixexp2`、`quote` 等。先试跑 `run-<group>`，多数可能已能通过，只需登记与 helper；`iquote`、`nquote5` 已按此路径完成。
 - **小修复（约 24 组）**：`cond`、`cprint`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`func`、`glob-test`、`globstar`、`heredoc`、`ifs-posix`、`intl`、`more-exp`、`posixpat`、`printf`、`read`、`redir`、`set-e`、`shopt`、`test`、`tilde`、`type`、`vredir` 等。
 - **大特性（约 17 组）**：`builtins`、`comsub-posix`、`coproc`、`dbg-support`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`jobs`、`lastpipe`、`nameref`、`new-exp`、`posix2`、`posixpipe`、`rsh`、`set-x`、`trap`、`varenv` 等。
 
@@ -133,7 +133,7 @@ GNU 组登记位置：`scripts/centos-reference.py` 的 `explicit_group_files`�
 2. **非 0/1/2 描述符**：数字描述符 `3<`、`3>`、`N>&M` 已接入内建且 `mapfile` 组通过；`{fd}>` 动态描述符分配、向外部子进程传递 0/1/2 之外描述符仍未实现，阻塞 `redir`/`vredir`/`coproc`/`new-exp` 等组。
 3. **Shell 选项引擎**：`set -o` 目前只接受 `nounset`、`allexport`、`posix`；`PIPESTATUS`、`pipefail`、`xtrace`、`restricted`、`lastpipe` 尚无实现；`shopt` 只有 9 个选项。它决定 `set-e`、`set-x`、`posix2`、`shopt`、`lastpipe`、`rsh`、`trap` 等组。
 
-建议的下一批（一组一批或 3 个同类小组合并成批）：`posixexp`、`posixexp2`、`quote`（共用 POSIX 模式 `${...}` 扫描语义），之后 `arith`。再往后按“共享前置能力”优先级推进：先 `{fd}>`/描述符继承，再 Shell 选项引擎，再 `coproc`/`jobs`/`trap` 等大特性。
+建议的下一批（一组一批或 3 个同类小组合并成批）：`posixexp`、`posixexp2`、`quote`（共用 POSIX 模式 `${...}` 扫描语义）。再往后按“共享前置能力”优先级推进：先 `{fd}>`/描述符继承，再 Shell 选项引擎，再 `coproc`/`jobs`/`trap` 等大特性。
 
 ## 8. 已知缺口
 
@@ -145,7 +145,7 @@ GNU 组登记位置：`scripts/centos-reference.py` 的 `explicit_group_files`�
 
 ## 9. 最近验证记录
 
-2026-12-10 完整复跑：Windows release 串行 360 项通过、1 项因沙箱 ACL 权限失败（`sed_in_place_keeps_a_protected_windows_dacl`，`setfacl` 报 `os error 5`）；固定 CentOS 全量矩阵 839/840，唯一失败 `acl-named` 同样受 ACL 权限限制；GNU 默认 79 组登记 31 组且全部通过（新增 `dollars`）；113/113 原名发布入口匹配（SHA-256 `652b1310fe0f1eb60941bee8688c641cb5e88f055b739a0d152e97b893cc006e`）；fmt 与 Clippy 干净。本批修复 `${parameter@Q}` 转换符、`$@`/`$*` 空字段保留与 `:+`/`:=` 展开时序、非空白 IFS 尾分隔符字段边界，并修正 `iquote` 中“未引用默认词包含带引号位置参数列表”的空字段保留；这些改动同时让 `dollars` 夹具差分归零。
+2026-12-10 完整复跑：Windows release 串行 361 项通过、0 失败；固定 CentOS 全量矩阵 840/841，唯一失败 `acl-named` 受 ACL 权限限制；GNU 默认 79 组登记 32 组且全部通过（新增 `arith`）；113/113 原名发布入口匹配（SHA-256 `bb409c8585a4174a1525ed93dacf81be1ff88b1cf17dec5f1bbcd23e1e8b5008`）；fmt 与 Clippy 干净。本批实现 Bash 4.4 的 `RANDOM` Park–Miller 序列与赋值重置、算术表达式赋值左值时序（`a[n]=++n`）、算术诊断文本/错误 token 与脚本位置前缀，并把算术展开错误与算术命令错误的继续执行语义分开；`arith` 组差分归零并登记，矩阵仍仅剩 `acl-named` 环境受限。
 
 ## 10. 接手第一步
 

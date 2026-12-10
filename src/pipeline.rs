@@ -245,7 +245,7 @@ impl Streams {
             };
             let location = matches!(
                 program,
-                "declare" | "local" | "typeset" | "readonly" | "unset" | "getopts"
+                "declare" | "local" | "typeset" | "readonly" | "unset" | "getopts" | "let"
             )
             .then(|| {
                 session
@@ -1413,7 +1413,12 @@ fn run_case(compound: CaseCommand, streams: &mut Streams, session: &mut Session<
     })();
     match result {
         Ok(status) => status,
-        Err(error) if UnboundParameter::is(&error) => session.expansion_error(streams, &error),
+        Err(error)
+            if UnboundParameter::is(&error)
+                || crate::shell_arithmetic::ArithmeticSyntaxError::is(&error) =>
+        {
+            session.expansion_error(streams, &error)
+        }
         Err(error) => {
             if is_readonly_error(&error) {
                 session.runtime_diagnostic(streams, &error);
@@ -1891,7 +1896,7 @@ impl<'a> Session<'a> {
         }
         if crate::shell_arithmetic::ArithmeticSyntaxError::is(error) {
             self.expansion_diagnostic(streams, error);
-            self.discard_input = true;
+            self.discard_input = !self.expansion_in_pipeline;
             return 1;
         }
         if error
@@ -2176,14 +2181,7 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
     }
 
     fn arithmetic(&mut self, expression: &str) -> io::Result<i64> {
-        let result = crate::shell_arithmetic::evaluate(expression, self.session.state);
-        if result
-            .as_ref()
-            .is_err_and(|error| !UnboundParameter::is(error))
-        {
-            self.session.discard_input = true;
-        }
-        result
+        crate::shell_arithmetic::evaluate(expression, self.session.state)
     }
 
     fn fail_expansion(&mut self, message: String) -> io::Error {
@@ -2680,7 +2678,20 @@ fn start(
                         session.runtime_diagnostic(&mut streams, &error);
                         1
                     }
-                    Err(error) => return expansion_failed(&mut streams, error, session),
+                    Err(error) if UnboundParameter::is(&error) => {
+                        return expansion_failed(&mut streams, error, session);
+                    }
+                    Err(error) => {
+                        let error = if crate::shell_arithmetic::ArithmeticSyntaxError::is(&error) {
+                            crate::shell_arithmetic::ArithmeticSyntaxError::prefixed_error(
+                                &error, "((: ",
+                            )
+                        } else {
+                            error
+                        };
+                        session.expansion_diagnostic(&streams, &error);
+                        1
+                    }
                 }
             }
             crate::shell::CompoundCommand::FunctionDefinition { name, body } => {

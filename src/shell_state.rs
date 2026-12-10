@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -158,6 +159,10 @@ pub struct ShellState {
     pub(crate) background_jobs: Vec<BackgroundJob>,
     #[serde(skip)]
     pub(crate) next_job_id: usize,
+    #[serde(skip)]
+    pub(crate) random_seed: Cell<i64>,
+    #[serde(skip)]
+    pub(crate) last_random_value: Cell<i32>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -719,6 +724,9 @@ impl ShellState {
             return;
         }
         self.bash_arrays_initialized = true;
+        if self.random_seed.get() == 0 {
+            self.random_seed.set(1);
+        }
         if std::env::var_os("POSIXLY_CORRECT").is_some() {
             self.posix = true;
         }
@@ -829,9 +837,45 @@ impl ShellState {
         current
     }
 
+    fn brand_random(&self) -> i32 {
+        let mut seed = self.random_seed.get();
+        if seed == 0 {
+            seed = 123_459_876;
+        }
+        let high = seed / 127_773;
+        let low = seed % 127_773;
+        seed = 16807 * low - 2836 * high;
+        self.random_seed.set(seed);
+        (seed & 32767) as i32
+    }
+
+    fn random_number(&self) -> i32 {
+        loop {
+            let value = self.brand_random();
+            if value != self.last_random_value.get() {
+                self.last_random_value.set(value);
+                return value;
+            }
+        }
+    }
+
+    pub(crate) fn seed_random(&self, value: &str) {
+        let digits: String = value
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        let seed = digits.parse::<u64>().unwrap_or(0);
+        self.random_seed.set(seed as i64);
+        self.last_random_value.set(0);
+    }
+
     pub fn variable(&self, name: &str) -> Option<OsString> {
         let name = self.resolve_reference(name);
         let name = name.as_str();
+        if name == "RANDOM" {
+            return Some(OsString::from(self.random_number().to_string()));
+        }
         match self.binding(name) {
             Some(binding) => {
                 if let Some(values) = &binding.associative {
@@ -1035,6 +1079,9 @@ impl ShellState {
             self.assignment_value(scope, name, value)?
         };
         let posix_enabled = name == "POSIXLY_CORRECT" && !value.is_empty();
+        if name == "RANDOM" {
+            self.seed_random(&value);
+        }
         let allexport = self.allexport;
         let binding = self.binding_mut_at(scope, name);
         if let Some(values) = &mut binding.associative {
@@ -1492,7 +1539,7 @@ impl ShellState {
             "cd" => crate::shell_builtins::cd_in_session(self, arguments, output, errors),
             "declare" | "local" | "typeset" => self.declare(arguments, output, &mut diagnostics),
             "read" => self.read(arguments, input, input_is_terminal, errors),
-            "let" => self.let_arithmetic(arguments, errors)?,
+            "let" => self.let_arithmetic(arguments, location, errors)?,
             "export" => self.export(arguments, output, errors),
             "readonly" => self.mark_readonly(arguments, output, &mut diagnostics),
             "unset" => self.unset(arguments, &mut diagnostics),
@@ -2486,12 +2533,24 @@ impl ShellState {
     fn let_arithmetic(
         &mut self,
         arguments: &[OsString],
+        location: Option<(&OsStr, usize)>,
         errors: &mut dyn Write,
     ) -> Result<i32, UnboundParameter> {
         let mut result = 0;
+        let prefix = location
+            .map(|(name, line)| {
+                format!(
+                    "{}: line {line}: ",
+                    shell_text::to_native(name).to_string_lossy()
+                )
+            })
+            .unwrap_or_default();
         for argument in arguments {
             let Some(expression) = argument.to_str() else {
-                let _ = writeln!(errors, "let: arithmetic expression is not valid Unicode");
+                let _ = writeln!(
+                    errors,
+                    "{prefix}let: arithmetic expression is not valid Unicode"
+                );
                 return Ok(1);
             };
             match crate::shell_arithmetic::evaluate(expression, self) {
@@ -2499,7 +2558,7 @@ impl ShellState {
                 Err(error) => match error.downcast::<UnboundParameter>() {
                     Ok(error) => return Err(error),
                     Err(error) => {
-                        let _ = writeln!(errors, "let: {error}");
+                        let _ = writeln!(errors, "{prefix}let: {error}");
                         return Ok(1);
                     }
                 },

@@ -10,6 +10,14 @@ impl ArithmeticSyntaxError {
     pub(crate) fn is(error: &io::Error) -> bool {
         error.get_ref().is_some_and(|source| source.is::<Self>())
     }
+
+    pub(crate) fn prefixed_error(error: &io::Error, prefix: &str) -> io::Error {
+        io::Error::other(Self(format!("{prefix}{error}")))
+    }
+
+    fn diagnostic(message: String) -> io::Error {
+        io::Error::other(Self(message))
+    }
 }
 
 impl std::fmt::Display for ArithmeticSyntaxError {
@@ -29,9 +37,25 @@ pub fn evaluate(source: &str, state: &mut ShellState) -> io::Result<i64> {
         {
             error
         } else {
-            io::Error::other(format!("{source}: {error}"))
+            ArithmeticSyntaxError::diagnostic(format!("{}: {error}", source.trim_start()))
         }
     })
+}
+
+struct SyntaxFailure {
+    message: &'static str,
+    token: Option<String>,
+    prefix_with_token: bool,
+}
+
+impl SyntaxFailure {
+    fn new(message: &'static str, token: Option<String>) -> Self {
+        Self {
+            message,
+            token,
+            prefix_with_token: false,
+        }
+    }
 }
 
 fn evaluate_value(
@@ -43,38 +67,44 @@ fn evaluate_value(
     if source.trim().is_empty() {
         return Ok(0);
     }
-    let tokens = tokenize(source).map_err(|error| syntax_error(source, error, None))?;
+    let tokens = tokenize(source).map_err(|failure| syntax_failure(source, failure))?;
     let mut parser = Parser {
         tokens: &tokens,
         last_token_source: "",
     };
-    let expression = parser.expression(1, 0).map_err(|error| {
-        if error == "arithmetic operand expected" {
-            syntax_error(
-                source,
+    let expression = parser
+        .expression(1, 0)
+        .map_err(|failure| syntax_failure(source, failure))?;
+    if let Some(lexeme) = parser.tokens.first() {
+        let failure = if matches!(lexeme.token, Token::Operator("++" | "--")) {
+            SyntaxFailure::new(
                 "syntax error: operand expected",
-                Some(parser.last_token_source),
+                Some(lexeme.remaining_source[1..].to_owned()),
             )
         } else {
-            syntax_error(source, error, None)
-        }
-    })?;
-    if let Some(lexeme) = parser.tokens.first() {
-        return Err(syntax_error(
-            source,
-            "syntax error in expression",
-            Some(lexeme.remaining_source),
-        ));
+            SyntaxFailure::new(
+                "syntax error in expression",
+                Some(lexeme.remaining_source.to_owned()),
+            )
+        };
+        return Err(syntax_failure(source, failure));
     }
-    expression.evaluate(state, variables, depth)
+    expression.evaluate(state, variables, depth, source)
 }
 
-fn syntax_error(source: &str, message: &str, token: Option<&str>) -> io::Error {
-    let mut diagnostic = format!("{}: {message}", source.trim_start());
-    if let Some(token) = token {
+fn syntax_failure(source: &str, failure: SyntaxFailure) -> io::Error {
+    if failure.prefix_with_token {
+        let token = failure.token.as_deref().unwrap_or_default();
+        return ArithmeticSyntaxError::diagnostic(format!(
+            "{token}: {} (error token is \"{token}\")",
+            failure.message
+        ));
+    }
+    let mut diagnostic = format!("{}: {}", source.trim_start(), failure.message);
+    if let Some(token) = failure.token {
         diagnostic.push_str(&format!(" (error token is \"{token}\")"));
     }
-    io::Error::other(ArithmeticSyntaxError(diagnostic))
+    ArithmeticSyntaxError::diagnostic(diagnostic)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,7 +119,7 @@ struct Lexeme<'src> {
     remaining_source: &'src str,
 }
 
-fn tokenize(mut source: &str) -> Result<Vec<Lexeme<'_>>, &'static str> {
+fn tokenize(mut source: &str) -> Result<Vec<Lexeme<'_>>, SyntaxFailure> {
     const OPERATORS: &[&str] = &[
         "<<=", ">>=", "**", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=",
         "*=", "/=", "%=", "&=", "^=", "|=", "+", "-", "*", "/", "%", "<", ">", "!", "~", "&", "^",
@@ -99,7 +129,7 @@ fn tokenize(mut source: &str) -> Result<Vec<Lexeme<'_>>, &'static str> {
     while let Some(&first) = source.trim_start().as_bytes().first() {
         source = source.trim_start();
         if tokens.len() == 1024 {
-            return Err("arithmetic expression too long");
+            return Err(SyntaxFailure::new("arithmetic expression too long", None));
         }
         let (token, size) = if first.is_ascii_digit() {
             let end = source
@@ -108,7 +138,13 @@ fn tokenize(mut source: &str) -> Result<Vec<Lexeme<'_>>, &'static str> {
                     !byte.is_ascii_alphanumeric() && !matches!(byte, b'_' | b'@' | b'#')
                 })
                 .unwrap_or(source.len());
-            (Token::Number(number(&source[..end])?), end)
+            let text = &source[..end];
+            let value = number(text).map_err(|message| SyntaxFailure {
+                message,
+                token: Some(text.to_owned()),
+                prefix_with_token: true,
+            })?;
+            (Token::Number(value), end)
         } else if first.is_ascii_alphabetic() || first == b'_' {
             let end = source
                 .bytes()
@@ -118,7 +154,10 @@ fn tokenize(mut source: &str) -> Result<Vec<Lexeme<'_>>, &'static str> {
         } else if let Some(&operator) = OPERATORS.iter().find(|op| source.starts_with(**op)) {
             (Token::Operator(operator), operator.len())
         } else {
-            return Err("invalid arithmetic token");
+            return Err(SyntaxFailure::new(
+                "syntax error: operand expected",
+                Some(source.to_owned()),
+            ));
         };
         tokens.push(Lexeme {
             token,
@@ -131,11 +170,11 @@ fn tokenize(mut source: &str) -> Result<Vec<Lexeme<'_>>, &'static str> {
 
 fn number(text: &str) -> Result<i64, &'static str> {
     let (base, digits) = if let Some((base, digits)) = text.split_once('#') {
-        let base = base
-            .parse::<u32>()
-            .ok()
-            .filter(|base| (2..=64).contains(base))
-            .ok_or("invalid arithmetic base")?;
+        let base = match base.parse::<u32>() {
+            Ok(0) => return Err("invalid number"),
+            Ok(base) if (2..=64).contains(&base) => base,
+            _ => return Err("invalid arithmetic base"),
+        };
         (base, digits)
     } else if let Some(digits) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         (16, digits)
@@ -143,7 +182,7 @@ fn number(text: &str) -> Result<i64, &'static str> {
         (if text.starts_with('0') { 8 } else { 10 }, text)
     };
     if digits.is_empty() {
-        return Err("missing arithmetic digits");
+        return Ok(0);
     }
     digits.bytes().try_fold(0_i64, |value, byte| {
         let digit = match byte {
@@ -152,10 +191,10 @@ fn number(text: &str) -> Result<i64, &'static str> {
             b'A'..=b'Z' => byte - b'A' + if base <= 36 { 10 } else { 36 },
             b'@' => 62,
             b'_' => 63,
-            _ => return Err("invalid arithmetic digit"),
+            _ => return Err("invalid number"),
         };
         if u32::from(digit) >= base {
-            return Err("value too great for arithmetic base");
+            return Err("value too great for base");
         }
         Ok(value
             .wrapping_mul(i64::from(base))
@@ -170,8 +209,8 @@ enum Expression<'a> {
     Grouped(Box<Self>),
     Unary(&'static str, Box<Self>),
     Update(Target<'a>, i64, bool),
-    Binary(&'static str, Box<Self>, Box<Self>),
-    Assignment(Target<'a>, &'static str, Box<Self>),
+    Binary(&'static str, Box<Self>, Box<Self>, &'a str),
+    Assignment(Target<'a>, &'static str, Box<Self>, &'a str),
     Select(Box<Self>, Box<Self>, Box<Self>),
 }
 
@@ -202,43 +241,112 @@ impl<'src> Parser<'_, 'src> {
         Some(lexeme.token)
     }
 
-    fn expect(&mut self, operator: &'static str) -> Result<(), &'static str> {
-        if self.take() == Some(Token::Operator(operator)) {
-            Ok(())
-        } else {
-            Err("missing delimiter in arithmetic expression")
+    fn expect(&mut self, operator: &'static str) -> Result<(), SyntaxFailure> {
+        if self.peek() == Some(Token::Operator(operator)) {
+            self.take();
+            return Ok(());
         }
+        let message = match operator {
+            ")" => "missing `)'",
+            ":" => "`:' expected for conditional expression",
+            _ => "missing delimiter in arithmetic expression",
+        };
+        Err(SyntaxFailure::new(
+            message,
+            Some(self.last_token_source.to_owned()),
+        ))
     }
 
-    fn expression(&mut self, minimum: u8, depth: usize) -> Result<Expression<'src>, &'static str> {
+    fn expression(&mut self, minimum: u8, depth: usize) -> Result<Expression<'src>, SyntaxFailure> {
         if depth == 128 {
-            return Err("arithmetic expression nested too deeply");
+            return Err(SyntaxFailure::new(
+                "arithmetic expression nested too deeply",
+                None,
+            ));
         }
         let mut left = self.operand(depth)?;
         while let Some(Token::Operator(operator)) = self.peek() {
+            if matches!(operator, "++" | "--") {
+                let sign = if operator == "++" { "+" } else { "-" };
+                self.take();
+                if self.last_token_source.len() > 1 {
+                    self.last_token_source = &self.last_token_source[1..];
+                }
+                let right = if self.peek() == Some(Token::Operator(sign)) {
+                    self.take();
+                    if let Some(Token::Name(name)) = self.peek() {
+                        self.take();
+                        Expression::Update(self.target(name, depth)?, increment(operator), false)
+                    } else {
+                        Expression::Unary(
+                            sign,
+                            Box::new(Expression::Unary(
+                                sign,
+                                Box::new(self.expression(15, depth + 1)?),
+                            )),
+                        )
+                    }
+                } else {
+                    Expression::Unary(sign, Box::new(self.expression(15, depth + 1)?))
+                };
+                left = Expression::Binary(sign, Box::new(left), Box::new(right), "");
+                continue;
+            }
             let precedence = precedence(operator);
             if precedence < minimum {
                 break;
             }
             self.take();
             if operator == "?" {
+                if let Some(Token::Operator(":")) = self.peek() {
+                    let token = self
+                        .tokens
+                        .first()
+                        .map(|lexeme| lexeme.remaining_source.to_owned());
+                    return Err(SyntaxFailure::new("expression expected", token));
+                }
                 let yes = self.expression(1, depth + 1)?;
                 self.expect(":")?;
-                let no = self.expression(precedence, depth + 1)?;
+                let colon_source = self.last_token_source.to_owned();
+                let no = match self.expression(precedence, depth + 1) {
+                    Ok(no) => no,
+                    Err(failure) if failure.message == "syntax error: operand expected" => {
+                        return Err(SyntaxFailure::new(
+                            "expression expected",
+                            Some(colon_source),
+                        ));
+                    }
+                    Err(failure) => return Err(failure),
+                };
                 left = Expression::Select(Box::new(left), Box::new(yes), Box::new(no));
             } else if precedence == 2 {
-                let target = left.into_target()?;
+                let Some(target) = left.into_target() else {
+                    return Err(SyntaxFailure::new(
+                        "attempted assignment to non-variable",
+                        Some(self.last_token_source.to_owned()),
+                    ));
+                };
+                let right_source = self
+                    .tokens
+                    .first()
+                    .map(|lexeme| lexeme.remaining_source)
+                    .unwrap_or_default();
                 let right = self.expression(precedence, depth + 1)?;
-                left = Expression::Assignment(target, operator, Box::new(right));
+                left = Expression::Assignment(target, operator, Box::new(right), right_source);
             } else {
+                let right_source = self
+                    .tokens
+                    .first()
+                    .map(|lexeme| lexeme.remaining_source)
+                    .unwrap_or_default();
                 let right = self.expression(precedence + u8::from(operator != "**"), depth + 1)?;
-                left = Expression::Binary(operator, Box::new(left), Box::new(right));
+                left = Expression::Binary(operator, Box::new(left), Box::new(right), right_source);
             }
         }
         Ok(left)
     }
 
-    fn operand(&mut self, depth: usize) -> Result<Expression<'src>, &'static str> {
+    fn operand(&mut self, depth: usize) -> Result<Expression<'src>, SyntaxFailure> {
         Ok(match self.take() {
             Some(Token::Number(value)) => Expression::Number(value),
             Some(Token::Name(name)) => {
@@ -249,16 +357,34 @@ impl<'src> Parser<'_, 'src> {
                 };
                 if let Some(Token::Operator(operator @ ("++" | "--"))) = self.peek() {
                     self.take();
-                    Expression::Update(expression.into_target()?, increment(operator), true)
+                    let Some(target) = expression.into_target() else {
+                        return Err(SyntaxFailure::new(
+                            "attempted assignment to non-variable",
+                            Some(self.last_token_source.to_owned()),
+                        ));
+                    };
+                    Expression::Update(target, increment(operator), true)
                 } else {
                     expression
                 }
             }
             Some(Token::Operator(operator @ ("++" | "--"))) => {
-                let Some(Token::Name(name)) = self.take() else {
-                    return Err("arithmetic variable required");
-                };
-                Expression::Update(self.target(name, depth)?, increment(operator), false)
+                if let Some(Token::Name(name)) = self.peek() {
+                    self.take();
+                    Expression::Update(self.target(name, depth)?, increment(operator), false)
+                } else {
+                    let sign = if operator == "++" { "+" } else { "-" };
+                    if self.last_token_source.len() > 1 {
+                        self.last_token_source = &self.last_token_source[1..];
+                    }
+                    Expression::Unary(
+                        sign,
+                        Box::new(Expression::Unary(
+                            sign,
+                            Box::new(self.expression(15, depth + 1)?),
+                        )),
+                    )
+                }
             }
             Some(Token::Operator(operator @ ("+" | "-" | "!" | "~"))) => {
                 Expression::Unary(operator, Box::new(self.expression(15, depth + 1)?))
@@ -268,11 +394,16 @@ impl<'src> Parser<'_, 'src> {
                 self.expect(")")?;
                 Expression::Grouped(Box::new(nested))
             }
-            _ => return Err("arithmetic operand expected"),
+            _ => {
+                return Err(SyntaxFailure::new(
+                    "syntax error: operand expected",
+                    Some(self.last_token_source.to_owned()),
+                ));
+            }
         })
     }
 
-    fn target(&mut self, name: &'src str, depth: usize) -> Result<Target<'src>, &'static str> {
+    fn target(&mut self, name: &'src str, depth: usize) -> Result<Target<'src>, SyntaxFailure> {
         if self.peek() == Some(Token::Operator("[")) {
             self.take();
             let index = self.expression(1, depth + 1)?;
@@ -309,11 +440,11 @@ fn increment(operator: &str) -> i64 {
 }
 
 impl<'a> Expression<'a> {
-    fn into_target(self) -> Result<Target<'a>, &'static str> {
+    fn into_target(self) -> Option<Target<'a>> {
         match self {
-            Self::Variable(name) => Ok(Target::Variable(name)),
-            Self::ArrayElement(name, index) => Ok(Target::ArrayElement(name, index)),
-            _ => Err("arithmetic variable required"),
+            Self::Variable(name) => Some(Target::Variable(name)),
+            Self::ArrayElement(name, index) => Some(Target::ArrayElement(name, index)),
+            _ => None,
         }
     }
 
@@ -322,21 +453,24 @@ impl<'a> Expression<'a> {
         state: &mut ShellState,
         variables: &mut Vec<String>,
         depth: usize,
+        source: &str,
     ) -> io::Result<i64> {
         if depth == 512 {
-            return Err(io::Error::other("arithmetic expression nested too deeply"));
+            return Err(ArithmeticSyntaxError::diagnostic(
+                "arithmetic expression nested too deeply".to_owned(),
+            ));
         }
         let depth = depth + 1;
         Ok(match self {
             Self::Number(value) => *value,
             Self::Variable(name) => read_variable(name, state, variables, depth)?,
             Self::ArrayElement(name, index) => {
-                let index = index.evaluate(state, variables, depth)?;
+                let index = index.evaluate(state, variables, depth, source)?;
                 read_array_element(name, index, state, variables, depth)?
             }
-            Self::Grouped(expression) => expression.evaluate(state, variables, depth)?,
+            Self::Grouped(expression) => expression.evaluate(state, variables, depth, source)?,
             Self::Unary(operator, expression) => {
-                let value = expression.evaluate(state, variables, depth)?;
+                let value = expression.evaluate(state, variables, depth, source)?;
                 match *operator {
                     "+" => value,
                     "-" => value.wrapping_neg(),
@@ -346,45 +480,59 @@ impl<'a> Expression<'a> {
                 }
             }
             Self::Update(target, delta, postfix) => {
-                let target = resolve_target(target, state, variables, depth)?;
+                let target = resolve_target(target, state, variables, depth, source)?;
                 let old = read_target(&target, state, variables, depth)?;
                 let new = old.wrapping_add(*delta);
                 write_target(&target, new, state)?;
                 if *postfix { old } else { new }
             }
-            Self::Assignment(target, operator, right) => {
-                let target = resolve_target(target, state, variables, depth)?;
-                let old = if *operator == "=" {
-                    0
+            Self::Assignment(target, operator, right, right_source) => {
+                if *operator == "=" {
+                    let value = right.evaluate(state, variables, depth, source)?;
+                    let target = resolve_target(target, state, variables, depth, source)?;
+                    write_target(&target, value, state)?;
+                    value
                 } else {
-                    read_target(&target, state, variables, depth)?
-                };
-                let right = right.evaluate(state, variables, depth)?;
-                let value = if *operator == "=" {
-                    right
-                } else {
-                    binary(operator.strip_suffix('=').unwrap(), old, right)
-                        .map_err(io::Error::other)?
-                };
-                write_target(&target, value, state)?;
-                value
+                    let target = resolve_target(target, state, variables, depth, source)?;
+                    let old = read_target(&target, state, variables, depth)?;
+                    let right = right.evaluate(state, variables, depth, source)?;
+                    let value = binary(operator.strip_suffix('=').unwrap(), old, right).map_err(
+                        |message| {
+                            syntax_failure(
+                                source,
+                                SyntaxFailure::new(message, Some((*right_source).to_owned())),
+                            )
+                        },
+                    )?;
+                    write_target(&target, value, state)?;
+                    value
+                }
             }
-            Self::Binary(operator, left, right) => {
-                let left = left.evaluate(state, variables, depth)?;
+            Self::Binary(operator, left, right, right_source) => {
+                let left = left.evaluate(state, variables, depth, source)?;
                 match *operator {
                     "&&" if left == 0 => 0,
                     "||" if left != 0 => 1,
-                    _ => binary(operator, left, right.evaluate(state, variables, depth)?)
-                        .map_err(io::Error::other)?,
+                    _ => binary(
+                        operator,
+                        left,
+                        right.evaluate(state, variables, depth, source)?,
+                    )
+                    .map_err(|message| {
+                        syntax_failure(
+                            source,
+                            SyntaxFailure::new(message, Some((*right_source).to_owned())),
+                        )
+                    })?,
                 }
             }
             Self::Select(condition, yes, no) => {
-                let selected = if condition.evaluate(state, variables, depth)? != 0 {
+                let selected = if condition.evaluate(state, variables, depth, source)? != 0 {
                     yes
                 } else {
                     no
                 };
-                selected.evaluate(state, variables, depth)?
+                selected.evaluate(state, variables, depth, source)?
             }
         })
     }
@@ -395,12 +543,13 @@ fn resolve_target<'a>(
     state: &mut ShellState,
     variables: &mut Vec<String>,
     depth: usize,
+    source: &str,
 ) -> io::Result<ResolvedTarget<'a>> {
     match target {
         Target::Variable(name) => Ok(ResolvedTarget::Variable(name)),
         Target::ArrayElement(name, index) => Ok(ResolvedTarget::ArrayElement(
             name,
-            index.evaluate(state, variables, depth)?,
+            index.evaluate(state, variables, depth, source)?,
         )),
     }
 }
@@ -448,7 +597,7 @@ fn read_variable(
         None if state.nounset => return Err(UnboundParameter::error(name)),
         None => return Ok(0),
     };
-    if variables.len() == 64 || variables.iter().any(|variable| variable == name) {
+    if variables.len() == 64 {
         return Err(io::Error::other("expression recursion level exceeded"));
     }
     variables.push(name.to_owned());
@@ -472,7 +621,7 @@ fn read_array_element(
         }
         return Ok(0);
     };
-    if variables.len() == 64 || variables.iter().any(|variable| variable == &key) {
+    if variables.len() == 64 {
         return Err(io::Error::other("expression recursion level exceeded"));
     }
     variables.push(key);

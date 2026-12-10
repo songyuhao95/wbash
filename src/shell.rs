@@ -3876,9 +3876,9 @@ fn tokenize_in_mode(
             && quote == Quote::Unquoted
             && aliases.command_position
             && source[position..].starts_with("((")
+            && let Ok(end) = arithmetic_command_end(source, position + 2)
         {
-            let end = arithmetic_command_end(source, position + 2)?;
-            let expression = source[position + 2..end].trim().to_owned();
+            let expression = source[position + 2..end].trim_start().to_owned();
             aliases.advance(position);
             aliases.operator();
             tokens.push(Token::ArithmeticCommand(expression));
@@ -3896,7 +3896,6 @@ fn tokenize_in_mode(
             && for_header.is_none()
             && !cases.in_pattern()
             && source[position..].starts_with('(')
-            && !source[position..].starts_with("((")
         {
             let (end, body) = parenthesized_group_at(source, position)?;
             aliases.operator();

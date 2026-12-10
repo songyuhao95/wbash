@@ -5856,7 +5856,7 @@ fn arithmetic_errors_abort_command_strings_before_later_commands() {
         ),
         (
             r#"printf before; printf '%s' "$(((x)=2))"; printf wrong"#,
-            "arithmetic variable required",
+            "attempted assignment to non-variable",
         ),
     ] {
         let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
