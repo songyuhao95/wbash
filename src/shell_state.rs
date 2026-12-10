@@ -19,6 +19,18 @@ use crate::{
 
 pub(crate) const DEFAULT_IFS: &str = " \t\n";
 
+/// Look up an inherited environment variable under its exact spelling.
+///
+/// Windows compares environment names case-insensitively, so
+/// `std::env::var_os("tmp")` finds `TMP`. Shell variables are
+/// case-sensitive, and letting the two names alias makes assignments like
+/// `tmp=$(...)` destroy the temporary directory lookup.
+fn inherited_environment(name: &str) -> Option<OsString> {
+    std::env::vars_os()
+        .find(|(key, _)| key == OsStr::new(name))
+        .map(|(_, value)| value)
+}
+
 pub(crate) struct BuiltinDiagnostics<'a> {
     pub(crate) program: &'a str,
     pub(crate) location: Option<(&'a OsStr, usize)>,
@@ -129,6 +141,9 @@ pub struct ShellState {
     pub(crate) nounset: bool,
     #[serde(default)]
     pub(crate) allexport: bool,
+    /// `set -f`: disable pathname expansion for subsequent commands.
+    #[serde(default)]
+    pub(crate) noglob: bool,
     #[serde(default)]
     pub(crate) posix: bool,
     #[serde(default)]
@@ -580,7 +595,7 @@ impl ShellState {
             .entry(name.to_owned())
             .or_insert_with(|| {
                 let inherited = (scope == VariableScope::GLOBAL)
-                    .then(|| std::env::var_os(name))
+                    .then(|| inherited_environment(name))
                     .flatten();
                 VariableBinding {
                     exported: inherited.is_some(),
@@ -601,7 +616,10 @@ impl ShellState {
             && let Some(value) = &binding.scalar
         {
             unsafe { std::env::set_var(name, shell_text::to_native(OsStr::new(value))) };
-        } else {
+        } else if inherited_environment(name).is_some() {
+            // Only drop an entry that exists under this exact spelling: Windows
+            // matches environment names case-insensitively, so removing `tmp`
+            // would delete an unrelated `TMP`.
             unsafe { std::env::remove_var(name) };
         }
     }
@@ -825,7 +843,7 @@ impl ShellState {
                     .map(OsString::from)
                     .or_else(|| self.array_element(name, 0))
             }
-            None => std::env::var_os(name).map(|value| shell_text::from_native(&value)),
+            None => inherited_environment(name).map(|value| shell_text::from_native(&value)),
         }
     }
 
@@ -3788,6 +3806,7 @@ fn set(
                 match arguments.get(index).and_then(|name| name.to_str()) {
                     Some("nounset" | "u") => state.nounset = enabled,
                     Some("allexport" | "a") => state.allexport = enabled,
+                    Some("noglob" | "f") => state.noglob = enabled,
                     Some("posix") => state.posix = enabled,
                     Some("history") => {}
                     _ => {
@@ -3800,7 +3819,7 @@ fn set(
                 if option[1..].is_empty()
                     || !option[1..]
                         .bytes()
-                        .all(|letter| matches!(letter, b'u' | b'a' | b'H'))
+                        .all(|letter| matches!(letter, b'u' | b'a' | b'H' | b'f'))
                 {
                     let _ = writeln!(errors, "set: unsupported option {option}");
                     return 2;
@@ -3809,6 +3828,7 @@ fn set(
                     match letter {
                         b'u' => state.nounset = true,
                         b'a' => state.allexport = true,
+                        b'f' => state.noglob = true,
                         b'H' => {}
                         _ => unreachable!(),
                     }
@@ -3818,7 +3838,7 @@ fn set(
                 if option[1..].is_empty()
                     || !option[1..]
                         .bytes()
-                        .all(|letter| matches!(letter, b'u' | b'a' | b'H'))
+                        .all(|letter| matches!(letter, b'u' | b'a' | b'H' | b'f'))
                 {
                     let _ = writeln!(errors, "set: unsupported option {option}");
                     return 2;
@@ -3827,6 +3847,7 @@ fn set(
                     match letter {
                         b'u' => state.nounset = false,
                         b'a' => state.allexport = false,
+                        b'f' => state.noglob = false,
                         b'H' => {}
                         _ => unreachable!(),
                     }

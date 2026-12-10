@@ -11,11 +11,13 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import stat
 import struct
 import subprocess
 import tarfile
 import tempfile
+import uuid
 import zipfile
 
 
@@ -3767,7 +3769,7 @@ def run_guest(qemu, output):
         "-monitor", "none", "-serial", f"file:{serial}", "-nic", "none",
         "-no-reboot", "-kernel", output / "vmlinuz", "-initrd", output / "root.cpio.gz",
         "-append", "console=ttyS0 quiet loglevel=3 rdinit=/init panic=1",
-    ], cwd=output, timeout=180, check=True)
+    ], cwd=output, timeout=int(os.environ.get("WBASH_GUEST_TIMEOUT", "180")), check=True)
     lines = serial.read_text(encoding="utf-8", errors="replace").splitlines()
     assert "P0-END" in lines, f"Incomplete guest log: {serial}"
     identity = lines[lines.index("P0-ID-START") + 1:lines.index("P0-ID-END")]
@@ -3984,9 +3986,11 @@ def diagnostics_match(case, guest, native):
 def compare(guest, shell_driver, package, output):
     report = {}
     for case in CASES:
-        with tempfile.TemporaryDirectory(
-            prefix=f"wbash-{case.name}-", ignore_cleanup_errors=True
-        ) as temp:
+        temp = os.path.join(
+            tempfile.gettempdir(), f"wbash-{case.name}-{uuid.uuid4().hex[:8]}"
+        )
+        os.mkdir(temp)
+        try:
             directory = Path(temp)
             for file, contents in (case.windows_files or case.files).items():
                 path = directory / file
@@ -4075,6 +4079,8 @@ def compare(guest, shell_driver, package, output):
                 "centos": describe(status, stdout, stderr, guest_state),
                 "windows": describe(native.returncode, native.stdout, native.stderr, state),
             }
+        finally:
+            shutil.rmtree(temp, ignore_errors=True)
     (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     failed = [name for name, result in report.items() if not result["passed"]]
     print(f"{len(report) - len(failed)}/{len(report)} cases passed. Report: {output / 'report.json'}")
@@ -4155,6 +4161,14 @@ def upstream_bash_tests(archive_path):
             "comsub2.sub",
             "comsub3.sub",
         ],
+        "dollars": [
+            "run-dollars",
+            "dollar.right",
+            "dollar-at-star",
+            *(f"dollar-at-star{index}.sub" for index in range(1, 9)),
+            *(f"dollar-at{index}.sub" for index in range(1, 7)),
+            *(f"dollar-star{index}.sub" for index in range(1, 8)),
+        ],
 
     }
     helper_groups = {"rhs-exp", "tilde2", "mapfile"}
@@ -4176,13 +4190,13 @@ zecho() {
     )
     caret_helper = (
         b"""recho() {
-  i=1
+  recho_index=1
   while [ "$#" -gt 0 ]; do
-    printf 'argv[%s] = <' "$i"
+    printf 'argv[%s] = <' "$recho_index"
     recho_visible "$1"
     printf '>\\n'
     shift
-    i=$((i + 1))
+    recho_index=$((recho_index + 1))
   done
 }
 
@@ -4275,6 +4289,8 @@ recho_visible() {
                 fixtures[group]["iquote-helper"] = caret_helper
             if group == "comsub":
                 fixtures[group]["comsub-helper"] = caret_helper
+            if group == "dollars":
+                fixtures[group]["dollars-helper"] = caret_helper
     windows_alias_files = dict(fixtures["alias"])
     windows_alias_files["alias2.sub"] = windows_alias_files["alias2.sub"].replace(
         b"chmod u+x $FN", b":"
@@ -4383,7 +4399,7 @@ zecho() {
     ] + [
         public_invocation(
             f"upstream-run-{group}", f"./run-{group}", files=files, exact_stderr=True,
-            timeout=30 if group == "arith-for" else 15,
+            timeout=60 if group == "dollars" else 30 if group == "arith-for" else 15,
             status=1 if group == "array" else 0,
             presence={f"{group}.output": group == "array"},
             environment={
@@ -4398,6 +4414,7 @@ zecho() {
                 **({"BASH_ENV": "./nquote5-helper"} if group == "nquote5" else {}),
                 **({"BASH_ENV": "./iquote-helper"} if group == "iquote" else {}),
                 **({"BASH_ENV": "./comsub-helper"} if group == "comsub" else {}),
+                **({"BASH_ENV": "./dollars-helper"} if group == "dollars" else {}),
             },
             windows_files=(
                 windows_alias_files if group == "alias"
@@ -4421,6 +4438,7 @@ zecho() {
                 **({"BASH_ENV": "./nquote5-helper"} if group == "nquote5" else {}),
                 **({"BASH_ENV": "./iquote-helper"} if group == "iquote" else {}),
                 **({"BASH_ENV": "./comsub-helper"} if group == "comsub" else {}),
+                **({"BASH_ENV": "./dollars-helper"} if group == "dollars" else {}),
                 **({"TMPDIR": "."} if group == "alias" else {}),
                 **({"TMPDIR": "."} if group == "mapfile" else {}),
             },

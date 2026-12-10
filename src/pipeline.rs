@@ -1806,6 +1806,15 @@ impl<'a> Session<'a> {
     }
 
     fn expand_pathnames(&self, word: Word) -> io::Result<Vec<OsString>> {
+        if self.state.noglob {
+            // `set -f` only disables pathname expansion; word splitting and
+            // quote removal still apply.
+            return Ok(word
+                .split()
+                .into_iter()
+                .map(|field| field.text.into())
+                .collect());
+        }
         let locale = if word.wildcards.is_empty() {
             glob::PatternLocale::Native
         } else {

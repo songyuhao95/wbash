@@ -20,6 +20,7 @@ pub struct Word {
     field_split_candidates: Vec<usize>,
     field_boundaries: Vec<(usize, bool)>,
     quoted_empty_positions: Vec<usize>,
+    quoted_expansion_in_region: bool,
     expansions: Vec<Expansion>,
     drop_if_empty: bool,
     preserve_empty: bool,
@@ -60,6 +61,7 @@ enum ExpansionKind {
     PositionalAt,
     PositionalStar,
     JoinedPositionalAt,
+    QuoteTransform(String),
     ParameterCount,
     ParameterLength(String),
     Status,
@@ -293,6 +295,24 @@ impl Word {
     }
 
     pub(crate) fn without_splitting_or_globbing(mut self) -> Self {
+        self.disable_splitting_and_globbing();
+        self.field_boundaries.clear();
+        self.preserve_empty = true;
+        self
+    }
+
+    /// Like [`Self::without_splitting_or_globbing`], but keeps the field
+    /// boundaries produced by a quoted `"$@"` in the substituted word: inside
+    /// double quotes such an expansion still contributes one argument per
+    /// positional parameter, and `"${x:-$@}"` inherits that split even though
+    /// the substituted text itself is not split any further.
+    pub(crate) fn without_splitting_or_globbing_keeping_boundaries(mut self) -> Self {
+        self.disable_splitting_and_globbing();
+        self.preserve_empty = true;
+        self
+    }
+
+    fn disable_splitting_and_globbing(&mut self) {
         for expansion in &mut self.expansions {
             expansion.split_fields = false;
             expansion.expand_globs = false;
@@ -301,9 +321,6 @@ impl Word {
         self.pattern_literals.sort_unstable();
         self.split_positions.clear();
         self.field_split_candidates.clear();
-        self.field_boundaries.clear();
-        self.preserve_empty = true;
-        self
     }
 
     pub(crate) fn join_conditional_fields(mut self) -> Self {
@@ -429,6 +446,7 @@ impl Word {
                 .filter(|position| (start..=end).contains(position))
                 .map(|position| position - start)
                 .collect(),
+            quoted_expansion_in_region: self.quoted_expansion_in_region,
             expansions,
             drop_if_empty,
             preserve_empty,
@@ -583,6 +601,7 @@ impl Word {
             }
             let status = substitution_status.unwrap_or(previous_status);
             let mut parameter_word = None;
+            let mut split_ifs = None;
             let variable_expansion = matches!(
                 &expansion.kind,
                 ExpansionKind::Variable(_)
@@ -590,6 +609,7 @@ impl Word {
                     | ExpansionKind::ArrayElement(_, _)
                     | ExpansionKind::ArrayElementLength(_, _)
                     | ExpansionKind::ArrayLength(_)
+                    | ExpansionKind::QuoteTransform(_)
                     | ExpansionKind::DefaultValue { .. }
                     | ExpansionKind::PatternRemoval { .. }
                     | ExpansionKind::PatternReplacement { .. }
@@ -742,6 +762,70 @@ impl Word {
                     cursor = expansion.end;
                     continue;
                 }
+                ExpansionKind::QuoteTransform(parameter) => {
+                    if let Some((name, selector)) = array_parameter(parameter) {
+                        let values = context.array_values(name).unwrap_or_default();
+                        let ifs = parameter_ifs(context);
+                        let quoted = values
+                            .iter()
+                            .map(|value| {
+                                value
+                                    .to_str()
+                                    .map(quote_reusable)
+                                    .map(OsString::from)
+                                    .ok_or_else(|| {
+                                        io::Error::new(
+                                            io::ErrorKind::InvalidData,
+                                            format!("parameter {name} is not valid Unicode"),
+                                        )
+                                    })
+                            })
+                            .collect::<io::Result<Vec<_>>>()?;
+                        let values = quoted
+                            .iter()
+                            .enumerate()
+                            .map(|(index, value)| (index, value.as_os_str()));
+                        let expand_globs = expansion.expand_globs && !assignment;
+                        let split_fields = expansion.split_fields && !assignment;
+                        if selector == "@" {
+                            append_positional_at(
+                                &mut resolved,
+                                values,
+                                expand_globs,
+                                split_fields,
+                                &ifs,
+                            )?;
+                        } else {
+                            let first = ifs.first();
+                            append_positional_star(
+                                &mut resolved,
+                                values,
+                                first.as_ref(),
+                                expand_globs,
+                                split_fields,
+                                &ifs,
+                            )?;
+                        }
+                        cursor = expansion.end;
+                        continue;
+                    }
+                    let value = match scalar_parameter_value(parameter, status, invocation, context)
+                    {
+                        Some(value) => value,
+                        None if context.nounset() => {
+                            return Err(UnboundParameter::error(parameter));
+                        }
+                        None => {
+                            cursor = expansion.end;
+                            continue;
+                        }
+                    };
+                    Some(
+                        parameter_text(parameter, &value, context)
+                            .map(quote_reusable)?
+                            .into(),
+                    )
+                }
                 ExpansionKind::ArrayLength(name) => {
                     if context.nounset() && !context.array_has_value(name) {
                         return Err(UnboundParameter::array_length(name));
@@ -761,7 +845,23 @@ impl Word {
                     if matches!(name.as_str(), "@" | "*") {
                         let ifs = parameter_ifs(context);
                         let set = !invocation.arguments.is_empty();
-                        if *required && !set {
+                        let is_set = set
+                            && (!*null_is_unset || {
+                                let separator = if name == "*" {
+                                    ifs.first().into_owned()
+                                } else {
+                                    " ".to_owned()
+                                };
+                                let mut joined = OsString::new();
+                                for (index, argument) in invocation.arguments.iter().enumerate() {
+                                    if index > 0 {
+                                        joined.push(&separator);
+                                    }
+                                    joined.push(shell_text::from_native(argument));
+                                }
+                                !joined.is_empty()
+                            });
+                        if *required && !is_set {
                             let message = word.clone().resolve(
                                 assignment,
                                 previous_status,
@@ -776,36 +876,20 @@ impl Word {
                         let expand_globs = expansion.expand_globs && !assignment;
                         let split_fields = expansion.split_fields && !assignment;
                         if *alternate {
-                            if !set {
-                                Some(String::new().into())
-                            } else {
-                                let values = positional_values(
+                            if is_set {
+                                let alternate = word.clone().resolve(
+                                    assignment,
+                                    previous_status,
+                                    substitution_status,
                                     invocation,
-                                    1..invocation.arguments.len() + 1,
-                                );
-                                if name == "@" {
-                                    append_positional_at(
-                                        &mut resolved,
-                                        values,
-                                        expand_globs,
-                                        split_fields,
-                                        &ifs,
-                                    )?;
-                                } else {
-                                    let first = ifs.first();
-                                    append_positional_star(
-                                        &mut resolved,
-                                        values,
-                                        first.as_ref(),
-                                        expand_globs,
-                                        split_fields,
-                                        &ifs,
-                                    )?;
-                                }
-                                cursor = expansion.end;
-                                continue;
+                                    context,
+                                )?;
+                                parameter_word = Some(alternate);
+                                None
+                            } else {
+                                Some(String::new().into())
                             }
-                        } else if set {
+                        } else if is_set {
                             let values =
                                 positional_values(invocation, 1..invocation.arguments.len() + 1);
                             if name == "@" {
@@ -874,8 +958,13 @@ impl Word {
                         } else if is_set {
                             value
                         } else {
+                            // The word of an assigning expansion is expanded
+                            // like an assignment right-hand side: `$*` joins
+                            // with the first IFS character and `$@` with a
+                            // space, without being split into separate words.
+                            let ifs_before = parameter_ifs(context);
                             let fallback = word.clone().resolve(
-                                assignment,
+                                assignment || *assign,
                                 previous_status,
                                 substitution_status,
                                 invocation,
@@ -883,8 +972,47 @@ impl Word {
                             )?;
                             if *assign {
                                 context.assign(name, &fallback.text)?;
+                                // Bash splits the substituted text with the IFS
+                                // that was current before the assignment took
+                                // place, so `${IFS:=-}` still contributes its
+                                // word instead of turning into a separator.
+                                split_ifs = Some(ifs_before);
                             }
-                            parameter_word = Some(fallback);
+                            // An unquoted default word that resolves to nothing
+                            // only through a quoted list expansion (for example
+                            // ${x:-"""$@"}) produces no word at all. Unquoted
+                            // list expansions and quoted empty literals still
+                            // leave a null field behind.
+                            let quoted_list = word.expansions.iter().any(|expansion| {
+                                !expansion.split_fields && expansion.empty_field == EmptyField::Drop
+                            });
+                            // A quoted positional list that actually has elements
+                            // still produces a null field here even though the
+                            // joined text is empty (dollars/iquote exercise
+                            // `set ""; ${x-"$@"}`). Only a list with no elements
+                            // disappears completely.
+                            let quoted_positional = word.expansions.iter().any(|expansion| {
+                                !expansion.split_fields
+                                    && matches!(
+                                        expansion.kind,
+                                        ExpansionKind::PositionalAt
+                                            | ExpansionKind::PositionalStar
+                                            | ExpansionKind::JoinedPositionalAt
+                                    )
+                            });
+                            let positional_present = !invocation.arguments.is_empty();
+                            if !*assign && expansion.split_fields && quoted_list {
+                                let mut fallback = fallback;
+                                if fallback.text.is_empty()
+                                    && !(quoted_positional && positional_present)
+                                {
+                                    fallback.preserve_empty = false;
+                                    fallback.drop_if_empty = true;
+                                }
+                                parameter_word = Some(fallback);
+                            } else {
+                                parameter_word = Some(fallback);
+                            }
                             None
                         }
                     }
@@ -916,8 +1044,12 @@ impl Word {
                         cursor = expansion.end;
                         continue;
                     };
+                    // A pattern is never field split, even when it appears
+                    // inside double quotes: unquoted expansions in the pattern
+                    // still contribute pattern metacharacters.
                     let pattern = pattern
                         .clone()
+                        .without_field_splitting()
                         .resolve(
                             assignment,
                             previous_status,
@@ -973,8 +1105,12 @@ impl Word {
                         cursor = expansion.end;
                         continue;
                     };
+                    // A pattern is never field split, even when it appears
+                    // inside double quotes: unquoted expansions in the pattern
+                    // still contribute pattern metacharacters.
                     let pattern = pattern
                         .clone()
+                        .without_field_splitting()
                         .resolve(
                             assignment,
                             previous_status,
@@ -1198,13 +1334,17 @@ impl Word {
             };
             if let Some(mut parameter_word) = parameter_word {
                 if !expansion.split_fields {
-                    parameter_word = parameter_word.without_splitting_or_globbing();
+                    parameter_word = if parameter_word.field_boundaries.is_empty() {
+                        parameter_word.without_splitting_or_globbing()
+                    } else {
+                        parameter_word.without_splitting_or_globbing_keeping_boundaries()
+                    };
                 } else if !assignment {
                     // The result of an unquoted parameter expansion is one word
                     // for field splitting purposes: every IFS character in the
                     // substituted text separates fields, regardless of how the
                     // inner word was quoted.
-                    let ifs = parameter_ifs(context);
+                    let ifs = split_ifs.take().unwrap_or_else(|| parameter_ifs(context));
                     parameter_word.split_positions = ifs
                         .ranges(parameter_word.text.as_bytes())
                         .into_iter()
@@ -3923,6 +4063,7 @@ fn tokenize_in_mode(
                 if word.text.len() == quote_start {
                     word.quoted_empty_positions.push(quote_start);
                 }
+                word.quoted_expansion_in_region = false;
                 quote = Quote::Unquoted;
             }
             (Quote::Unquoted, '\'') => {
@@ -3930,14 +4071,12 @@ fn tokenize_in_mode(
                 quote_start = word.text.len();
                 active_word = true;
                 literal_word = false;
-                word.preserve_empty = true;
             }
             (Quote::Unquoted, '"') => {
                 quote = Quote::Double;
                 quote_start = word.text.len();
                 active_word = true;
                 literal_word = false;
-                word.preserve_empty = true;
             }
             (Quote::Unquoted, '(' | ';' | '|' | '&' | '<' | '>')
                 if array_elements && !extglob_open && extglob_depth == 0 =>
@@ -4259,6 +4398,23 @@ fn tokenize_in_mode(
                             kind,
                             quote,
                             selector == "@",
+                        );
+                        active_word = true;
+                        literal_word = false;
+                        continue;
+                    }
+                    if let Some((base, "Q")) = parameter.rsplit_once('@')
+                        && !base.is_empty()
+                        && (array_parameter(base).is_some()
+                            || valid_variable_name(base)
+                            || is_positional_parameter(base)
+                            || matches!(base, "?" | "$" | "#" | "-"))
+                    {
+                        record_expansion(
+                            &mut word,
+                            &format!("${{{parameter}}}"),
+                            ExpansionKind::QuoteTransform(base.to_owned()),
+                            quote,
                         );
                         active_word = true;
                         literal_word = false;
@@ -6789,6 +6945,7 @@ fn record_expansion(word: &mut Word, marker: &str, kind: ExpansionKind, quote: Q
     });
     word.drop_if_empty |= expand_globs;
     word.preserve_empty |= quote == Quote::Double;
+    word.quoted_expansion_in_region |= quote == Quote::Double;
 }
 
 fn record_positional_at(word: &mut Word, quote: Quote) {
@@ -6802,12 +6959,26 @@ fn record_list_expansion(
     quote: Quote,
     at: bool,
 ) {
+    let preserve_before = word.preserve_empty;
+    let same_region = word.quoted_expansion_in_region;
     record_expansion(word, marker, kind, quote);
     if at {
         word.expansions.last_mut().unwrap().empty_field = EmptyField::Drop;
         word.drop_if_empty = true;
+        // A quoted list expansion with no elements contributes no word of its
+        // own, so it neither creates nor removes an empty field. An unquoted
+        // one discards empty fields produced by *expansions*, but a quoted
+        // empty literal earlier in the word still stands. A quoted list that
+        // shares its quoted region with an earlier empty expansion cancels
+        // that field (bash tracks the field per quoted region).
         if quote == Quote::Double {
-            word.preserve_empty = false;
+            word.preserve_empty = if same_region {
+                false
+            } else {
+                preserve_before || !word.quoted_empty_positions.is_empty()
+            };
+        } else {
+            word.preserve_empty = !word.quoted_empty_positions.is_empty();
         }
     }
 }
@@ -6817,6 +6988,20 @@ fn positional_values(
     range: Range<usize>,
 ) -> impl Iterator<Item = (usize, &OsStr)> {
     range.filter_map(|index| invocation.positional(index).map(|value| (index, value)))
+}
+
+fn quote_reusable(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('\'');
+    for character in value.chars() {
+        if character == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(character);
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 fn append_positional_at<'value>(
@@ -6842,6 +7027,17 @@ fn append_positional_at<'value>(
             let preserve_empty = !split_fields || (value.is_empty() && ifs.has_nonwhitespace());
             word.field_boundaries
                 .push((word.text.len(), preserve_empty));
+            // A non-whitespace separator at the end of a list element leaves a
+            // null field after it, and the next element starts a fresh field.
+            let bytes = shell_text::bytes(value);
+            let trailing_separator = split_fields
+                && ifs.has_nonwhitespace()
+                && ifs.ranges(&bytes).last().is_some_and(|range| {
+                    range.end == bytes.len() && !matches!(bytes[range.start], b' ' | b'\t' | b'\n')
+                });
+            if trailing_separator {
+                word.field_boundaries.push((word.text.len(), true));
+            }
         } else if split_fields && value.is_empty() && ifs.has_nonwhitespace() {
             word.preserve_empty = true;
         }

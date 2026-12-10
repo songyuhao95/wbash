@@ -6715,3 +6715,21 @@ fn public_stdin_script_read_consumes_following_pipe_script_text() {
     assert_eq!(result.stdout, b"before\nafter\n");
     assert!(result.stderr.is_empty(), "{result:?}");
 }
+
+#[test]
+fn public_lowercase_assignment_does_not_shadow_upper_case_environment() {
+    // Windows compares environment names case-insensitively. Assigning the
+    // shell variable `tmp` must not delete or rewrite `TMP`, or command
+    // substitutions lose the temporary directory they snapshot into.
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "tmp=shadowed; printf '%s|' \"$(printf ok)\"; printf '%s' \"${TMP:+set}\"",
+        ])
+        .env("TMP", std::env::temp_dir())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"ok|set", "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
