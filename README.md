@@ -121,6 +121,8 @@ GNU 组登记位置：`scripts/centos-reference.py` 的 `explicit_group_files`�
 - **小修复（约 24 组）**：`cond`、`cprint`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`func`、`glob-test`、`globstar`、`heredoc`、`ifs-posix`、`intl`、`more-exp`、`posixpat`、`printf`、`read`、`redir`、`set-e`、`shopt`、`test`、`tilde`、`type`、`vredir` 等。
 - **大特性（约 17 组）**：`builtins`、`comsub-posix`、`coproc`、`dbg-support`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`jobs`、`lastpipe`、`nameref`、`new-exp`、`posix2`、`posixpipe`、`rsh`、`set-x`、`trap`、`varenv` 等。
 
+`posixexp`/`posixexp2`/`quote` 还依赖 POSIX 模式在解析期生效（`set -o posix` 之后双引号内 `${...}` 的单引号按字面处理）；当前实现先整段解析再执行，需要改成按完整命令增量解析才能推进，属于解析器结构调整。
+
 共享前置能力（决定后续批次顺序）：
 
 1. **辅助程序与驱动接线**：`explicit_group_files` 逐组手写；`recho`/`zecho` 已有共享 gnu-helper 与专用 helper 两种模式；`printenv` 等命令型 helper 需要时按同样方式补。
@@ -139,7 +141,7 @@ GNU 组登记位置：`scripts/centos-reference.py` 的 `explicit_group_files`�
 
 ## 9. 最近验证记录
 
-2026-12-10 完整复跑：Windows release 串行 360 项通过（0 失败、1 项手动性能基准未运行）；固定 CentOS 全量矩阵 839/839；GNU 默认 79 组登记 30 组且全部通过（新增 `nquote5`、`iquote`）；113/113 原名发布入口匹配；fmt 与 Clippy 干净。本批同时修正参数展开两个语义点（非空白 IFS 分隔符落在值末尾时不再生成尾部空字段；`$-x`/`$@` 默认值展开按位置参数是否为空判断），并让 `awk` 接受 gawk 的 `printf(format, ...)` 调用式写法。
+2026-12-10 完整复跑：Windows release 串行 360 项通过（0 失败、1 项手动性能基准未运行）；固定 CentOS 全量矩阵 839/839；GNU 默认 79 组登记 30 组且全部通过（新增 `nquote5`、`iquote`）；113/113 原名发布入口匹配；fmt 与 Clippy 干净。本批同时修正参数展开两个语义点（非空白 IFS 分隔符落在值末尾时不再生成尾部空字段；`$-x`/`$@` 默认值展开按位置参数是否为空判断），并让 `awk` 接受 gawk 的 `printf(format, ...)` 调用式写法；随后补齐 `${x=word}` 等默认值展开结果的字段切分（按整个结果中的 IFS 字节切分）与 `${x?word}`/`${x:?word}` 的必需参数报错（`<name>: parameter not set` / `<name>: <word>`）。
 
 ## 10. 接手第一步
 

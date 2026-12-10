@@ -77,6 +77,7 @@ struct ParameterExpansion {
     null_is_unset: bool,
     alternate: bool,
     assign: bool,
+    required: bool,
     word: Word,
 }
 
@@ -754,11 +755,24 @@ impl Word {
                         null_is_unset,
                         alternate,
                         assign,
+                        required,
                         word,
                     } = parameter.as_ref();
                     if matches!(name.as_str(), "@" | "*") {
                         let ifs = parameter_ifs(context);
                         let set = !invocation.arguments.is_empty();
+                        if *required && !set {
+                            let message = word.clone().resolve(
+                                assignment,
+                                previous_status,
+                                substitution_status,
+                                invocation,
+                                context,
+                            )?;
+                            return Err(
+                                context.fail_expansion(required_message(name, &message.text))
+                            );
+                        }
                         let expand_globs = expansion.expand_globs && !assignment;
                         let split_fields = expansion.split_fields && !assignment;
                         if *alternate {
@@ -831,6 +845,18 @@ impl Word {
                         let is_set = value.is_some()
                             && (!null_is_unset
                                 || value.as_ref().is_some_and(|value| !value.is_empty()));
+                        if *required && !is_set {
+                            let message = word.clone().resolve(
+                                assignment,
+                                previous_status,
+                                substitution_status,
+                                invocation,
+                                context,
+                            )?;
+                            return Err(
+                                context.fail_expansion(required_message(name, &message.text))
+                            );
+                        }
                         if *alternate {
                             if is_set {
                                 let alternate = word.clone().resolve(
@@ -1174,20 +1200,16 @@ impl Word {
                 if !expansion.split_fields {
                     parameter_word = parameter_word.without_splitting_or_globbing();
                 } else if !assignment {
+                    // The result of an unquoted parameter expansion is one word
+                    // for field splitting purposes: every IFS character in the
+                    // substituted text separates fields, regardless of how the
+                    // inner word was quoted.
                     let ifs = parameter_ifs(context);
-                    let split_positions = parameter_word
-                        .field_split_candidates
-                        .iter()
-                        .filter(|position| {
-                            parameter_word
-                                .text
-                                .as_bytes()
-                                .get(**position..**position + 1)
-                                .is_some_and(|byte| ifs.contains(byte))
-                        })
-                        .copied()
-                        .collect::<Vec<_>>();
-                    parameter_word.split_positions.extend(split_positions);
+                    parameter_word.split_positions = ifs
+                        .ranges(parameter_word.text.as_bytes())
+                        .into_iter()
+                        .map(|range| range.start)
+                        .collect();
                 }
                 parameter_word.field_split_candidates.clear();
                 resolved.append_word(&parameter_word);
@@ -6068,16 +6090,26 @@ fn parameter_default(
             nested -= 1;
             continue;
         }
-        if nested != 0 || !matches!(character, ':' | '-' | '+' | '=') {
+        if nested != 0 || !matches!(character, ':' | '-' | '+' | '=' | '?') {
             continue;
         }
-        let (null_is_unset, alternate, assign, operator_end) = match character {
-            ':' if parameter[position..].starts_with(":-") => (true, false, false, position + 2),
-            ':' if parameter[position..].starts_with(":+") => (true, true, false, position + 2),
-            ':' if parameter[position..].starts_with(":=") => (true, false, true, position + 2),
-            '-' => (false, false, false, position + 1),
-            '+' => (false, true, false, position + 1),
-            '=' => (false, false, true, position + 1),
+        let (null_is_unset, alternate, assign, required, operator_end) = match character {
+            ':' if parameter[position..].starts_with(":-") => {
+                (true, false, false, false, position + 2)
+            }
+            ':' if parameter[position..].starts_with(":+") => {
+                (true, true, false, false, position + 2)
+            }
+            ':' if parameter[position..].starts_with(":=") => {
+                (true, false, true, false, position + 2)
+            }
+            ':' if parameter[position..].starts_with(":?") => {
+                (true, false, false, true, position + 2)
+            }
+            '-' => (false, false, false, false, position + 1),
+            '+' => (false, true, false, false, position + 1),
+            '=' => (false, false, true, false, position + 1),
+            '?' => (false, false, false, true, position + 1),
             _ => continue,
         };
         let name = &parameter[..position];
@@ -6129,6 +6161,7 @@ fn parameter_default(
             null_is_unset,
             alternate,
             assign,
+            required,
             word,
         }));
     }
@@ -6337,6 +6370,14 @@ fn pattern_input(
         return Err(UnboundParameter::error(unbound_parameter_name(name)));
     }
     Ok(value.map(PatternInput::Scalar))
+}
+
+fn required_message(name: &str, word: &str) -> String {
+    if word.is_empty() {
+        format!("{name}: parameter not set")
+    } else {
+        format!("{name}: {word}")
+    }
 }
 
 fn parameter_ifs(context: &impl ExpansionContext) -> FieldSeparators {
