@@ -1,0 +1,3877 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
+
+use crate::{
+    aliases::Aliases,
+    children::BackgroundJob,
+    command_cache::CommandCache,
+    glob::PatternLocale,
+    history::History,
+    shell::{UnboundParameter, valid_variable_name},
+    shell_text,
+};
+
+pub(crate) const DEFAULT_IFS: &str = " \t\n";
+
+pub(crate) struct BuiltinDiagnostics<'a> {
+    pub(crate) program: &'a str,
+    pub(crate) location: Option<(&'a OsStr, usize)>,
+    pub(crate) errors: &'a mut dyn Write,
+}
+
+impl BuiltinDiagnostics<'_> {
+    fn report(&mut self, message: std::fmt::Arguments<'_>) {
+        let program = self.program;
+        self.report_runtime(format_args!("{program}: {message}"));
+    }
+
+    fn report_runtime(&mut self, message: std::fmt::Arguments<'_>) {
+        if let Some((name, line)) = self.location {
+            let _ = writeln!(
+                self.errors,
+                "{}: line {line}: {message}",
+                shell_text::to_native(name).to_string_lossy()
+            );
+        } else {
+            let _ = writeln!(self.errors, "{message}");
+        }
+    }
+}
+
+enum GetoptsOutcome<'a> {
+    End,
+    Invalid {
+        option: char,
+        silent: bool,
+    },
+    Missing {
+        option: char,
+        silent: bool,
+    },
+    Option {
+        option: char,
+        argument: Option<&'a str>,
+    },
+}
+
+fn report_getopts(
+    location: Option<(&OsStr, usize)>,
+    errors: &mut dyn Write,
+    message: std::fmt::Arguments<'_>,
+) {
+    if let Some((name, line)) = location {
+        let _ = writeln!(
+            errors,
+            "{}: line {line}: getopts: {message}",
+            shell_text::to_native(name).to_string_lossy()
+        );
+    } else {
+        let _ = writeln!(errors, "getopts: {message}");
+    }
+}
+
+fn report_getopts_runtime(
+    location: Option<(&OsStr, usize)>,
+    errors: &mut dyn Write,
+    message: std::fmt::Arguments<'_>,
+) {
+    if let Some((name, line)) = location {
+        let _ = writeln!(
+            errors,
+            "{}: line {line}: {message}",
+            shell_text::to_native(name).to_string_lossy()
+        );
+    } else {
+        let _ = writeln!(errors, "{message}");
+    }
+}
+
+const SHOPT_OPTIONS: &[&str] = &[
+    "dotglob",
+    "expand_aliases",
+    "extglob",
+    "failglob",
+    "globstar",
+    "nocaseglob",
+    "nocasematch",
+    "nullglob",
+    "sourcepath",
+    "xpg_echo",
+];
+
+#[derive(Default, Deserialize, Serialize)]
+pub struct ShellState {
+    pub aliases: Aliases,
+    pub history: History,
+    #[serde(default)]
+    pub(crate) commands: CommandCache,
+    #[serde(default)]
+    pub(crate) bindings: VariableBindings,
+    #[serde(default)]
+    pub(crate) functions: HashMap<String, String>,
+    #[serde(default)]
+    pub(crate) function_lines: HashMap<String, usize>,
+    #[serde(default)]
+    pub(crate) getopts_states: BTreeMap<usize, (usize, usize)>,
+    #[serde(default)]
+    pub(crate) traps: HashMap<String, String>,
+    #[serde(default)]
+    pub(crate) shopt: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) disabled_shopt: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) nounset: bool,
+    #[serde(default)]
+    pub(crate) allexport: bool,
+    #[serde(default)]
+    pub(crate) posix: bool,
+    #[serde(default)]
+    pub(crate) bash_arrays_initialized: bool,
+    #[serde(default)]
+    pub invocation: Invocation,
+    #[serde(default)]
+    pub(crate) shell_pid: Option<u32>,
+    #[serde(default)]
+    pub last_background_pid: Option<u32>,
+    #[serde(skip)]
+    pub(crate) background_jobs: Vec<BackgroundJob>,
+    #[serde(skip)]
+    pub(crate) next_job_id: usize,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct VariableBindings {
+    global: HashMap<String, VariableBinding>,
+    locals: Vec<HashMap<String, VariableBinding>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VariableScope(usize);
+
+impl VariableScope {
+    const GLOBAL: Self = Self(0);
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub(crate) struct VariableBinding {
+    scalar: Option<String>,
+    indexed: Option<BTreeMap<usize, String>>,
+    associative: Option<AssociativeArray>,
+    array_assigned: bool,
+    #[serde(default)]
+    nameref: Option<String>,
+    integer: bool,
+    #[serde(default)]
+    case: Option<AssignmentCase>,
+    readonly: bool,
+    exported: bool,
+    declared: bool,
+}
+
+impl VariableBinding {
+    fn declaration_flags(&self) -> String {
+        let mut flags = String::from("-");
+        if self.indexed.is_some() {
+            flags.push('a');
+        } else if self.associative.is_some() {
+            flags.push('A');
+        }
+        if self.integer {
+            flags.push('i');
+        }
+        if self.readonly {
+            flags.push('r');
+        }
+        if self.exported {
+            flags.push('x');
+        }
+        if let Some(case) = self.case {
+            flags.push(case.flag());
+        }
+        if flags.len() == 1 {
+            flags.push('-');
+        }
+        flags
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+enum AssignmentCase {
+    Capitalize = 1,
+    Lower = 2,
+    Upper = 4,
+}
+
+impl AssignmentCase {
+    fn flag(self) -> char {
+        match self {
+            Self::Capitalize => 'c',
+            Self::Lower => 'l',
+            Self::Upper => 'u',
+        }
+    }
+
+    fn apply(self, value: &str, locale: PatternLocale) -> String {
+        let bytes = shell_text::bytes(value);
+        let mut result = Vec::with_capacity(bytes.len());
+        if locale == PatternLocale::C {
+            result.extend(bytes.iter().enumerate().map(|(index, byte)| {
+                if self.uppercase(index) {
+                    byte.to_ascii_uppercase()
+                } else {
+                    byte.to_ascii_lowercase()
+                }
+            }));
+        } else {
+            for chunk in bytes.utf8_chunks() {
+                for character in chunk.valid().chars() {
+                    let mapped = locale.map_case(character, self.uppercase(result.len()));
+                    result.extend_from_slice(mapped.encode_utf8(&mut [0; 4]).as_bytes());
+                }
+                result.extend_from_slice(chunk.invalid());
+            }
+        }
+        shell_text::from_bytes(&result).into_owned()
+    }
+
+    fn uppercase(self, position: usize) -> bool {
+        matches!(self, Self::Upper) || matches!(self, Self::Capitalize) && position == 0
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct CaseAttributes {
+    enabled: u8,
+    disabled: u8,
+}
+
+impl CaseAttributes {
+    pub(crate) fn parse(&mut self, flag: u8, enabled: bool) -> bool {
+        let attribute = match flag {
+            b'c' => AssignmentCase::Capitalize,
+            b'l' => AssignmentCase::Lower,
+            b'u' => AssignmentCase::Upper,
+            _ => return false,
+        } as u8;
+        if enabled {
+            self.enabled |= attribute;
+            let all = AssignmentCase::Capitalize as u8
+                | AssignmentCase::Lower as u8
+                | AssignmentCase::Upper as u8;
+            self.disabled |= all & !attribute;
+        } else {
+            self.disabled |= attribute;
+        }
+        true
+    }
+
+    fn apply(&self, previous: Option<AssignmentCase>) -> Option<AssignmentCase> {
+        let enabled =
+            (self.enabled | previous.map_or(0, |attribute| attribute as u8)) & !self.disabled;
+        match enabled {
+            1 => Some(AssignmentCase::Capitalize),
+            2 => Some(AssignmentCase::Lower),
+            4 => Some(AssignmentCase::Upper),
+            _ => None,
+        }
+    }
+
+    fn matches(&self, case: Option<AssignmentCase>) -> bool {
+        case.is_some_and(|attribute| self.enabled & attribute as u8 != 0)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct DeclarationOptions {
+    pub(crate) indexed: bool,
+    pub(crate) associative: bool,
+    pub(crate) remove_indexed: bool,
+    pub(crate) remove_associative: bool,
+    readonly: bool,
+    pub(crate) print: bool,
+    pub(crate) global: bool,
+    pub(crate) integer: Option<bool>,
+    export: Option<bool>,
+    pub(crate) case: CaseAttributes,
+    function: bool,
+    function_names: bool,
+    nameref: Option<bool>,
+}
+
+impl DeclarationOptions {
+    pub(crate) fn parse(arguments: &[OsString]) -> Result<(Self, usize), &str> {
+        let mut result = Self::default();
+        let mut index = 0;
+        while let Some(options) = arguments
+            .get(index)
+            .and_then(|option| option.to_str())
+            .filter(|options| options.len() > 1 && options.starts_with(['-', '+']))
+        {
+            index += 1;
+            if options == "--" {
+                break;
+            }
+            let enabled = options.starts_with('-');
+            for flag in options[1..].bytes() {
+                match (flag, enabled) {
+                    (b'a', enabled) => {
+                        result.indexed = enabled;
+                        result.remove_indexed = !enabled;
+                    }
+                    (b'A', enabled) => {
+                        result.associative = enabled;
+                        result.remove_associative = !enabled;
+                    }
+                    (b'i', enabled) => result.integer = Some(enabled),
+                    (b'x', enabled) => result.export = Some(enabled),
+                    (b'g', enabled) => result.global = enabled,
+                    (b'r', true) => result.readonly = true,
+                    (b'p', true) => result.print = true,
+                    (b'f', true) => result.function = true,
+                    (b'F', true) => result.function_names = true,
+                    (b'n', enabled) => result.nameref = Some(enabled),
+                    (flag, enabled) if result.case.parse(flag, enabled) => {}
+                    _ => return Err(options),
+                }
+            }
+        }
+        Ok((result, index))
+    }
+}
+
+pub(crate) struct TemporaryAssignment {
+    scope: VariableScope,
+    name: String,
+    previous: Option<VariableBinding>,
+    environment: Option<OsString>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct Invocation {
+    pub name: OsString,
+    pub arguments: Vec<OsString>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub(crate) struct AssociativeArray {
+    buckets: BTreeMap<u8, Vec<(String, String)>>,
+    #[serde(default)]
+    alias_table: bool,
+    #[serde(default)]
+    command_table: bool,
+}
+
+impl AssociativeArray {
+    fn from_aliases(aliases: &Aliases) -> Self {
+        let mut array = Self {
+            alias_table: true,
+            ..Self::default()
+        };
+        for (name, value) in aliases.newest_first() {
+            array.insert(name, value.to_owned());
+        }
+        array
+    }
+
+    fn from_commands(commands: &CommandCache) -> Self {
+        let mut array = Self {
+            command_table: true,
+            ..Self::default()
+        };
+        for (name, path, _) in commands.entries() {
+            array.insert(name, path.to_owned());
+        }
+        array
+    }
+
+    fn bucket(&self, key: &str) -> u8 {
+        let hash = shell_text::bytes(key).iter().fold(0u32, |hash, byte| {
+            hash.wrapping_mul(16_777_619) ^ u32::from(*byte)
+        });
+        let mask = if self.alias_table || self.command_table {
+            63
+        } else {
+            127
+        };
+        (hash & mask) as u8
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        self.buckets
+            .get(&self.bucket(key))?
+            .iter()
+            .find(|(entry, _)| entry == key)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn insert(&mut self, key: &str, value: String) {
+        let bucket = self.buckets.entry(self.bucket(key)).or_default();
+        if let Some((_, previous)) = bucket.iter_mut().find(|(entry, _)| entry == key) {
+            *previous = value;
+        } else {
+            bucket.push((key.to_owned(), value));
+        }
+    }
+
+    fn remove(&mut self, key: &str) -> bool {
+        let bucket = self.bucket(key);
+        let Some(entries) = self.buckets.get_mut(&bucket) else {
+            return false;
+        };
+        let Some(index) = entries.iter().position(|(entry, _)| entry == key) else {
+            return false;
+        };
+        entries.remove(index);
+        if entries.is_empty() {
+            self.buckets.remove(&bucket);
+        }
+        true
+    }
+
+    fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.buckets
+            .values()
+            .flat_map(|bucket| bucket.iter().rev())
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+}
+
+pub(crate) fn array_index(values: &BTreeMap<usize, String>, index: i64) -> Option<usize> {
+    resolve_array_index(values.keys().next_back().copied(), index)
+}
+
+pub(crate) fn resolve_array_index(last: Option<usize>, index: i64) -> Option<usize> {
+    if index < 0 {
+        let last = i64::try_from(last?).ok()?;
+        usize::try_from(last.checked_add(index + 1)?).ok()
+    } else {
+        usize::try_from(index).ok()
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ReadonlyVariable(String);
+
+impl std::fmt::Display for ReadonlyVariable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: readonly variable", self.0)
+    }
+}
+
+impl std::error::Error for ReadonlyVariable {}
+
+pub(crate) fn is_readonly_error(error: &io::Error) -> bool {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(error) = cause {
+        if error.is::<ReadonlyVariable>() {
+            return true;
+        }
+        cause = if let Some(io_error) = error.downcast_ref::<io::Error>() {
+            io_error
+                .get_ref()
+                .map(|cause| cause as &(dyn std::error::Error + 'static))
+        } else {
+            error.source()
+        };
+    }
+    false
+}
+
+impl Invocation {
+    pub fn new(name: &OsStr, arguments: &[OsString]) -> Self {
+        Self {
+            name: shell_text::from_native(name),
+            arguments: arguments
+                .iter()
+                .map(|argument| shell_text::from_native(argument))
+                .collect(),
+        }
+    }
+
+    pub fn positional(&self, index: usize) -> Option<&OsStr> {
+        match index.checked_sub(1) {
+            Some(index) => self.arguments.get(index).map(OsString::as_os_str),
+            None => Some(&self.name),
+        }
+    }
+}
+
+pub fn has_session_builtin(program: &str) -> bool {
+    matches!(
+        program,
+        "alias"
+            | "cd"
+            | "declare"
+            | "export"
+            | "let"
+            | "read"
+            | "readonly"
+            | "set"
+            | "shift"
+            | "unalias"
+            | "unset"
+            | "hash"
+            | "history"
+            | "getopts"
+            | "mapfile"
+            | "readarray"
+            | "local"
+            | "type"
+            | "trap"
+            | "shopt"
+            | "jobs"
+            | "wait"
+            | "typeset"
+    )
+}
+
+pub fn session_builtin_required(program: &str, arguments: &[OsString]) -> bool {
+    if program == "printf" {
+        let arguments = arguments
+            .strip_prefix(&[OsString::from("--")])
+            .unwrap_or(arguments);
+        return arguments.first().is_some_and(|argument| argument == "-v");
+    }
+    has_session_builtin(program)
+}
+
+impl ShellState {
+    fn scope_bindings(&self, scope: VariableScope) -> &HashMap<String, VariableBinding> {
+        match scope {
+            VariableScope::GLOBAL => &self.bindings.global,
+            VariableScope(index) => &self.bindings.locals[index - 1],
+        }
+    }
+
+    fn scope_bindings_mut(
+        &mut self,
+        scope: VariableScope,
+    ) -> &mut HashMap<String, VariableBinding> {
+        match scope {
+            VariableScope::GLOBAL => &mut self.bindings.global,
+            VariableScope(index) => &mut self.bindings.locals[index - 1],
+        }
+    }
+
+    pub(crate) fn variable_scope(&self, name: &str) -> VariableScope {
+        self.bindings
+            .locals
+            .iter()
+            .rposition(|bindings| bindings.contains_key(name))
+            .map_or(VariableScope::GLOBAL, |index| VariableScope(index + 1))
+    }
+
+    fn binding_at(&self, scope: VariableScope, name: &str) -> Option<&VariableBinding> {
+        self.scope_bindings(scope).get(name)
+    }
+
+    fn binding(&self, name: &str) -> Option<&VariableBinding> {
+        self.binding_at(self.variable_scope(name), name)
+    }
+
+    fn binding_mut_at(&mut self, scope: VariableScope, name: &str) -> &mut VariableBinding {
+        self.scope_bindings_mut(scope)
+            .entry(name.to_owned())
+            .or_insert_with(|| {
+                let inherited = (scope == VariableScope::GLOBAL)
+                    .then(|| std::env::var_os(name))
+                    .flatten();
+                VariableBinding {
+                    exported: inherited.is_some(),
+                    scalar: inherited
+                        .and_then(|value| shell_text::from_native(&value).into_string().ok()),
+                    ..VariableBinding::default()
+                }
+            })
+    }
+
+    fn sync_environment(&self, name: &str) {
+        let Some(binding) = self.binding(name) else {
+            return;
+        };
+        if binding.exported
+            && binding.indexed.is_none()
+            && binding.associative.is_none()
+            && let Some(value) = &binding.scalar
+        {
+            unsafe { std::env::set_var(name, shell_text::to_native(OsStr::new(value))) };
+        } else {
+            unsafe { std::env::remove_var(name) };
+        }
+    }
+
+    pub(crate) fn enter_function(&mut self) {
+        self.bindings.locals.push(HashMap::new());
+    }
+
+    pub(crate) fn in_function(&self) -> bool {
+        !self.bindings.locals.is_empty()
+    }
+
+    pub(crate) fn leave_function(&mut self) {
+        let scope = self.bindings.locals.len();
+        self.getopts_states.remove(&scope);
+        let bindings = self.bindings.locals.pop().unwrap();
+        for name in bindings.keys() {
+            self.sync_environment(name);
+        }
+    }
+
+    pub(crate) fn declaration_scope(&self, global: bool) -> VariableScope {
+        if global {
+            VariableScope::GLOBAL
+        } else {
+            VariableScope(self.bindings.locals.len())
+        }
+    }
+
+    pub(crate) fn prepare_declaration(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+    ) -> Result<(), ReadonlyVariable> {
+        if scope != VariableScope::GLOBAL && self.binding_at(scope, name).is_none() {
+            self.check_writable_at(VariableScope::GLOBAL, name)?;
+            self.binding_mut_at(VariableScope::GLOBAL, name);
+            let exported = self.binding(name).is_some_and(|binding| binding.exported);
+            self.binding_mut_at(scope, name).exported = exported;
+        }
+        self.binding_mut_at(scope, name).declared = true;
+        self.sync_environment(name);
+        Ok(())
+    }
+
+    pub(crate) fn push_temporary_assignment(
+        &mut self,
+        name: String,
+        value: String,
+        append: bool,
+    ) -> io::Result<TemporaryAssignment> {
+        let scope = self.variable_scope(&name);
+        let value = if append {
+            self.append_scalar_assignment_value(scope, &name, &value)?
+        } else {
+            value
+        };
+        let environment = std::env::var_os(&name);
+        let previous = self.binding_at(scope, &name).cloned();
+        let binding = self.binding_mut_at(scope, &name);
+        binding.scalar = Some(value);
+        binding.integer = false;
+        binding.case = None;
+        binding.exported = true;
+        unsafe {
+            std::env::set_var(
+                &name,
+                shell_text::to_native(OsStr::new(binding.scalar.as_ref().unwrap())),
+            )
+        };
+        Ok(TemporaryAssignment {
+            scope,
+            name,
+            previous,
+            environment,
+        })
+    }
+
+    pub(crate) fn pop_temporary_assignment(&mut self, saved: TemporaryAssignment) {
+        let bindings = self.scope_bindings_mut(saved.scope);
+        if let Some(previous) = saved.previous {
+            bindings.insert(saved.name.clone(), previous);
+        } else {
+            bindings.remove(&saved.name);
+        }
+        unsafe {
+            if let Some(value) = saved.environment {
+                std::env::set_var(saved.name, value);
+            } else {
+                std::env::remove_var(saved.name);
+            }
+        }
+    }
+
+    pub(crate) fn initialize_bash(&mut self, source: Option<&OsStr>) {
+        if self.bash_arrays_initialized {
+            return;
+        }
+        self.bash_arrays_initialized = true;
+        if std::env::var_os("POSIXLY_CORRECT").is_some() {
+            self.posix = true;
+        }
+        self.shell_pid = Some(std::process::id());
+        self.initialize_directory_variables();
+        self.binding_mut_at(VariableScope::GLOBAL, "IFS").scalar = Some(DEFAULT_IFS.to_owned());
+        self.sync_environment("IFS");
+        let aliases = AssociativeArray::from_aliases(&self.aliases);
+        let binding = self.binding_mut_at(VariableScope::GLOBAL, "BASH_ALIASES");
+        binding.scalar = None;
+        binding.associative = Some(aliases);
+        binding.array_assigned = true;
+        self.sync_environment("BASH_ALIASES");
+        let commands = AssociativeArray::from_commands(&self.commands);
+        let binding = self.binding_mut_at(VariableScope::GLOBAL, "BASH_CMDS");
+        binding.scalar = None;
+        binding.associative = Some(commands);
+        binding.array_assigned = true;
+        self.sync_environment("BASH_CMDS");
+        for name in ["BASH_ARGC", "BASH_ARGV", "DIRSTACK", "FUNCNAME"] {
+            self.binding_mut_at(VariableScope::GLOBAL, name).indexed = Some(BTreeMap::new());
+        }
+        self.binding_mut_at(VariableScope::GLOBAL, "GROUPS").indexed = Some(BTreeMap::new());
+        let version = self.binding_mut_at(VariableScope::GLOBAL, "BASH_VERSINFO");
+        version.indexed = Some(BTreeMap::from([
+            (0, "4".to_owned()),
+            (1, "4".to_owned()),
+            (2, "20".to_owned()),
+            (3, "1".to_owned()),
+            (4, "release".to_owned()),
+            (5, "x86_64-redhat-linux-gnu".to_owned()),
+        ]));
+        version.readonly = true;
+        self.binding_mut_at(VariableScope::GLOBAL, "BASH_LINENO")
+            .indexed = Some(BTreeMap::from([(0, "0".to_owned())]));
+        let source_values = self
+            .binding_mut_at(VariableScope::GLOBAL, "BASH_SOURCE")
+            .indexed
+            .get_or_insert_with(BTreeMap::new);
+        if let Some(source) = source {
+            source_values.insert(
+                0,
+                shell_text::encode(&source.to_string_lossy()).into_owned(),
+            );
+        }
+    }
+
+    pub(crate) fn shell_pid(&self) -> u32 {
+        self.shell_pid.unwrap_or_else(std::process::id)
+    }
+
+    pub(crate) fn initialize_directory_variables(&mut self) {
+        if cfg!(windows)
+            && std::env::var_os("HOME").is_none()
+            && let Some(profile) = std::env::var_os("USERPROFILE")
+        {
+            unsafe { std::env::set_var("HOME", profile) };
+        }
+        if let Ok(current) = std::env::current_dir() {
+            let inherited = std::env::var_os("PWD").is_some_and(|value| {
+                let path = crate::files::windows_path(&value);
+                path.is_absolute()
+                    && crate::file_management::same_file(&path, &current).unwrap_or(false)
+            });
+            if !inherited {
+                unsafe { std::env::set_var("PWD", current) };
+            }
+            self.binding_mut_at(VariableScope::GLOBAL, "PWD").exported = true;
+        }
+        if std::env::var_os("OLDPWD")
+            .is_some_and(|value| !crate::files::windows_path(&value).is_dir())
+        {
+            unsafe { std::env::remove_var("OLDPWD") };
+        }
+        self.binding_mut_at(VariableScope::GLOBAL, "OLDPWD")
+            .exported = true;
+    }
+
+    pub(crate) fn assign_oldpwd(&mut self, value: Option<&OsStr>) -> io::Result<()> {
+        if let Some(value) = value {
+            self.assign("OLDPWD", &value.to_string_lossy())
+        } else {
+            self.check_writable("OLDPWD").map_err(io::Error::other)?;
+            let binding = self.binding_mut_at(self.variable_scope("OLDPWD"), "OLDPWD");
+            binding.scalar = None;
+            if let Some(array) = &mut binding.indexed {
+                array.remove(&0);
+            }
+            self.sync_environment("OLDPWD");
+            Ok(())
+        }
+    }
+
+    fn resolve_reference(&self, name: &str) -> String {
+        let mut current = name.to_owned();
+        for _ in 0..32 {
+            let Some(target) = self
+                .binding(&current)
+                .and_then(|binding| binding.nameref.as_deref())
+            else {
+                break;
+            };
+            if target.is_empty() || target == current {
+                break;
+            }
+            current = target.to_owned();
+        }
+        current
+    }
+
+    pub fn variable(&self, name: &str) -> Option<OsString> {
+        let name = self.resolve_reference(name);
+        let name = name.as_str();
+        match self.binding(name) {
+            Some(binding) => {
+                if let Some(values) = &binding.associative {
+                    return values.get("0").map(OsString::from);
+                }
+                binding
+                    .scalar
+                    .as_ref()
+                    .map(OsString::from)
+                    .or_else(|| self.array_element(name, 0))
+            }
+            None => std::env::var_os(name).map(|value| shell_text::from_native(&value)),
+        }
+    }
+
+    pub(crate) fn pattern_locale(&self) -> PatternLocale {
+        let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+            .into_iter()
+            .filter_map(|name| self.variable(name))
+            .find(|value| !value.is_empty());
+        match locale.as_deref().and_then(OsStr::to_str) {
+            Some("C" | "POSIX") => PatternLocale::C,
+            Some("C.UTF-8" | "C.utf8" | "C.UTF8") => PatternLocale::CUtf8,
+            _ => PatternLocale::Native,
+        }
+    }
+
+    pub(crate) fn variable_is_set(&self, name: &str) -> bool {
+        if let Some((array_name, index)) = name
+            .strip_suffix(']')
+            .and_then(|name| name.rsplit_once('['))
+            && crate::shell::valid_variable_name(array_name)
+        {
+            let Ok(index) = index.parse::<i64>() else {
+                return false;
+            };
+            if self.is_indexed_array(array_name) {
+                return self.array_element(array_name, index).is_some();
+            }
+            return index == 0 && self.variable(array_name).is_some();
+        }
+        self.variable(name).is_some()
+    }
+
+    pub(crate) fn array_entries(&self, name: &str) -> Option<Vec<(usize, OsString)>> {
+        let name = self.resolve_reference(name);
+        let name = name.as_str();
+        self.with_indexed_array(name, |values| {
+            values
+                .iter()
+                .map(|(&index, value)| (index, OsString::from(value)))
+                .collect()
+        })
+    }
+
+    pub(crate) fn is_associative_array(&self, name: &str) -> bool {
+        let name = self.resolve_reference(name);
+        self.is_associative_array_at(self.variable_scope(&name), &name)
+    }
+
+    pub(crate) fn is_associative_array_at(&self, scope: VariableScope, name: &str) -> bool {
+        self.binding_at(scope, name)
+            .is_some_and(|binding| binding.associative.is_some())
+    }
+
+    pub(crate) fn is_indexed_array(&self, name: &str) -> bool {
+        self.indexed_array(name).is_some()
+    }
+
+    fn indexed_array(&self, name: &str) -> Option<&BTreeMap<usize, String>> {
+        let name = self.resolve_reference(name);
+        self.binding(&name)?.indexed.as_ref()
+    }
+
+    fn is_array(&self, name: &str) -> bool {
+        self.is_array_at(self.variable_scope(name), name)
+    }
+
+    pub(crate) fn is_array_at(&self, scope: VariableScope, name: &str) -> bool {
+        self.binding_at(scope, name)
+            .is_some_and(|binding| binding.indexed.is_some() || binding.associative.is_some())
+    }
+
+    pub(crate) fn associative_array_entries(
+        &self,
+        name: &str,
+    ) -> Option<impl Iterator<Item = (&str, &str)>> {
+        let name = self.resolve_reference(name);
+        Some(self.binding(&name)?.associative.as_ref()?.entries())
+    }
+
+    pub(crate) fn associative_array_element(&self, name: &str, key: &str) -> Option<OsString> {
+        let name = self.resolve_reference(name);
+        self.binding(&name)?
+            .associative
+            .as_ref()?
+            .get(key)
+            .map(OsString::from)
+    }
+
+    pub(crate) fn array_element(&self, name: &str, index: i64) -> Option<OsString> {
+        let name = self.resolve_reference(name);
+        let name = name.as_str();
+        self.with_indexed_array(name, |values| {
+            values.get(&array_index(values, index)?).map(OsString::from)
+        })
+        .flatten()
+    }
+
+    pub(crate) fn invalid_negative_array_subscript(&self, name: &str, index: i64) -> bool {
+        if index >= 0 {
+            return false;
+        }
+        let Some(last) = self
+            .array_entries(name)
+            .and_then(|entries| entries.last().map(|(index, _)| *index))
+        else {
+            return true;
+        };
+        i128::try_from(last).is_ok_and(|last| last + i128::from(index) + 1 < 0)
+    }
+
+    fn with_indexed_array<T>(
+        &self,
+        name: &str,
+        read: impl FnOnce(&BTreeMap<usize, String>) -> T,
+    ) -> Option<T> {
+        let values = self.indexed_array(name)?;
+        if values.is_empty()
+            && self.variable_scope(name) == VariableScope::GLOBAL
+            && let Some(special_values) = self.dynamic_special_array(name)
+        {
+            return Some(read(&special_values));
+        }
+        Some(read(values))
+    }
+
+    fn dynamic_special_array(&self, name: &str) -> Option<BTreeMap<usize, String>> {
+        match name {
+            "DIRSTACK" => Some(BTreeMap::from([(
+                0,
+                std::env::current_dir()
+                    .map(|path| shell_text::encode(&path.to_string_lossy()).into_owned())
+                    .unwrap_or_default(),
+            )])),
+            "GROUPS" => Some(BTreeMap::from([(0, "0".to_owned())])),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn check_writable(&self, name: &str) -> Result<(), ReadonlyVariable> {
+        self.check_writable_at(self.variable_scope(name), name)
+    }
+
+    pub(crate) fn check_writable_at(
+        &self,
+        scope: VariableScope,
+        name: &str,
+    ) -> Result<(), ReadonlyVariable> {
+        if self
+            .binding_at(scope, name)
+            .is_some_and(|binding| binding.readonly)
+        {
+            return Err(ReadonlyVariable(name.to_owned()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn assign(&mut self, name: &str, value: &str) -> io::Result<()> {
+        self.update_variable(name, value, false)
+    }
+
+    pub(crate) fn update_variable(
+        &mut self,
+        name: &str,
+        value: &str,
+        append: bool,
+    ) -> io::Result<()> {
+        let name = self.resolve_reference(name);
+        self.assign_at(self.variable_scope(&name), &name, value, append)
+    }
+
+    fn assign_at(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+        value: &str,
+        append: bool,
+    ) -> io::Result<()> {
+        if self.is_command_array_at(scope, name) {
+            return self.assign_associative_element_at(scope, name, "0", value, append);
+        }
+        if self.is_alias_array_at(scope, name) {
+            return self.assign_associative_element_at(scope, name, "0", value, append);
+        }
+        self.check_writable_at(scope, name)
+            .map_err(io::Error::other)?;
+        let value = if append {
+            self.append_scalar_assignment_value(scope, name, value)?
+        } else {
+            self.assignment_value(scope, name, value)?
+        };
+        let posix_enabled = name == "POSIXLY_CORRECT" && !value.is_empty();
+        let allexport = self.allexport;
+        let binding = self.binding_mut_at(scope, name);
+        if let Some(values) = &mut binding.associative {
+            values.insert("0", value);
+            binding.array_assigned = true;
+        } else if let Some(values) = &mut binding.indexed {
+            values.insert(0, value);
+            binding.array_assigned = true;
+        } else {
+            binding.scalar = Some(value);
+            binding.exported |= allexport;
+            self.sync_environment(name);
+            if name == "PATH" {
+                self.commands.clear();
+                self.refresh_command_array();
+            }
+        }
+        if posix_enabled {
+            self.posix = true;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn assign_array(
+        &mut self,
+        name: &str,
+        mut values: BTreeMap<usize, String>,
+    ) -> io::Result<()> {
+        let scope = self.variable_scope(name);
+        self.check_writable_at(scope, name)
+            .map_err(io::Error::other)?;
+        for value in values.values_mut() {
+            *value = self.assignment_value(scope, name, value)?;
+        }
+        self.replace_indexed_array(scope, name, values);
+        Ok(())
+    }
+
+    pub(crate) fn prepare_indexed_initializer(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+        append: bool,
+    ) -> io::Result<Option<usize>> {
+        self.declare_indexed_array_at(scope, name)
+            .map_err(io::Error::other)?;
+        let binding = self.binding_mut_at(scope, name);
+        let values = binding.indexed.as_mut().unwrap();
+        if !append {
+            values.clear();
+        }
+        binding.array_assigned = true;
+        Ok(values.keys().next_back().copied())
+    }
+
+    pub(crate) fn indexed_subscript_at(
+        &self,
+        scope: VariableScope,
+        name: &str,
+        index: i64,
+    ) -> Option<usize> {
+        array_index(self.binding_at(scope, name)?.indexed.as_ref()?, index)
+    }
+
+    fn replace_indexed_array(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+        values: BTreeMap<usize, String>,
+    ) {
+        let binding = self.binding_mut_at(scope, name);
+        binding.scalar = None;
+        binding.indexed = Some(values);
+        binding.array_assigned = true;
+        self.sync_environment(name);
+    }
+
+    fn declare_associative_array(&mut self, scope: VariableScope, name: &str) -> io::Result<()> {
+        self.check_writable_at(scope, name)
+            .map_err(io::Error::other)?;
+        let binding = self.binding_mut_at(scope, name);
+        if binding.indexed.is_some() {
+            return Err(io::Error::other(format!(
+                "{name}: cannot convert indexed to associative array"
+            )));
+        }
+        if binding.associative.is_none() {
+            let mut values = AssociativeArray::default();
+            if let Some(value) = binding.scalar.take() {
+                values.insert("0", value);
+            }
+            binding.associative = Some(values);
+            self.sync_environment(name);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn prepare_associative_initializer(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+        append: bool,
+    ) -> io::Result<()> {
+        self.declare_associative_array(scope, name)?;
+        let binding = self.binding_mut_at(scope, name);
+        if !append && !binding.associative.as_ref().unwrap().alias_table {
+            binding.associative = Some(AssociativeArray::default());
+        }
+        binding.array_assigned = true;
+        Ok(())
+    }
+
+    pub(crate) fn assign_associative_element(
+        &mut self,
+        name: &str,
+        key: &str,
+        value: &str,
+        append: bool,
+    ) -> io::Result<()> {
+        let name = self.resolve_reference(name);
+        self.assign_associative_element_at(self.variable_scope(&name), &name, key, value, append)
+    }
+
+    pub(crate) fn assign_associative_element_at(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+        key: &str,
+        value: &str,
+        append: bool,
+    ) -> io::Result<()> {
+        self.check_writable_at(scope, name)
+            .map_err(io::Error::other)?;
+        let value = if append {
+            let previous = self
+                .binding_at(scope, name)
+                .and_then(|binding| binding.associative.as_ref())
+                .and_then(|values| values.get(key))
+                .unwrap_or_default()
+                .to_owned();
+            self.append_assignment_value(scope, name, &previous, value)?
+        } else {
+            self.assignment_value(scope, name, value)?
+        };
+        if self.is_alias_array_at(scope, name) {
+            self.aliases.define(key, value);
+            self.refresh_alias_array();
+            return Ok(());
+        }
+        if self.is_command_array_at(scope, name) {
+            self.commands.insert(key, value, 0);
+            self.refresh_command_array();
+            return Ok(());
+        }
+        let binding = self.binding_mut_at(scope, name);
+        binding.associative.as_mut().unwrap().insert(key, value);
+        binding.array_assigned = true;
+        Ok(())
+    }
+
+    fn is_alias_array_at(&self, scope: VariableScope, name: &str) -> bool {
+        self.binding_at(scope, name)
+            .and_then(|binding| binding.associative.as_ref())
+            .is_some_and(|array| array.alias_table)
+    }
+
+    fn refresh_alias_array(&mut self) {
+        if self.is_alias_array_at(VariableScope::GLOBAL, "BASH_ALIASES") {
+            let aliases = AssociativeArray::from_aliases(&self.aliases);
+            self.binding_mut_at(VariableScope::GLOBAL, "BASH_ALIASES")
+                .associative = Some(aliases);
+        }
+    }
+
+    fn is_command_array_at(&self, scope: VariableScope, name: &str) -> bool {
+        self.binding_at(scope, name)
+            .and_then(|binding| binding.associative.as_ref())
+            .is_some_and(|array| array.command_table)
+    }
+
+    fn refresh_command_array(&mut self) {
+        if self.is_command_array_at(VariableScope::GLOBAL, "BASH_CMDS") {
+            let commands = AssociativeArray::from_commands(&self.commands);
+            self.binding_mut_at(VariableScope::GLOBAL, "BASH_CMDS")
+                .associative = Some(commands);
+        }
+    }
+
+    /// Look up a command in the shared cache, counting the use like bash.
+    pub(crate) fn cached_command(&mut self, name: &str) -> Option<PathBuf> {
+        let path = self.commands.search(name)?;
+        Some(crate::files::windows_path(OsStr::new(&path)))
+    }
+
+    /// Record the location of an external command found through PATH.
+    pub(crate) fn remember_command(&mut self, name: &str, path: &Path) {
+        self.commands.insert(
+            name,
+            shell_text::encode(&path.to_string_lossy()).into_owned(),
+            1,
+        );
+        self.refresh_command_array();
+    }
+
+    pub(crate) fn set_integer_attribute(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+        enabled: bool,
+    ) -> Result<(), ReadonlyVariable> {
+        self.check_writable_at(scope, name)?;
+        self.binding_mut_at(scope, name).integer = enabled;
+        Ok(())
+    }
+
+    pub(crate) fn set_case_attributes(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+        attributes: &CaseAttributes,
+    ) {
+        let binding = self.binding_mut_at(scope, name);
+        binding.case = attributes.apply(binding.case);
+    }
+
+    fn assignment_value(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+        value: &str,
+    ) -> io::Result<String> {
+        if self.integer_at(scope, name) {
+            crate::shell_arithmetic::evaluate(value, self).map(|value| value.to_string())
+        } else {
+            Ok(self.apply_assignment_case(scope, name, value))
+        }
+    }
+
+    fn apply_assignment_case(&self, scope: VariableScope, name: &str, value: &str) -> String {
+        self.binding_at(scope, name)
+            .and_then(|binding| binding.case)
+            .map_or_else(
+                || value.to_owned(),
+                |case| case.apply(value, self.pattern_locale()),
+            )
+    }
+
+    fn integer_at(&self, scope: VariableScope, name: &str) -> bool {
+        self.binding_at(scope, name)
+            .is_some_and(|binding| binding.integer)
+    }
+
+    fn append_assignment_value(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+        previous: &str,
+        value: &str,
+    ) -> io::Result<String> {
+        if self.integer_at(scope, name) {
+            let previous = crate::shell_arithmetic::evaluate(previous, self)?;
+            let value = crate::shell_arithmetic::evaluate(value, self)?;
+            Ok(previous.wrapping_add(value).to_string())
+        } else {
+            let mut result = previous.to_owned();
+            result.push_str(value);
+            Ok(self.apply_assignment_case(scope, name, &result))
+        }
+    }
+
+    fn append_scalar_assignment_value(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+        value: &str,
+    ) -> io::Result<String> {
+        let previous = self.binding_mut_at(scope, name);
+        let previous = if let Some(values) = &previous.associative {
+            values.get("0")
+        } else if let Some(values) = &previous.indexed {
+            values.get(&0).map(String::as_str)
+        } else {
+            previous.scalar.as_deref()
+        };
+        let previous = previous.unwrap_or_default().to_owned();
+        self.append_assignment_value(scope, name, &previous, value)
+    }
+
+    fn declare_indexed_array_at(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+    ) -> Result<(), ReadonlyVariable> {
+        self.check_writable_at(scope, name)?;
+        let binding = self.binding_mut_at(scope, name);
+        if binding.indexed.is_none() {
+            let values = binding.scalar.take().map(|value| (0, value));
+            binding.indexed = Some(values.into_iter().collect());
+            self.sync_environment(name);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_export_attribute(&mut self, scope: VariableScope, name: &str, enabled: bool) {
+        self.binding_mut_at(scope, name).exported = enabled;
+        self.sync_environment(name);
+    }
+
+    pub(crate) fn assign_array_element(
+        &mut self,
+        name: &str,
+        index: i64,
+        value: &str,
+    ) -> io::Result<bool> {
+        self.update_array_element(name, index, value, false)
+    }
+
+    pub(crate) fn update_array_element(
+        &mut self,
+        name: &str,
+        index: i64,
+        value: &str,
+        append: bool,
+    ) -> io::Result<bool> {
+        let name = self.resolve_reference(name);
+        let name = name.as_str();
+        let scope = self.variable_scope(name);
+        let index = match self.indexed_array(name) {
+            Some(values) => array_index(values, index),
+            None if index == -1 && self.variable(name).is_some() => Some(0),
+            None => usize::try_from(index).ok(),
+        };
+        let Some(index) = index else {
+            return Ok(false);
+        };
+        self.assign_indexed_element_at(scope, name, index, value, append)?;
+        Ok(true)
+    }
+
+    pub(crate) fn assign_indexed_element_at(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+        index: usize,
+        value: &str,
+        append: bool,
+    ) -> io::Result<()> {
+        self.check_writable_at(scope, name)
+            .map_err(io::Error::other)?;
+        let value = if append {
+            let previous = match self
+                .binding_at(scope, name)
+                .and_then(|binding| binding.indexed.as_ref())
+            {
+                Some(values) => values.get(&index).cloned(),
+                None if index == 0 => self
+                    .variable(name)
+                    .and_then(|value| value.into_string().ok()),
+                None => None,
+            };
+            self.append_assignment_value(
+                scope,
+                name,
+                previous.as_deref().unwrap_or_default(),
+                value,
+            )?
+        } else {
+            self.assignment_value(scope, name, value)?
+        };
+        self.declare_indexed_array_at(scope, name)
+            .map_err(io::Error::other)?;
+        let binding = self.binding_mut_at(scope, name);
+        binding.indexed.as_mut().unwrap().insert(index, value);
+        binding.array_assigned = true;
+        Ok(())
+    }
+
+    pub(crate) fn unset_array_element(
+        &mut self,
+        name: &str,
+        index: i64,
+    ) -> Result<bool, ReadonlyVariable> {
+        let name = self.resolve_reference(name);
+        let name = name.as_str();
+        self.check_writable(name)?;
+        let Some(values) = self.indexed_array(name) else {
+            return Ok(true);
+        };
+        let Some(index) = array_index(values, index) else {
+            return Ok(false);
+        };
+        let binding = self.binding_mut_at(self.variable_scope(name), name);
+        if binding.indexed.as_mut().unwrap().remove(&index).is_some() {
+            binding.array_assigned = true;
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn unset_associative_element(
+        &mut self,
+        name: &str,
+        key: &str,
+    ) -> Result<(), ReadonlyVariable> {
+        let name = self.resolve_reference(name);
+        let name = name.as_str();
+        let scope = self.variable_scope(name);
+        self.check_writable(name)?;
+        if self.is_alias_array_at(scope, name) {
+            // Bash 4.4 keeps the alias when an element of the dynamic
+            // BASH_ALIASES array is unset; only the array view changes.
+            let _ = key;
+            self.refresh_alias_array();
+            return Ok(());
+        }
+        if self.is_command_array_at(scope, name) {
+            self.commands.remove(key);
+            self.refresh_command_array();
+            return Ok(());
+        }
+        if let Some(values) = self.binding_mut_at(scope, name).associative.as_mut() {
+            values.remove(key);
+        }
+        Ok(())
+    }
+
+    fn unset_variable(&mut self, name: &str) {
+        if name == "POSIXLY_CORRECT" {
+            self.posix = false;
+        }
+        let scope = self.variable_scope(name);
+        if scope != VariableScope::GLOBAL && scope == self.declaration_scope(false) {
+            *self.binding_mut_at(scope, name) = VariableBinding::default();
+        } else {
+            self.scope_bindings_mut(scope).remove(name);
+        }
+        if self.binding(name).is_some() {
+            self.sync_environment(name);
+        } else {
+            unsafe { std::env::remove_var(name) };
+        }
+    }
+
+    pub(crate) fn execute(
+        &mut self,
+        arguments: &[OsString],
+        input: &mut dyn Read,
+        input_is_terminal: bool,
+        output: &mut dyn Write,
+        mut diagnostics: BuiltinDiagnostics<'_>,
+    ) -> Result<i32, UnboundParameter> {
+        let program = diagnostics.program;
+        let location = diagnostics.location;
+        let errors = &mut *diagnostics.errors;
+        Ok(match program {
+            "cd" => crate::shell_builtins::cd_in_session(self, arguments, output, errors),
+            "declare" | "local" | "typeset" => self.declare(arguments, output, &mut diagnostics),
+            "read" => self.read(arguments, input, input_is_terminal, errors),
+            "let" => self.let_arithmetic(arguments, errors)?,
+            "export" => self.export(arguments, output, errors),
+            "readonly" => self.mark_readonly(arguments, output, &mut diagnostics),
+            "unset" => self.unset(arguments, &mut diagnostics),
+            "hash" => self.hash_builtin(arguments, output, errors),
+            "getopts" => self.getopts(arguments, location, errors),
+            "printf" => self.printf_builtin(arguments, input, output, errors),
+            "history" => self.history.execute(arguments, output, errors),
+            "type" => crate::type_builtin::execute(
+                arguments,
+                &self.aliases,
+                &self.functions,
+                output,
+                errors,
+            ),
+            "trap" => self.trap(arguments, output, errors),
+            "shopt" => self.shopt(arguments, output, errors),
+            "jobs" => self.jobs(arguments, output, errors),
+            "wait" => self.wait(arguments, output, errors),
+            "set" => set(self, arguments, output, errors),
+            "shift" => shift_positional(&mut self.invocation, arguments, errors),
+            _ => {
+                let status = self.aliases.execute(program, arguments, output, errors);
+                self.refresh_alias_array();
+                status
+            }
+        })
+    }
+
+    fn printf_builtin(
+        &mut self,
+        arguments: &[OsString],
+        input: &mut dyn Read,
+        output: &mut dyn Write,
+        errors: &mut dyn Write,
+    ) -> i32 {
+        let arguments = arguments
+            .strip_prefix(&[OsString::from("--")])
+            .unwrap_or(arguments);
+        let arguments: Vec<OsString> = arguments
+            .iter()
+            .map(|argument| shell_text::to_native(argument).into_owned())
+            .collect();
+        let Some(target) = arguments.strip_prefix(&[OsString::from("-v")]) else {
+            let status = crate::printf::printf(&arguments, input, output, errors);
+            let _ = output.flush();
+            return status;
+        };
+        let Some((target, format_arguments)) = target.split_first() else {
+            let _ = writeln!(errors, "printf: -v: option requires an argument");
+            return 2;
+        };
+        let target = shell_text::from_native(target)
+            .to_string_lossy()
+            .into_owned();
+        let mut buffer = Vec::new();
+        let status = crate::printf::printf(format_arguments, input, &mut buffer, errors);
+        if status != 0 {
+            return status;
+        }
+        let value = shell_text::from_bytes(&buffer).into_owned();
+        let assignment: io::Result<()> =
+            if let Some((array, index)) = crate::shell::array_parameter(&target) {
+                if self.is_associative_array(array) {
+                    self.assign_associative_element(array, index, &value, false)
+                } else {
+                    let index = index.trim().parse::<i64>().unwrap_or(0);
+                    self.assign_array_element(array, index, &value)
+                        .and_then(|assigned| {
+                            if assigned {
+                                Ok(())
+                            } else {
+                                Err(io::Error::other(format!(
+                                    "{array}[{index}]: bad array subscript"
+                                )))
+                            }
+                        })
+                }
+            } else {
+                self.assign(&target, &value)
+            };
+        if let Err(error) = assignment {
+            let _ = writeln!(errors, "printf: {error}");
+            return 1;
+        }
+        0
+    }
+
+    fn getopts(
+        &mut self,
+        arguments: &[OsString],
+        location: Option<(&OsStr, usize)>,
+        errors: &mut dyn Write,
+    ) -> i32 {
+        // GNU getopts accepts no options of its own; only `--` is recognized.
+        let mut operands = arguments;
+        if let Some((first, rest)) = operands.split_first() {
+            match first.to_str() {
+                Some("--") => operands = rest,
+                Some(text) if text.len() > 1 && text.starts_with('-') => {
+                    let option = text.chars().nth(1).unwrap_or('-');
+                    report_getopts(location, errors, format_args!("-{option}: invalid option"));
+                    let _ = writeln!(errors, "getopts: usage: getopts optstring name [arg]");
+                    return 2;
+                }
+                _ => {}
+            }
+        }
+        let (Some(option_string), Some(name)) = (
+            operands.first().and_then(|value| value.to_str()),
+            operands.get(1).and_then(|value| value.to_str()),
+        ) else {
+            let _ = writeln!(errors, "getopts: usage: getopts optstring name [arg]");
+            return 2;
+        };
+        let silent = option_string.starts_with(':');
+        let option_string = option_string.strip_prefix(':').unwrap_or(option_string);
+        let reporting = !silent && self.getopts_reporting_enabled();
+        let values: Vec<String> = if operands.len() > 2 {
+            operands[2..]
+                .iter()
+                .map(|value| value.to_string_lossy().into_owned())
+                .collect()
+        } else {
+            self.invocation
+                .arguments
+                .iter()
+                .map(|value| value.to_string_lossy().into_owned())
+                .collect()
+        };
+        let scope = self.variable_scope("OPTIND").0;
+        let mut index = self
+            .variable("OPTIND")
+            .and_then(|value| value.to_string_lossy().parse::<usize>().ok())
+            .unwrap_or(1);
+        if index == 0 {
+            index = 1;
+        }
+        let mut offset = match self.getopts_states.get(&scope) {
+            Some((last, offset)) if *last == index => *offset,
+            _ => 0,
+        };
+        loop {
+            if index > values.len() {
+                return self.finish_getopts(
+                    scope,
+                    values.len() + 1,
+                    0,
+                    GetoptsOutcome::End,
+                    name,
+                    location,
+                    errors,
+                );
+            }
+            if offset == 0 {
+                let argument = &values[index - 1];
+                if argument == "--" {
+                    return self.finish_getopts(
+                        scope,
+                        index + 1,
+                        0,
+                        GetoptsOutcome::End,
+                        name,
+                        location,
+                        errors,
+                    );
+                }
+                if !argument.starts_with('-') || argument == "-" {
+                    return self.finish_getopts(
+                        scope,
+                        index,
+                        0,
+                        GetoptsOutcome::End,
+                        name,
+                        location,
+                        errors,
+                    );
+                }
+                offset = 1;
+            }
+            let argument = &values[index - 1];
+            if offset >= argument.len() {
+                index += 1;
+                offset = 0;
+                continue;
+            }
+            let option = argument[offset..].chars().next().unwrap();
+            offset += option.len_utf8();
+            let position = if option == ':' {
+                None
+            } else {
+                option_string.find(option)
+            };
+            let Some(position) = position else {
+                if offset >= argument.len() {
+                    index += 1;
+                    offset = 0;
+                }
+                if reporting {
+                    let _ = writeln!(
+                        errors,
+                        "{}: illegal option -- {option}",
+                        shell_text::to_native(&self.invocation.name).to_string_lossy()
+                    );
+                }
+                return self.finish_getopts(
+                    scope,
+                    index,
+                    offset,
+                    GetoptsOutcome::Invalid { option, silent },
+                    name,
+                    location,
+                    errors,
+                );
+            };
+            let takes_argument = option_string[position + option.len_utf8()..].starts_with(':');
+            if !takes_argument {
+                if offset >= argument.len() {
+                    index += 1;
+                    offset = 0;
+                }
+                return self.finish_getopts(
+                    scope,
+                    index,
+                    offset,
+                    GetoptsOutcome::Option {
+                        option,
+                        argument: Some(""),
+                    },
+                    name,
+                    location,
+                    errors,
+                );
+            }
+            if offset < argument.len() {
+                let value = argument[offset..].to_owned();
+                return self.finish_getopts(
+                    scope,
+                    index + 1,
+                    0,
+                    GetoptsOutcome::Option {
+                        option,
+                        argument: Some(&value),
+                    },
+                    name,
+                    location,
+                    errors,
+                );
+            }
+            if index < values.len() {
+                let value = values[index].clone();
+                return self.finish_getopts(
+                    scope,
+                    index + 2,
+                    0,
+                    GetoptsOutcome::Option {
+                        option,
+                        argument: Some(&value),
+                    },
+                    name,
+                    location,
+                    errors,
+                );
+            }
+            if reporting {
+                let _ = writeln!(
+                    errors,
+                    "{}: option requires an argument -- {option}",
+                    shell_text::to_native(&self.invocation.name).to_string_lossy()
+                );
+            }
+            return self.finish_getopts(
+                scope,
+                index + 1,
+                0,
+                GetoptsOutcome::Missing { option, silent },
+                name,
+                location,
+                errors,
+            );
+        }
+    }
+
+    fn getopts_reporting_enabled(&self) -> bool {
+        match self.variable("OPTERR") {
+            Some(value) => {
+                let value = value.to_string_lossy();
+                let value = value.trim_start();
+                if value.is_empty() {
+                    return true;
+                }
+                match value.parse::<i64>() {
+                    Ok(number) => number != 0,
+                    Err(_) => false,
+                }
+            }
+            None => true,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_getopts(
+        &mut self,
+        scope: usize,
+        index: usize,
+        offset: usize,
+        outcome: GetoptsOutcome<'_>,
+        name: &str,
+        location: Option<(&OsStr, usize)>,
+        errors: &mut dyn Write,
+    ) -> i32 {
+        self.bind_getopts_ignoring("OPTIND", &index.to_string(), location, errors);
+        self.getopts_states.insert(scope, (index, offset));
+        match outcome {
+            GetoptsOutcome::End => {
+                self.unbind_getopts("OPTARG");
+                self.bind_getopts_ignoring(name, "?", location, errors);
+                1
+            }
+            GetoptsOutcome::Invalid { option, silent } => {
+                let status = self.bind_getopts(name, "?", location, errors);
+                if silent {
+                    self.bind_getopts_ignoring("OPTARG", &option.to_string(), location, errors);
+                } else {
+                    self.unbind_getopts("OPTARG");
+                }
+                i32::from(!status)
+            }
+            GetoptsOutcome::Missing { option, silent } => {
+                let status =
+                    self.bind_getopts(name, if silent { ":" } else { "?" }, location, errors);
+                if silent {
+                    self.bind_getopts_ignoring("OPTARG", &option.to_string(), location, errors);
+                } else {
+                    self.unbind_getopts("OPTARG");
+                }
+                i32::from(!status)
+            }
+            GetoptsOutcome::Option { option, argument } => {
+                self.bind_getopts_ignoring("OPTARG", argument.unwrap_or(""), location, errors);
+                let status = self.bind_getopts(name, &option.to_string(), location, errors);
+                i32::from(!status)
+            }
+        }
+    }
+
+    fn bind_getopts(
+        &mut self,
+        name: &str,
+        value: &str,
+        location: Option<(&OsStr, usize)>,
+        errors: &mut dyn Write,
+    ) -> bool {
+        if !valid_variable_name(name) {
+            report_getopts(
+                location,
+                errors,
+                format_args!("`{name}': not a valid identifier"),
+            );
+            return false;
+        }
+        match self.assign(name, value) {
+            Ok(()) => true,
+            Err(error) => {
+                report_getopts_runtime(location, errors, format_args!("{error}"));
+                false
+            }
+        }
+    }
+
+    fn bind_getopts_ignoring(
+        &mut self,
+        name: &str,
+        value: &str,
+        location: Option<(&OsStr, usize)>,
+        errors: &mut dyn Write,
+    ) {
+        if let Err(error) = self.assign(name, value) {
+            report_getopts_runtime(location, errors, format_args!("{error}"));
+        }
+    }
+
+    fn unbind_getopts(&mut self, name: &str) {
+        let scope = self.variable_scope(name);
+        self.scope_bindings_mut(scope).remove(name);
+        if self.binding(name).is_some() {
+            self.sync_environment(name);
+        } else {
+            unsafe { std::env::remove_var(name) };
+        }
+    }
+
+    fn hash_builtin(
+        &mut self,
+        arguments: &[OsString],
+        output: &mut dyn Write,
+        errors: &mut dyn Write,
+    ) -> i32 {
+        let mut expunge = false;
+        let mut delete = false;
+        let mut list_portably = false;
+        let mut list_targets = false;
+        let mut pathname: Option<String> = None;
+        let mut operands: Vec<&OsStr> = Vec::new();
+        let mut index = 0;
+        while index < arguments.len() {
+            let argument = arguments[index].as_os_str();
+            index += 1;
+            let Some(text) = argument.to_str() else {
+                operands.push(argument);
+                continue;
+            };
+            if text == "--" {
+                operands.extend(arguments[index..].iter().map(OsString::as_os_str));
+                break;
+            }
+            if text.len() < 2 || !text.starts_with('-') {
+                operands.push(argument);
+                continue;
+            }
+            let bytes = text.as_bytes();
+            let mut flag_index = 1;
+            while flag_index < bytes.len() {
+                let flag = bytes[flag_index];
+                flag_index += 1;
+                match flag {
+                    b'd' => delete = true,
+                    b'l' => list_portably = true,
+                    b'r' => expunge = true,
+                    b't' => list_targets = true,
+                    b'p' => {
+                        let rest = &text[flag_index..];
+                        let value = if rest.is_empty() {
+                            match arguments.get(index) {
+                                Some(value) => {
+                                    index += 1;
+                                    value.clone()
+                                }
+                                None => {
+                                    let _ =
+                                        writeln!(errors, "hash: -p: option requires an argument");
+                                    return 2;
+                                }
+                            }
+                        } else {
+                            OsString::from(rest)
+                        };
+                        pathname = Some(shell_text::encode(&value.to_string_lossy()).into_owned());
+                        flag_index = bytes.len();
+                    }
+                    _ => {
+                        let _ = writeln!(
+                            errors,
+                            "hash: usage: hash [-lr] [-p pathname] [-dt] [name ...]"
+                        );
+                        return 2;
+                    }
+                }
+            }
+        }
+        if expunge {
+            self.commands.clear();
+            self.refresh_command_array();
+            return 0;
+        }
+        if list_targets && operands.is_empty() {
+            let _ = writeln!(errors, "hash: -t: option requires an argument");
+            return 2;
+        }
+        if operands.is_empty() {
+            if self.commands.is_empty() {
+                if !self.posix {
+                    let _ = writeln!(output, "hash: hash table empty");
+                }
+            } else if list_portably {
+                for (name, path, _) in self.commands.entries() {
+                    let _ = writeln!(output, "builtin hash -p {path} {name}");
+                }
+            } else {
+                let _ = writeln!(output, "hits\tcommand");
+                for (_, path, times_found) in self.commands.entries() {
+                    let _ = writeln!(output, "{times_found:4}\t{path}");
+                }
+            }
+            return 0;
+        }
+        let prefix_target = operands.len() > 1;
+        let mut status = 0;
+        for operand in operands {
+            let name = shell_text::encode(&operand.to_string_lossy()).into_owned();
+            if name.contains('/') {
+                continue;
+            }
+            if let Some(path) = &pathname {
+                if crate::files::windows_path(OsStr::new(path)).is_dir() {
+                    let _ = writeln!(errors, "hash: {path}: Is a directory");
+                    status = 1;
+                    continue;
+                }
+                self.commands.insert(&name, path.clone(), 0);
+                self.refresh_command_array();
+                continue;
+            }
+            if delete {
+                if self.commands.remove(&name) {
+                    self.refresh_command_array();
+                } else {
+                    let _ = writeln!(errors, "hash: {name}: not found");
+                    status = 1;
+                }
+                continue;
+            }
+            if list_targets {
+                let Some(path) = self.commands.search(&name) else {
+                    let _ = writeln!(errors, "hash: {name}: not found");
+                    status = 1;
+                    continue;
+                };
+                if list_portably {
+                    let _ = writeln!(output, "builtin hash -p {path} {name}");
+                } else if prefix_target {
+                    let _ = writeln!(output, "{name}\t{path}");
+                } else {
+                    let _ = writeln!(output, "{path}");
+                }
+                continue;
+            }
+            if self.functions.contains_key(&name) || has_session_builtin(&name) {
+                continue;
+            }
+            self.commands.remove(&name);
+            match crate::external::resolve(OsStr::new(&name)) {
+                Ok(path) => {
+                    self.commands.insert(
+                        &name,
+                        shell_text::encode(&path.to_string_lossy()).into_owned(),
+                        0,
+                    );
+                    self.refresh_command_array();
+                }
+                Err(_) => {
+                    let _ = writeln!(errors, "hash: {name}: not found");
+                    status = 1;
+                }
+            }
+        }
+        status
+    }
+
+    fn trap(
+        &mut self,
+        arguments: &[OsString],
+        output: &mut dyn Write,
+        errors: &mut dyn Write,
+    ) -> i32 {
+        let [action, signals @ ..] = arguments else {
+            if arguments.is_empty() {
+                for (signal, action) in &self.traps {
+                    let _ = writeln!(output, "trap -- '{action}' {signal}");
+                }
+                return 0;
+            }
+            let _ = writeln!(errors, "trap: usage: trap [-lp] [[arg] signal_spec ...]");
+            return 2;
+        };
+        if signals.is_empty() {
+            let _ = writeln!(errors, "trap: usage: trap [-lp] [[arg] signal_spec ...]");
+            return 2;
+        }
+        let action = action.to_string_lossy();
+        for signal in signals {
+            let signal = signal.to_string_lossy();
+            let signal = match signal.as_ref() {
+                "0" | "EXIT" => "EXIT",
+                "1" | "HUP" | "SIGHUP" => "HUP",
+                "2" | "INT" | "SIGINT" => "INT",
+                "3" | "QUIT" | "SIGQUIT" => "QUIT",
+                "6" | "ABRT" | "SIGABRT" => "ABRT",
+                "9" | "KILL" | "SIGKILL" => "KILL",
+                "15" | "TERM" | "SIGTERM" => "TERM",
+                _ => {
+                    let _ = writeln!(errors, "trap: {signal}: invalid signal specification");
+                    return 1;
+                }
+            };
+            if action == "-" {
+                self.traps.remove(signal);
+            } else {
+                self.traps.insert(signal.to_owned(), action.to_string());
+            }
+        }
+        0
+    }
+
+    fn read(
+        &mut self,
+        arguments: &[OsString],
+        input: &mut dyn Read,
+        input_is_terminal: bool,
+        errors: &mut dyn Write,
+    ) -> i32 {
+        let mut array = false;
+        let mut raw = false;
+        let mut prompt = None;
+        let mut delimiter = b'\n';
+        let mut names = Vec::new();
+        let mut index = 0;
+        while index < arguments.len() {
+            let argument = arguments[index].to_string_lossy();
+            if argument == "--" {
+                names.extend_from_slice(&arguments[index + 1..]);
+                break;
+            }
+            if argument == "-a" {
+                array = true;
+                index += 1;
+                if let Some(name) = arguments.get(index) {
+                    names.push(name.clone());
+                } else {
+                    let _ = writeln!(errors, "read: -a: option requires an argument");
+                    return 2;
+                }
+            } else if argument == "-r" {
+                raw = true;
+            } else if argument == "-d" {
+                index += 1;
+                let Some(value) = arguments.get(index) else {
+                    let _ = writeln!(errors, "read: -d: option requires an argument");
+                    return 2;
+                };
+                let native = shell_text::to_native(value);
+                delimiter = shell_text::native_bytes(&native)
+                    .first()
+                    .copied()
+                    .unwrap_or(0);
+            } else if argument == "-p" {
+                index += 1;
+                let Some(value) = arguments.get(index) else {
+                    let _ = writeln!(errors, "read: -p: option requires an argument");
+                    return 2;
+                };
+                prompt = Some(value);
+            } else if argument.starts_with('-') {
+                let _ = writeln!(errors, "read: unsupported option {argument}");
+                return 2;
+            } else {
+                names.push(arguments[index].clone());
+            }
+            index += 1;
+        }
+        if let Some(prompt) = prompt.filter(|_| input_is_terminal) {
+            let _ = errors.write_all(prompt.as_encoded_bytes());
+            let _ = errors.flush();
+        }
+
+        let mut line = Vec::new();
+        let mut byte = [0_u8; 1];
+        let mut read_any = false;
+        loop {
+            match input.read(&mut byte) {
+                Ok(0) => break,
+                Ok(_) if byte[0] == delimiter => {
+                    if delimiter == b'\n'
+                        && cfg!(windows)
+                        && input_is_terminal
+                        && line.last() == Some(&b'\r')
+                    {
+                        line.pop();
+                    }
+                    read_any = true;
+                    break;
+                }
+                Ok(_) => {
+                    read_any = true;
+                    line.push(byte[0]);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    let _ = writeln!(errors, "read: {error}");
+                    return 1;
+                }
+            }
+        }
+        if !read_any {
+            return 1;
+        }
+        line.retain(|byte| *byte != 0);
+        let mut line = shell_text::from_bytes(&line).into_owned();
+        if !raw {
+            let mut unescaped = String::with_capacity(line.len());
+            let mut characters = line.chars();
+            while let Some(character) = characters.next() {
+                if character == '\\' {
+                    if let Some(next) = characters.next() {
+                        unescaped.push(next);
+                    } else {
+                        unescaped.push(character);
+                    }
+                } else {
+                    unescaped.push(character);
+                }
+            }
+            line = unescaped;
+        }
+        if !array && names.is_empty() {
+            return match self.assign("REPLY", &line) {
+                Ok(()) => 0,
+                Err(error) => {
+                    let _ = writeln!(errors, "read: {error}");
+                    1
+                }
+            };
+        }
+        let value = self
+            .variable("IFS")
+            .and_then(|value| value.into_string().ok())
+            .unwrap_or_else(|| DEFAULT_IFS.to_owned());
+        let ifs =
+            shell_text::FieldSeparators::new(&value, self.pattern_locale() == PatternLocale::C);
+        let fields = if ifs.is_empty() {
+            vec![line]
+        } else if ifs.has_nonwhitespace() {
+            let bytes = shell_text::bytes(&line);
+            let mut fields = Vec::new();
+            let mut start = 0;
+            for separator in ifs.ranges(&bytes) {
+                fields.push(shell_text::from_bytes(&bytes[start..separator.start]).into_owned());
+                start = separator.end;
+            }
+            fields.push(shell_text::from_bytes(&bytes[start..]).into_owned());
+            fields
+        } else {
+            let bytes = shell_text::bytes(&line);
+            let mut start = 0;
+            ifs.ranges(&bytes)
+                .into_iter()
+                .chain(std::iter::once(bytes.len()..bytes.len()))
+                .filter_map(|separator| {
+                    let field = &bytes[start..separator.start];
+                    start = separator.end;
+                    (!field.is_empty()).then(|| shell_text::from_bytes(field).into_owned())
+                })
+                .collect()
+        };
+
+        if array {
+            let Some(name) = names.first().and_then(|name| name.to_str()) else {
+                let _ = writeln!(errors, "read: -a: invalid array name");
+                return 2;
+            };
+            if !valid_variable_name(name) {
+                let _ = writeln!(errors, "read: {name}: not a valid identifier");
+                return 2;
+            }
+            let values = fields.into_iter().enumerate().collect();
+            return match self.assign_array(name, values) {
+                Ok(()) => 0,
+                Err(error) => {
+                    let _ = writeln!(errors, "read: {error}");
+                    1
+                }
+            };
+        }
+
+        let separator = if ifs.is_empty() {
+            " ".into()
+        } else {
+            ifs.first()
+        };
+        for (position, name) in names.iter().enumerate() {
+            let name = name.to_string_lossy();
+            let element = array_reference_operand(&name);
+            if element.is_none() && !valid_variable_name(&name) {
+                let _ = writeln!(errors, "read: {name}: not a valid identifier");
+                return 2;
+            }
+            let value = if position + 1 == names.len() {
+                fields
+                    .iter()
+                    .skip(position)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(&separator)
+            } else {
+                fields.get(position).cloned().unwrap_or_default()
+            };
+            let assigned = match element {
+                Some((_, "")) => Err(io::Error::other(format!("{name}: bad array subscript"))),
+                Some((_, "@" | "*")) => {
+                    Err(io::Error::other(format!("{name}: bad array subscript")))
+                }
+                Some((array, index)) => crate::shell::arithmetic_word(index)
+                    .and_then(|word| crate::shell_arithmetic::evaluate(&word.text, self))
+                    .and_then(|index| {
+                        if self.assign_array_element(array, index, &value)? {
+                            Ok(())
+                        } else {
+                            Err(io::Error::other(format!("{name}: bad array subscript")))
+                        }
+                    }),
+                None => self.assign(&name, &value),
+            };
+            if let Err(error) = assigned {
+                let _ = writeln!(errors, "read: {error}");
+                return 1;
+            }
+        }
+        0
+    }
+
+    fn wait(
+        &mut self,
+        arguments: &[OsString],
+        _output: &mut dyn Write,
+        errors: &mut dyn Write,
+    ) -> i32 {
+        if arguments.is_empty() {
+            let jobs = std::mem::take(&mut self.background_jobs);
+            let mut status = 0;
+            for mut job in jobs {
+                status = match job.process.wait() {
+                    Ok(Some(status)) => status,
+                    Ok(None) => 130,
+                    Err(error) => {
+                        let _ = writeln!(errors, "wait: {}: {error}", job.pid);
+                        127
+                    }
+                };
+            }
+            return status;
+        }
+        let mut status = 0;
+        for argument in arguments {
+            let Some(pid) = argument
+                .to_str()
+                .and_then(|value| value.parse::<u32>().ok())
+            else {
+                let _ = writeln!(errors, "wait: {}: not a child", argument.to_string_lossy());
+                status = 127;
+                continue;
+            };
+            let Some(index) = self.background_jobs.iter().position(|job| job.pid == pid) else {
+                let _ = writeln!(errors, "wait: {pid}: not a child");
+                status = 127;
+                continue;
+            };
+            let mut job = self.background_jobs.remove(index);
+            status = match job.process.wait() {
+                Ok(Some(status)) => status,
+                Ok(None) => 130,
+                Err(error) => {
+                    let _ = writeln!(errors, "wait: {pid}: {error}");
+                    127
+                }
+            };
+        }
+        status
+    }
+
+    fn jobs(
+        &mut self,
+        arguments: &[OsString],
+        output: &mut dyn Write,
+        errors: &mut dyn Write,
+    ) -> i32 {
+        if !arguments.is_empty() {
+            let _ = writeln!(
+                errors,
+                "jobs: options and job specifications are not supported"
+            );
+            return 2;
+        }
+        let count = self.background_jobs.len();
+        for (index, job) in self.background_jobs.iter_mut().enumerate() {
+            if job.status.is_none() {
+                match job.process.try_wait() {
+                    Ok(status) => job.status = status,
+                    Err(error) => {
+                        let _ = writeln!(errors, "jobs: {}: {error}", job.pid);
+                        continue;
+                    }
+                }
+            }
+            let marker = if index + 1 == count {
+                '+'
+            } else if index + 2 == count {
+                '-'
+            } else {
+                ' '
+            };
+            let state = job
+                .status
+                .map_or_else(|| "Running".to_owned(), |status| format!("Done ({status})"));
+            if writeln!(output, "[{}]{marker} {state}\t{}", job.id, job.command).is_err() {
+                return 1;
+            }
+        }
+        0
+    }
+
+    pub(crate) fn shopt_enabled(&self, option: &str) -> bool {
+        if option == "sourcepath" {
+            !self.disabled_shopt.contains(option)
+        } else if option == "expand_aliases" {
+            self.shopt.contains(option) && !self.disabled_shopt.contains(option)
+        } else {
+            self.shopt.contains(option)
+        }
+    }
+
+    fn shopt(
+        &mut self,
+        arguments: &[OsString],
+        output: &mut dyn Write,
+        errors: &mut dyn Write,
+    ) -> i32 {
+        let mut mode = 'p';
+        let mut operands = Vec::new();
+        for argument in arguments {
+            match argument.to_str() {
+                Some("-s") => mode = 's',
+                Some("-u") => mode = 'u',
+                Some("-q") => mode = 'q',
+                Some("-p") => mode = 'p',
+                Some("--") => continue,
+                Some(option) if option.starts_with('-') => {
+                    let _ = writeln!(errors, "shopt: {option}: invalid option");
+                    return 2;
+                }
+                _ => operands.push(argument.to_string_lossy().into_owned()),
+            }
+        }
+        if operands.is_empty() {
+            if mode == 's' || mode == 'u' {
+                let _ = writeln!(errors, "shopt: -s or -u requires an argument");
+                return 2;
+            }
+            if mode == 'p' {
+                for &option in SHOPT_OPTIONS {
+                    let _ = writeln!(
+                        output,
+                        "shopt -{} {option}",
+                        if self.shopt_enabled(option) { 's' } else { 'u' }
+                    );
+                }
+            }
+            return 0;
+        }
+        let mut status = 0;
+        for option in operands {
+            if !SHOPT_OPTIONS.contains(&option.as_str()) {
+                let _ = writeln!(errors, "shopt: {option}: invalid shell option name");
+                status = 1;
+                continue;
+            }
+            match mode {
+                's' => {
+                    if option == "sourcepath" {
+                        self.disabled_shopt.remove(&option);
+                    } else {
+                        self.disabled_shopt.remove(&option);
+                        self.shopt.insert(option);
+                    }
+                }
+                'u' => {
+                    if option == "sourcepath" {
+                        self.disabled_shopt.insert(option);
+                    } else {
+                        self.shopt.remove(&option);
+                        if option == "expand_aliases" {
+                            self.disabled_shopt.insert(option);
+                        }
+                    }
+                }
+                'q' => status |= i32::from(!self.shopt_enabled(&option)),
+                _ => {
+                    let _ = writeln!(
+                        output,
+                        "shopt -{} {option}",
+                        if self.shopt_enabled(&option) {
+                            's'
+                        } else {
+                            'u'
+                        }
+                    );
+                }
+            }
+        }
+        status
+    }
+
+    fn let_arithmetic(
+        &mut self,
+        arguments: &[OsString],
+        errors: &mut dyn Write,
+    ) -> Result<i32, UnboundParameter> {
+        let mut result = 0;
+        for argument in arguments {
+            let Some(expression) = argument.to_str() else {
+                let _ = writeln!(errors, "let: arithmetic expression is not valid Unicode");
+                return Ok(1);
+            };
+            match crate::shell_arithmetic::evaluate(expression, self) {
+                Ok(value) => result = value,
+                Err(error) => match error.downcast::<UnboundParameter>() {
+                    Ok(error) => return Err(error),
+                    Err(error) => {
+                        let _ = writeln!(errors, "let: {error}");
+                        return Ok(1);
+                    }
+                },
+            }
+        }
+        Ok(i32::from(result == 0))
+    }
+
+    fn declare(
+        &mut self,
+        arguments: &[OsString],
+        output: &mut dyn Write,
+        diagnostics: &mut BuiltinDiagnostics<'_>,
+    ) -> i32 {
+        let local = diagnostics.program == "local";
+        if local && !self.in_function() {
+            diagnostics.report(format_args!("can only be used in a function"));
+            return 1;
+        }
+        let (
+            DeclarationOptions {
+                indexed,
+                associative,
+                remove_indexed,
+                remove_associative,
+                readonly,
+                print,
+                global,
+                integer,
+                export,
+                case,
+                function,
+                function_names,
+                nameref,
+            },
+            option_index,
+        ) = match DeclarationOptions::parse(arguments) {
+            Ok(options) => options,
+            Err(option) => {
+                diagnostics.report(format_args!("unsupported option {option}"));
+                return 2;
+            }
+        };
+        let operands = &arguments[option_index..];
+        if nameref == Some(true) && operands.is_empty() {
+            return self.print_namerefs(output);
+        }
+        if nameref.is_some() {
+            return self.set_namerefs(operands, nameref == Some(true), diagnostics);
+        }
+        if function || function_names {
+            return self.print_function_definitions(operands, function_names, output, diagnostics);
+        }
+        if operands.is_empty() && case.enabled != 0 && !local {
+            let names = self
+                .bound_names()
+                .into_iter()
+                .filter(|name| {
+                    self.binding(name).is_some_and(|binding| {
+                        (!indexed || binding.indexed.is_some())
+                            && (!associative || binding.associative.is_some())
+                            && (case.matches(binding.case)
+                                || integer == Some(true) && binding.integer
+                                || readonly && binding.readonly
+                                || export == Some(true) && binding.exported)
+                    })
+                })
+                .map(OsString::from)
+                .collect::<Vec<_>>();
+            return if names.is_empty() {
+                0
+            } else {
+                self.print_declarations(&names, output, diagnostics)
+            };
+        }
+        if print {
+            return if local && operands.is_empty() {
+                self.print_locals(output, diagnostics)
+            } else if export == Some(true) && operands.is_empty() {
+                self.print_exported(output, indexed, associative)
+            } else if associative && operands.is_empty() {
+                self.print_associative_arrays(output)
+            } else if operands.is_empty() && integer == Some(true) {
+                self.print_integer_declarations(indexed, readonly, output, diagnostics)
+            } else if indexed && operands.is_empty() {
+                self.print_indexed_arrays(output)
+            } else {
+                self.print_declarations(operands, output, diagnostics)
+            };
+        }
+        if operands.is_empty() {
+            return if export == Some(true) {
+                self.print_exported(output, indexed, associative)
+            } else if associative {
+                self.print_associative_arrays(output)
+            } else if integer == Some(true) {
+                self.print_integer_declarations(indexed, readonly, output, diagnostics)
+            } else if remove_indexed {
+                0
+            } else if indexed && readonly {
+                self.print_readonly_arrays(output, false)
+            } else if indexed {
+                self.print_indexed_arrays(output)
+            } else if readonly {
+                self.print_readonly(output)
+            } else if local {
+                self.print_locals(output, diagnostics)
+            } else {
+                self.print_declarations(&[], output, diagnostics)
+            };
+        }
+        let scope = self.declaration_scope(global);
+        let mut status = 0;
+        for operand in operands {
+            let operand = operand.to_string_lossy();
+            let (variable_name, array_element, value, append) = if let Some((
+                name,
+                key,
+                value,
+                append,
+            )) =
+                crate::shell::indexed_assignment(&operand)
+            {
+                (name, Some(key), Some(value), append)
+            } else if let Some((name, value, append)) = crate::shell::scalar_assignment(&operand) {
+                (name, None, Some(value), append)
+            } else if let Some((name, value)) = operand.split_once('=') {
+                (name, None, Some(value), false)
+            } else if let Some((name, key)) = array_reference_operand(&operand) {
+                (name, Some(key), None, false)
+            } else {
+                (operand.as_ref(), None, None, false)
+            };
+            if !valid_variable_name(variable_name) {
+                diagnostics.report(format_args!("`{operand}': not a valid identifier"));
+                status = 1;
+                continue;
+            }
+            if array_element == Some("") {
+                if value.is_some() {
+                    diagnostics
+                        .report_runtime(format_args!("{variable_name}[]: bad array subscript"));
+                } else {
+                    diagnostics.report(format_args!("`{operand}': not a valid identifier"));
+                }
+                status = 1;
+                continue;
+            }
+            let balanced_subscript = |element: &str| {
+                let mut depth = 0usize;
+                for character in element.chars() {
+                    match character {
+                        '[' => depth += 1,
+                        ']' => {
+                            if depth == 0 {
+                                return false;
+                            }
+                            depth -= 1;
+                        }
+                        _ => {}
+                    }
+                }
+                depth == 0
+            };
+            if array_element.is_some_and(|element| {
+                element.contains('[')
+                    && !(balanced_subscript(element)
+                        && (associative || self.is_associative_array(variable_name)))
+            }) {
+                let display = operand.replace(['\'', '"'], "");
+                diagnostics.report(format_args!("`{display}': not a valid identifier"));
+                status = 1;
+                continue;
+            }
+            if remove_indexed || remove_associative {
+                if self
+                    .binding_at(scope, variable_name)
+                    .is_some_and(|binding| {
+                        remove_indexed && binding.indexed.is_some()
+                            || remove_associative && binding.associative.is_some()
+                    })
+                {
+                    diagnostics.report(format_args!(
+                        "{variable_name}: cannot destroy array variables in this way"
+                    ));
+                    status = 1;
+                }
+                continue;
+            }
+            if let Err(error) = self.prepare_declaration(scope, variable_name) {
+                diagnostics.report(format_args!("{error}"));
+                status = 1;
+                continue;
+            }
+            if array_element.is_some()
+                && !indexed
+                && !associative
+                && !self.is_array_at(scope, variable_name)
+                && value.is_some_and(|value| value.starts_with('(') && value.ends_with(')'))
+            {
+                diagnostics.report_runtime(format_args!(
+                    "warning: {operand}: quoted compound array assignment deprecated"
+                ));
+            }
+            if associative {
+                if let Err(error) = self.declare_associative_array(scope, variable_name) {
+                    diagnostics.report(format_args!("{error}"));
+                    status = 1;
+                    continue;
+                }
+            } else if self.is_associative_array_at(scope, variable_name) {
+                if indexed {
+                    diagnostics.report(format_args!(
+                        "{variable_name}: cannot convert associative to indexed array"
+                    ));
+                    status = 1;
+                    continue;
+                }
+            } else if (indexed || array_element.is_some())
+                && let Err(error) = self.declare_indexed_array_at(scope, variable_name)
+            {
+                diagnostics.report(format_args!("{error}"));
+                status = 1;
+                continue;
+            }
+            if let Some(enabled) = integer
+                && let Err(error) = self.set_integer_attribute(scope, variable_name, enabled)
+            {
+                diagnostics.report(format_args!("{error}"));
+                status = 1;
+                continue;
+            }
+            if let Some(enabled) = export {
+                self.set_export_attribute(scope, variable_name, enabled);
+            }
+            self.set_case_attributes(scope, variable_name, &case);
+            if let Some(value) = value {
+                let assignment: Result<(), String> = if let Some(index) = array_element
+                    && self.is_associative_array_at(scope, variable_name)
+                {
+                    crate::shell::associative_key_word(index)
+                        .and_then(|word| {
+                            if word.text.is_empty() {
+                                return Err(io::Error::other("bad array subscript"));
+                            }
+                            self.assign_associative_element_at(
+                                scope,
+                                variable_name,
+                                &word.text,
+                                value,
+                                append,
+                            )
+                        })
+                        .map_err(|error| error.to_string())
+                } else if let Some(index) = array_element {
+                    let expression = crate::shell::arithmetic_word(index)
+                        .map(|word| word.text)
+                        .map_err(|error| error.to_string());
+                    match expression.and_then(|expression| {
+                        crate::shell_arithmetic::evaluate(&expression, self)
+                            .map_err(|error| error.to_string())
+                    }) {
+                        Ok(index) => {
+                            match self.update_array_element(variable_name, index, value, append) {
+                                Ok(true) => Ok(()),
+                                Ok(false) => Err("bad array subscript".to_owned()),
+                                Err(error) => Err(error.to_string()),
+                            }
+                        }
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    self.assign_at(scope, variable_name, value, append)
+                        .map_err(|error| error.to_string())
+                };
+                if let Err(error) = assignment {
+                    diagnostics.report(format_args!("{error}"));
+                    status = 1;
+                    continue;
+                }
+            }
+            if readonly {
+                self.binding_mut_at(scope, variable_name).readonly = true;
+            }
+        }
+        status
+    }
+
+    fn bound_names(&self) -> BTreeSet<&str> {
+        std::iter::once(&self.bindings.global)
+            .chain(&self.bindings.locals)
+            .flat_map(|bindings| bindings.keys().map(String::as_str))
+            .collect()
+    }
+
+    fn print_locals(
+        &self,
+        output: &mut dyn Write,
+        diagnostics: &mut BuiltinDiagnostics<'_>,
+    ) -> i32 {
+        let names = self
+            .bindings
+            .locals
+            .last()
+            .unwrap()
+            .iter()
+            .filter(|(_, binding)| binding.declared)
+            .map(|(name, _)| OsString::from(name))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        if names.is_empty() {
+            return 0;
+        }
+        self.print_declarations(&names, output, diagnostics)
+    }
+
+    pub(crate) fn nameref_target(&self, name: &str) -> Option<String> {
+        self.binding(name)?.nameref.clone()
+    }
+
+    fn print_namerefs(&self, output: &mut dyn Write) -> i32 {
+        let mut status = 0;
+        for name in self.bound_names() {
+            let Some(target) = self
+                .binding(name)
+                .and_then(|binding| binding.nameref.clone())
+            else {
+                continue;
+            };
+            if write_declaration(output, format_args!("declare -n {name}=\"{target}\"\n")).is_err()
+            {
+                status = 1;
+            }
+        }
+        status
+    }
+
+    fn set_namerefs(
+        &mut self,
+        operands: &[OsString],
+        enabled: bool,
+        diagnostics: &mut BuiltinDiagnostics<'_>,
+    ) -> i32 {
+        let mut status = 0;
+        for operand in operands {
+            let operand = operand.to_string_lossy();
+            if enabled
+                && let Some((left, _)) = operand.split_once('=')
+                && crate::shell::array_parameter(left).is_some()
+            {
+                diagnostics.report(format_args!(
+                    "{left}: reference variable cannot be an array"
+                ));
+                status = 1;
+                continue;
+            }
+            let (name, value) = crate::shell::scalar_assignment(&operand)
+                .map_or((operand.as_ref(), None), |(name, value, _)| {
+                    (name, Some(value))
+                });
+            if !valid_variable_name(name) {
+                diagnostics.report(format_args!("`{operand}': not a valid identifier"));
+                status = 1;
+                continue;
+            }
+            let scope = self.declaration_scope(false);
+            if enabled {
+                let target = value.map(str::to_owned).or_else(|| {
+                    self.binding_at(scope, name)
+                        .and_then(|binding| binding.scalar.clone())
+                });
+                if target.as_deref() == Some(name) {
+                    diagnostics.report(format_args!(
+                        "{name}: nameref variable self references not allowed"
+                    ));
+                    status = 1;
+                    continue;
+                }
+                if let Some(target_name) = target.as_deref()
+                    && self.is_array(target_name)
+                {
+                    diagnostics.report(format_args!(
+                        "{name}: reference variable cannot be an array"
+                    ));
+                    status = 1;
+                    continue;
+                }
+                if let Some(target_name) = target.as_deref() {
+                    let mut current = target_name.to_owned();
+                    let mut circular = false;
+                    for _ in 0..32 {
+                        if current == name {
+                            circular = true;
+                            break;
+                        }
+                        let Some(next) = self
+                            .binding(&current)
+                            .and_then(|binding| binding.nameref.clone())
+                        else {
+                            break;
+                        };
+                        current = next;
+                    }
+                    if circular {
+                        diagnostics
+                            .report(format_args!("warning: {name}: circular name reference"));
+                        diagnostics.report_runtime(format_args!(
+                            "warning: {name}: circular name reference"
+                        ));
+                    }
+                }
+                let binding = self.binding_mut_at(scope, name);
+                binding.nameref = Some(target.unwrap_or_default());
+                binding.scalar = None;
+                self.sync_environment(name);
+            } else {
+                let existing = self
+                    .binding_at(scope, name)
+                    .and_then(|binding| binding.nameref.clone());
+                if let Some(value) = value {
+                    let assigned = if existing.is_some() {
+                        self.update_variable(name, value, false)
+                    } else {
+                        self.assign_at(scope, name, value, false)
+                    };
+                    if let Err(error) = assigned {
+                        diagnostics.report_runtime(format_args!("{error}"));
+                        status = 1;
+                        continue;
+                    }
+                }
+                let binding = self.binding_mut_at(scope, name);
+                binding.nameref = None;
+                if let Some(target) = existing
+                    && binding.scalar.is_none()
+                {
+                    binding.scalar = Some(target);
+                }
+            }
+        }
+        status
+    }
+
+    fn print_function_definitions(
+        &self,
+        operands: &[OsString],
+        names_only: bool,
+        output: &mut dyn Write,
+        diagnostics: &mut BuiltinDiagnostics<'_>,
+    ) -> i32 {
+        let names = if operands.is_empty() {
+            self.functions.keys().cloned().collect::<Vec<_>>()
+        } else {
+            operands
+                .iter()
+                .filter_map(|operand| operand.to_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        let mut names = names;
+        names.sort();
+        let mut status = 0;
+        for name in names {
+            let Some(body) = self.functions.get(&name) else {
+                diagnostics.report(format_args!("{name}: not found"));
+                status = 1;
+                continue;
+            };
+            if names_only {
+                let _ = writeln!(output, "declare -f {name}");
+                continue;
+            }
+            if write_function_definition(&name, body, output).is_err() {
+                return 1;
+            }
+        }
+        status
+    }
+
+    fn print_declarations(
+        &self,
+        operands: &[OsString],
+        output: &mut dyn Write,
+        diagnostics: &mut BuiltinDiagnostics<'_>,
+    ) -> i32 {
+        let names: Vec<String> = if operands.is_empty() {
+            let mut names = self
+                .bound_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>();
+            names.extend(std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()));
+            names.into_iter().collect()
+        } else {
+            operands
+                .iter()
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect()
+        };
+        let mut status = 0;
+        for name in names {
+            if let Some(target) = self
+                .binding(&name)
+                .and_then(|binding| binding.nameref.clone())
+            {
+                let flags = self.binding(&name).map_or_else(
+                    || "-n".to_owned(),
+                    |binding| {
+                        let flags = binding.declaration_flags();
+                        if flags == "--" {
+                            "-n".to_owned()
+                        } else {
+                            format!("-n{}", &flags[1..])
+                        }
+                    },
+                );
+                if write_declaration(
+                    output,
+                    format_args!("declare {flags} {name}=\"{target}\"\n"),
+                )
+                .is_err()
+                {
+                    return 1;
+                }
+                continue;
+            }
+            if self.is_associative_array(&name) {
+                if self
+                    .write_associative_array_declaration(&name, output)
+                    .is_err()
+                {
+                    return 1;
+                }
+                continue;
+            }
+            let binding = self.binding(&name);
+            if let Some(values) = self.indexed_array(&name) {
+                if self.write_array_declaration(&name, values, output).is_err() {
+                    return 1;
+                }
+                continue;
+            }
+            let value = self.variable(&name);
+            let flags = binding.map_or_else(
+                || if value.is_some() { "-x" } else { "--" }.to_owned(),
+                VariableBinding::declaration_flags,
+            );
+            if value.is_none() && flags == "--" && !binding.is_some_and(|binding| binding.declared)
+            {
+                if operands.is_empty() {
+                    continue;
+                }
+                diagnostics.report(format_args!("{name}: not found"));
+                status = 1;
+                continue;
+            }
+            let result = if let Some(value) = value {
+                let value = quote_declaration_value(&value);
+                write_declaration(output, format_args!("declare {flags} {name}={value}\n"))
+            } else {
+                writeln!(output, "declare {flags} {name}")
+            };
+            if result.is_err() {
+                return 1;
+            }
+        }
+        status
+    }
+
+    fn print_associative_arrays(&self, output: &mut dyn Write) -> i32 {
+        i32::from(
+            self.bound_names()
+                .into_iter()
+                .filter(|name| self.is_associative_array(name))
+                .any(|name| {
+                    self.write_associative_array_declaration(name, output)
+                        .is_err()
+                }),
+        )
+    }
+
+    fn print_indexed_arrays(&self, output: &mut dyn Write) -> i32 {
+        for name in self.bound_names() {
+            let Some(values) = self.indexed_array(name) else {
+                continue;
+            };
+            if self.write_array_declaration(name, values, output).is_err() {
+                return 1;
+            }
+        }
+        0
+    }
+
+    fn print_integer_declarations(
+        &self,
+        indexed_only: bool,
+        readonly_only: bool,
+        output: &mut dyn Write,
+        diagnostics: &mut BuiltinDiagnostics<'_>,
+    ) -> i32 {
+        let names = self
+            .bound_names()
+            .into_iter()
+            .filter(|name| {
+                self.binding(name).is_some_and(|binding| {
+                    binding.integer
+                        && (!indexed_only || binding.indexed.is_some())
+                        && (!readonly_only || binding.readonly)
+                })
+            })
+            .map(OsString::from)
+            .collect::<Vec<_>>();
+        if names.is_empty() {
+            return 0;
+        }
+        self.print_declarations(&names, output, diagnostics)
+    }
+
+    fn print_readonly_arrays(&self, output: &mut dyn Write, readonly_command: bool) -> i32 {
+        for name in self.bound_names() {
+            let Some(values) = self.indexed_array(name) else {
+                continue;
+            };
+            if !self.binding(name).unwrap().readonly {
+                continue;
+            }
+            let result = if readonly_command {
+                let elements = values
+                    .iter()
+                    .map(|(index, value)| {
+                        format!("[{index}]={}", quote_declaration_value(OsStr::new(value)))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if values.is_empty() && !self.array_has_value(name) {
+                    writeln!(output, "readonly -a {name}")
+                } else {
+                    write_declaration(output, format_args!("readonly -a {name}=({elements})\n"))
+                }
+            } else {
+                self.write_array_declaration(name, values, output)
+            };
+            if result.is_err() {
+                return 1;
+            }
+        }
+        0
+    }
+
+    fn write_array_declaration(
+        &self,
+        name: &str,
+        values: &BTreeMap<usize, String>,
+        output: &mut dyn Write,
+    ) -> io::Result<()> {
+        let flags = self.binding(name).unwrap().declaration_flags();
+        if values.is_empty() {
+            if self.array_has_value(name) {
+                writeln!(output, "declare {flags} {name}=()")
+            } else {
+                writeln!(output, "declare {flags} {name}")
+            }
+        } else {
+            let elements = values
+                .iter()
+                .map(|(index, value)| {
+                    format!("[{index}]={}", quote_declaration_value(OsStr::new(value)))
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            write_declaration(
+                output,
+                format_args!("declare {flags} {name}=({elements})\n"),
+            )
+        }
+    }
+
+    pub(crate) fn array_has_value(&self, name: &str) -> bool {
+        let name = self.resolve_reference(name);
+        let name = name.as_str();
+        let Some(binding) = self.binding(name) else {
+            return false;
+        };
+        if let Some(values) = &binding.associative {
+            return !values.buckets.is_empty() || binding.array_assigned;
+        }
+        binding.indexed.as_ref().is_some_and(|values| {
+            !values.is_empty()
+                || binding.array_assigned
+                || self.variable_scope(name) == VariableScope::GLOBAL
+                    && matches!(name, "BASH_ARGC" | "BASH_ARGV" | "DIRSTACK" | "GROUPS")
+        })
+    }
+
+    fn write_associative_array_declaration(
+        &self,
+        name: &str,
+        output: &mut dyn Write,
+    ) -> io::Result<()> {
+        let binding = self.binding(name).unwrap();
+        let flags = binding.declaration_flags();
+        if !self.array_has_value(name) {
+            return writeln!(output, "declare {flags} {name}");
+        }
+        let elements = self.associative_array_elements(name);
+        write_declaration(
+            output,
+            format_args!("declare {flags} {name}=({elements})\n"),
+        )
+    }
+
+    fn write_associative_array_assignment(
+        &self,
+        name: &str,
+        output: &mut dyn Write,
+    ) -> io::Result<()> {
+        let elements = self.associative_array_elements(name);
+        write_declaration(output, format_args!("{name}=({elements})\n"))
+    }
+
+    fn associative_array_elements(&self, name: &str) -> String {
+        let mut elements = String::new();
+        let Some(associative) = self
+            .binding(name)
+            .and_then(|binding| binding.associative.as_ref())
+        else {
+            return elements;
+        };
+        for (key, value) in associative.entries() {
+            use std::fmt::Write as _;
+            let key = if key.starts_with(['#', '~'])
+                || key.contains([
+                    ' ', '\t', '\n', '\'', '"', '\\', '|', '&', ';', '(', ')', '<', '>', '!', '{',
+                    '}', '*', '[', '?', ']', '^', '$', '`',
+                ])
+                || key.contains("=~")
+                || key.contains(":~")
+                || key == "@"
+            {
+                quote_declaration_value(OsStr::new(key))
+            } else {
+                key.to_owned()
+            };
+            write!(
+                elements,
+                "[{key}]={} ",
+                quote_declaration_value(OsStr::new(value))
+            )
+            .unwrap();
+        }
+        elements
+    }
+
+    fn print_set(&self, output: &mut dyn Write) -> i32 {
+        let mut names = self
+            .bound_names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        names.extend(std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()));
+        for name in names {
+            let result = if self.is_associative_array(&name) {
+                self.write_associative_array_assignment(&name, output)
+            } else if let Some(values) = self.indexed_array(&name) {
+                let elements = values
+                    .iter()
+                    .map(|(index, value)| {
+                        format!("[{index}]={}", quote_declaration_value(OsStr::new(value)))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                write_declaration(output, format_args!("{name}=({elements})\n"))
+            } else if let Some(value) = self.variable(&name) {
+                write_declaration(
+                    output,
+                    format_args!("{name}={}\n", quote_declaration_value(&value)),
+                )
+            } else if let Some(value) = std::env::var_os(&name) {
+                write_declaration(
+                    output,
+                    format_args!("{name}={}\n", quote_declaration_value(&value)),
+                )
+            } else {
+                Ok(())
+            };
+            if result.is_err() {
+                return 1;
+            }
+        }
+        0
+    }
+
+    fn print_readonly(&self, output: &mut dyn Write) -> i32 {
+        for name in self.bound_names() {
+            let Some(binding) = self.binding(name).filter(|binding| binding.readonly) else {
+                continue;
+            };
+            if let Some(values) = &binding.indexed {
+                if self.write_array_declaration(name, values, output).is_err() {
+                    return 1;
+                }
+                continue;
+            }
+            let flags = binding.declaration_flags();
+            let result = if let Some(value) = self.variable(name) {
+                let value = quote_declaration_value(&value);
+                write_declaration(output, format_args!("declare {flags} {name}={value}\n"))
+            } else {
+                writeln!(output, "declare {flags} {name}")
+            };
+            if result.is_err() {
+                return 1;
+            }
+        }
+        0
+    }
+
+    pub(crate) fn export(
+        &mut self,
+        arguments: &[OsString],
+        output: &mut dyn Write,
+        errors: &mut dyn Write,
+    ) -> i32 {
+        let arguments = arguments
+            .strip_prefix(&[OsString::from("--")])
+            .unwrap_or(arguments);
+        if arguments.is_empty() || arguments == ["-p"] {
+            return self.print_exported(output, false, false);
+        }
+        if arguments.iter().any(|argument| argument == "-p") {
+            let _ = writeln!(errors, "export: -p must be used without operands");
+            return 2;
+        }
+        let mut status = 0;
+        for argument in arguments {
+            let operand = argument.to_string_lossy();
+            let (name, value, append) = crate::shell::scalar_assignment(&operand)
+                .map_or((operand.as_ref(), None, false), |(name, value, append)| {
+                    (name, Some(value), append)
+                });
+            if !valid_variable_name(name) {
+                let _ = writeln!(errors, "export: not a valid identifier: {operand}");
+                status = 1;
+                continue;
+            }
+            if let Some(value) = value
+                && let Err(error) = self.update_variable(name, value, append)
+            {
+                let _ = writeln!(errors, "{error}");
+                status = 1;
+                continue;
+            }
+            self.set_export_attribute(self.variable_scope(name), name, true);
+        }
+        status
+    }
+
+    fn print_exported(
+        &self,
+        output: &mut dyn Write,
+        indexed_only: bool,
+        associative_only: bool,
+    ) -> i32 {
+        let mut printed = BTreeSet::new();
+        if !indexed_only && !associative_only {
+            let mut variables = std::env::vars_os().collect::<Vec<_>>();
+            variables.sort_by(|left, right| left.0.cmp(&right.0));
+            for (name, value) in variables {
+                let name = name.to_string_lossy();
+                let value = quote_declaration_value(&shell_text::from_native(&value));
+                let flags = self
+                    .binding(&name)
+                    .map_or_else(|| "-x".to_owned(), VariableBinding::declaration_flags);
+                if write_declaration(
+                    output,
+                    format_args!("declare {flags} {}={value}\n", shell_text::encode(&name)),
+                )
+                .is_err()
+                {
+                    return 1;
+                }
+                printed.insert(name.into_owned());
+            }
+        }
+        for name in self.bound_names() {
+            let Some(binding) = self.binding(name).filter(|binding| binding.exported) else {
+                continue;
+            };
+            let result =
+                if let Some(values) = binding.indexed.as_ref().filter(|_| !associative_only) {
+                    self.write_array_declaration(name, values, output)
+                } else if !indexed_only && binding.associative.is_some() {
+                    self.write_associative_array_declaration(name, output)
+                } else if !indexed_only && !associative_only && !printed.contains(name) {
+                    writeln!(output, "declare {} {name}", binding.declaration_flags())
+                } else {
+                    continue;
+                };
+            if result.is_err() {
+                return 1;
+            }
+        }
+        0
+    }
+
+    fn mark_readonly(
+        &mut self,
+        arguments: &[OsString],
+        output: &mut dyn Write,
+        diagnostics: &mut BuiltinDiagnostics<'_>,
+    ) -> i32 {
+        let arguments = arguments
+            .strip_prefix(&[OsString::from("--")])
+            .unwrap_or(arguments);
+        if arguments.is_empty() || arguments == ["-p"] {
+            return self.print_readonly(output);
+        }
+        let (indexed, associative, operands) = match arguments.first() {
+            Some(option) if option == "-a" => (true, false, &arguments[1..]),
+            Some(option) if option == "-A" => (false, true, &arguments[1..]),
+            _ => (false, false, arguments),
+        };
+        if indexed && operands.is_empty() {
+            return self.print_readonly_arrays(output, self.posix);
+        }
+        let mut status = 0;
+        for argument in operands {
+            let operand = argument.to_string_lossy();
+            let (name, value, append) = crate::shell::scalar_assignment(&operand)
+                .map_or((operand.as_ref(), None, false), |(name, value, append)| {
+                    (name, Some(value), append)
+                });
+            if (indexed || associative) && valid_variable_name(name) {
+                let scope = self.variable_scope(name);
+                let declared = if indexed {
+                    self.declare_indexed_array_at(scope, name)
+                        .map_err(|error| error.to_string())
+                } else {
+                    self.declare_associative_array(scope, name)
+                        .map_err(|error| error.to_string())
+                };
+                if let Err(error) = declared {
+                    diagnostics.report(format_args!("{error}"));
+                    status = 1;
+                    continue;
+                }
+            } else if !valid_variable_name(name) {
+                diagnostics.report(format_args!("`{operand}': not a valid identifier"));
+                status = 1;
+                continue;
+            }
+            if let Some(value) = value {
+                let assigned = self.update_variable(name, value, append).map(|_| ());
+                if let Err(error) = assigned {
+                    diagnostics.report_runtime(format_args!("{error}"));
+                    status = 1;
+                    continue;
+                }
+            }
+            self.binding_mut_at(self.variable_scope(name), name)
+                .readonly = true;
+        }
+        status
+    }
+
+    fn unset(&mut self, arguments: &[OsString], diagnostics: &mut BuiltinDiagnostics<'_>) -> i32 {
+        let arguments = arguments
+            .strip_prefix(&[OsString::from("--")])
+            .unwrap_or(arguments);
+        let (function_mode, nameref_mode, arguments) = match arguments {
+            [option, rest @ ..] if option == "-f" => (true, false, rest),
+            [option, rest @ ..] if option == "-v" => (false, false, rest),
+            [option, rest @ ..] if option == "-n" => (false, true, rest),
+            _ => (false, false, arguments),
+        };
+        let arguments = arguments
+            .strip_prefix(&[OsString::from("--")])
+            .unwrap_or(arguments);
+        let mut status = 0;
+        for argument in arguments {
+            let raw = argument.to_string_lossy();
+            let name = if nameref_mode {
+                raw.into_owned()
+            } else if let Some((array_name, index)) = crate::shell::array_parameter(&raw) {
+                format!("{}[{index}]", self.resolve_reference(array_name))
+            } else {
+                self.resolve_reference(&raw)
+            };
+            if nameref_mode {
+                let scope = self.variable_scope(&name);
+                self.scope_bindings_mut(scope).remove(&name);
+                self.sync_environment(&name);
+                continue;
+            }
+            if function_mode {
+                self.functions.remove(name.as_str());
+                self.function_lines.remove(name.as_str());
+            } else if let Some((array_name, index)) = crate::shell::array_parameter(&name) {
+                if self.check_writable(array_name).is_err() {
+                    diagnostics.report(format_args!(
+                        "{array_name}: cannot unset: readonly variable"
+                    ));
+                    status = 1;
+                } else if !self.is_array(array_name) && self.variable(array_name).is_some() {
+                    if index.is_empty() {
+                        diagnostics.report(format_args!("`{name}': not a valid identifier"));
+                        status = 1;
+                    } else if matches!(index, "@" | "*")
+                        || !matches!(crate::shell_arithmetic::evaluate(index, self), Ok(0))
+                    {
+                        diagnostics.report(format_args!("{array_name}: not an array variable"));
+                        status = 1;
+                    } else {
+                        self.unset_variable(array_name);
+                    }
+                } else if matches!(index, "@" | "*") {
+                    self.unset_variable(array_name);
+                } else if index.is_empty() {
+                    diagnostics.report(format_args!("{name}: bad array subscript"));
+                    status = 1;
+                } else if self.is_associative_array(array_name) {
+                    if let Err(error) = self.unset_associative_element(array_name, index) {
+                        diagnostics.report(format_args!("{error}"));
+                        status = 1;
+                    }
+                } else {
+                    match crate::shell_arithmetic::evaluate(index, self) {
+                        Ok(evaluated) => match self.unset_array_element(array_name, evaluated) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                diagnostics.report(format_args!("[{index}]: bad array subscript"));
+                                status = 1;
+                            }
+                            Err(error) => {
+                                diagnostics.report(format_args!("{error}"));
+                                status = 1;
+                            }
+                        },
+                        Err(_) => {
+                            diagnostics.report(format_args!("{name}: bad array subscript"));
+                            status = 1;
+                        }
+                    }
+                }
+            } else if !valid_variable_name(&name) {
+                diagnostics.report(format_args!("`{name}': not a valid identifier"));
+                status = 1;
+            } else if self.check_writable(&name).is_err() {
+                diagnostics.report(format_args!("{name}: cannot unset: readonly variable"));
+                status = 1;
+            } else {
+                self.unset_variable(&name);
+            }
+        }
+        status
+    }
+
+    pub fn snapshot(&self) -> io::Result<Option<NamedTempFile>> {
+        if self.aliases.is_empty()
+            && self.history.is_empty()
+            && self.bindings.global.is_empty()
+            && self.bindings.locals.is_empty()
+            && self.functions.is_empty()
+            && self.shopt.is_empty()
+            && self.disabled_shopt.is_empty()
+            && !self.nounset
+            && !self.bash_arrays_initialized
+            && self.invocation.name.is_empty()
+            && self.invocation.arguments.is_empty()
+        {
+            return Ok(None);
+        }
+        let mut file = snapshot_temp_file()?;
+        let mut output = BufWriter::new(file.as_file_mut());
+        serde_json::to_writer(&mut output, self)?;
+        output.flush()?;
+        drop(output);
+        Ok(Some(file))
+    }
+
+    pub fn from_snapshot(path: &OsStr) -> io::Result<Self> {
+        if path.is_empty() {
+            return Ok(Self::default());
+        }
+        Ok(serde_json::from_reader(BufReader::new(File::open(path)?))?)
+    }
+}
+
+fn snapshot_temp_file() -> io::Result<NamedTempFile> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        // Share the snapshot with the child processes that reload it. The
+        // default tempfile flags (share_mode(0) and FILE_FLAG_DELETE_ON_CLOSE)
+        // make the path unopenable from another process on Windows.
+        const SHARE_ALL: u32 = 0x0000_0007;
+        let directory = std::env::var_os("TMPDIR")
+            .filter(|value| !value.is_empty())
+            .map_or_else(std::env::temp_dir, PathBuf::from);
+        let mut attempt = 0;
+        loop {
+            let path = directory.join(format!(".wbash-{}-{attempt}.tmp", std::process::id()));
+            let created = std::fs::OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .share_mode(SHARE_ALL)
+                .open(&path);
+            match created {
+                Ok(file) => {
+                    return Ok(NamedTempFile::from_parts(
+                        file,
+                        tempfile::TempPath::try_from_path(path)?,
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {
+                    attempt += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        NamedTempFile::new()
+    }
+}
+
+fn write_declaration(output: &mut dyn Write, line: std::fmt::Arguments<'_>) -> io::Result<()> {
+    output.write_all(&shell_text::bytes(&line.to_string()))
+}
+
+fn function_statements(body: &str) -> Option<Vec<String>> {
+    let body = body.trim();
+    let body = match body.strip_prefix('{') {
+        Some(inner) => inner.trim_end().strip_suffix('}')?,
+        None => body,
+    };
+    let mut statements = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    let mut comment = false;
+    let mut word_start = true;
+    for character in body.chars() {
+        if comment {
+            if character == '\n' {
+                comment = false;
+                word_start = true;
+            }
+            continue;
+        }
+        if escaped {
+            current.push(character);
+            escaped = false;
+            word_start = false;
+            continue;
+        }
+        if character == '\\' && quote != Some('\'') {
+            current.push(character);
+            escaped = true;
+            continue;
+        }
+        match (quote, character) {
+            (None, '\'') | (None, '"') => {
+                quote = Some(character);
+                current.push(character);
+                word_start = false;
+                continue;
+            }
+            (Some(open), close) if open == close => {
+                quote = None;
+                current.push(character);
+                word_start = false;
+                continue;
+            }
+            (Some(_), _) => {
+                current.push(character);
+                continue;
+            }
+            (None, '#') if word_start => {
+                comment = true;
+                continue;
+            }
+            (None, '(' | '{') => depth += 1,
+            (None, ')' | '}') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if matches!(character, '\n' | ';') && depth == 0 {
+            let statement = current.trim();
+            if !statement.is_empty() {
+                statements.push(statement.to_owned());
+            }
+            current.clear();
+            word_start = true;
+            continue;
+        }
+        if !character.is_whitespace() {
+            word_start = false;
+        }
+        current.push(character);
+    }
+    let statement = current.trim();
+    if !statement.is_empty() {
+        statements.push(statement.to_owned());
+    }
+    statements
+        .iter()
+        .all(|statement| {
+            let first = statement.split_whitespace().next().unwrap_or_default();
+            !matches!(
+                first,
+                "if" | "for" | "while" | "until" | "case" | "select" | "function" | "{" | "("
+            )
+        })
+        .then_some(statements)
+}
+
+fn write_function_definition(name: &str, body: &str, output: &mut dyn Write) -> io::Result<()> {
+    let mut text = format!("{name} () \n{{ \n");
+    if let Some(statements) = function_statements(body) {
+        for (position, statement) in statements.iter().enumerate() {
+            text.push_str("    ");
+            text.push_str(statement);
+            if position + 1 != statements.len() {
+                text.push(';');
+            }
+            text.push('\n');
+        }
+    } else {
+        for line in body.trim().lines() {
+            text.push_str("    ");
+            text.push_str(line.trim_end());
+            text.push('\n');
+        }
+    }
+    text.push_str("}\n");
+    output.write_all(&shell_text::bytes(&text))
+}
+
+fn quote_declaration_value(value: &OsStr) -> String {
+    let lossy = value.to_string_lossy();
+    let raw = shell_text::bytes(&lossy);
+    if raw.iter().any(|byte| *byte < 0x20 || *byte == 0x7f) {
+        let mut quoted = String::from("$'");
+        for byte in raw.iter().copied() {
+            match byte {
+                b'\\' => quoted.push_str("\\\\"),
+                b'\'' => quoted.push_str("\\'"),
+                b'\n' => quoted.push_str("\\n"),
+                b'\t' => quoted.push_str("\\t"),
+                b'\r' => quoted.push_str("\\r"),
+                0x07 => quoted.push_str("\\a"),
+                0x08 => quoted.push_str("\\b"),
+                0x0b => quoted.push_str("\\v"),
+                0x0c => quoted.push_str("\\f"),
+                byte if byte < 0x20 || byte == 0x7f => {
+                    quoted.push_str(&format!("\\{byte:03o}"));
+                }
+                byte => quoted.push(char::from(byte)),
+            }
+        }
+        quoted.push('\'');
+        return quoted;
+    }
+    let value = value
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`");
+    format!("\"{value}\"")
+}
+
+pub(crate) fn array_reference_operand(operand: &str) -> Option<(&str, &str)> {
+    crate::shell::array_parameter(operand)
+}
+
+fn set(
+    state: &mut ShellState,
+    arguments: &[OsString],
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> i32 {
+    if arguments.is_empty() {
+        return state.print_set(output);
+    }
+    let mut index = 0;
+    while let Some(argument) = arguments.get(index) {
+        if argument == "--" {
+            state.invocation.arguments = arguments[index + 1..].to_vec();
+            return 0;
+        }
+        if argument == "-" {
+            index += 1;
+            break;
+        }
+        match argument.to_str() {
+            Some("-o" | "+o") => {
+                let enabled = argument == "-o";
+                index += 1;
+                match arguments.get(index).and_then(|name| name.to_str()) {
+                    Some("nounset" | "u") => state.nounset = enabled,
+                    Some("allexport" | "a") => state.allexport = enabled,
+                    Some("posix") => state.posix = enabled,
+                    Some("history") => {}
+                    _ => {
+                        let _ = writeln!(errors, "set: only nounset is supported by -o");
+                        return 2;
+                    }
+                }
+            }
+            Some(option) if option.starts_with('-') && option.len() > 1 => {
+                if option[1..].is_empty()
+                    || !option[1..]
+                        .bytes()
+                        .all(|letter| matches!(letter, b'u' | b'a' | b'H'))
+                {
+                    let _ = writeln!(errors, "set: unsupported option {option}");
+                    return 2;
+                }
+                for letter in option[1..].bytes() {
+                    match letter {
+                        b'u' => state.nounset = true,
+                        b'a' => state.allexport = true,
+                        b'H' => {}
+                        _ => unreachable!(),
+                    }
+                }
+            }
+            Some(option) if option.starts_with('+') && option.len() > 1 => {
+                if option[1..].is_empty()
+                    || !option[1..]
+                        .bytes()
+                        .all(|letter| matches!(letter, b'u' | b'a' | b'H'))
+                {
+                    let _ = writeln!(errors, "set: unsupported option {option}");
+                    return 2;
+                }
+                for letter in option[1..].bytes() {
+                    match letter {
+                        b'u' => state.nounset = false,
+                        b'a' => state.allexport = false,
+                        b'H' => {}
+                        _ => unreachable!(),
+                    }
+                }
+            }
+            _ => break,
+        }
+        index += 1;
+    }
+    if index == arguments.len() {
+        return 0;
+    }
+    state.invocation.arguments = arguments[index..].to_vec();
+    0
+}
+
+fn shift_positional(
+    invocation: &mut Invocation,
+    arguments: &[OsString],
+    errors: &mut dyn Write,
+) -> i32 {
+    let amount = match arguments {
+        [] => 1,
+        [amount] => match amount
+            .to_str()
+            .and_then(|value| value.parse::<usize>().ok())
+        {
+            Some(amount) => amount,
+            None => {
+                let _ = writeln!(
+                    errors,
+                    "shift: {}: numeric argument required",
+                    arguments[0].to_string_lossy()
+                );
+                return 2;
+            }
+        },
+        _ => {
+            let _ = writeln!(errors, "shift: too many arguments");
+            return 2;
+        }
+    };
+    if amount > invocation.arguments.len() {
+        return 1;
+    }
+    invocation.arguments.drain(..amount);
+    0
+}

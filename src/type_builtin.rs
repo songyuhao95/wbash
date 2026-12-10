@@ -1,0 +1,304 @@
+use crate::aliases::Aliases;
+use crate::shell_state::has_session_builtin;
+use crate::{external, has_utility};
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::io::{self, Write};
+use std::path::Path;
+
+#[derive(Clone, Copy, Default)]
+enum Output {
+    #[default]
+    Description,
+    Kind,
+    Path,
+}
+
+#[derive(Default)]
+struct Options {
+    all: bool,
+    force_path: bool,
+    mode: Output,
+}
+
+enum Command<'a> {
+    Alias(&'a str),
+    Function(&'a str),
+    Builtin,
+    Utility,
+    File(&'a Path),
+}
+
+pub fn execute(
+    arguments: &[OsString],
+    aliases: &Aliases,
+    functions: &HashMap<String, String>,
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> i32 {
+    let (options, arguments) = match options(arguments) {
+        Ok(parsed) => parsed,
+        Err(option) => {
+            let _ = writeln!(errors, "wbash: type: -{option}: invalid option");
+            let _ = writeln!(errors, "type: usage: type [-afptP] name [name ...]");
+            return 2;
+        }
+    };
+    let mut status = 0;
+    for name in arguments {
+        match show(name, aliases, functions, &options, output) {
+            Ok(true) => {}
+            Ok(false) => {
+                if matches!(options.mode, Output::Description) && !options.force_path {
+                    let _ = writeln!(errors, "wbash: type: {}: not found", name.to_string_lossy());
+                }
+                status = 1;
+            }
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return status,
+            Err(error) => {
+                let _ = writeln!(errors, "wbash: type: {error}");
+                return 1;
+            }
+        }
+    }
+    status
+}
+
+fn options(mut arguments: &[OsString]) -> Result<(Options, &[OsString]), char> {
+    let mut options = Options::default();
+    while let [first, rest @ ..] = arguments {
+        if first == "--" {
+            arguments = rest;
+            break;
+        }
+        let Some(flags) = first
+            .to_str()
+            .and_then(|first| first.strip_prefix('-'))
+            .filter(|flags| !flags.is_empty())
+        else {
+            break;
+        };
+        for flag in flags.chars() {
+            match flag {
+                'a' => options.all = true,
+                'f' => {}
+                'p' => options.mode = Output::Path,
+                't' if !matches!(options.mode, Output::Path) => options.mode = Output::Kind,
+                't' => {}
+                'P' => options.force_path = true,
+                _ => return Err(flag),
+            }
+        }
+        arguments = rest;
+    }
+    Ok((options, arguments))
+}
+
+fn show(
+    name: &OsStr,
+    aliases: &Aliases,
+    functions: &HashMap<String, String>,
+    options: &Options,
+    output: &mut dyn Write,
+) -> io::Result<bool> {
+    let text = name.to_string_lossy();
+    let mut found = false;
+    let path_only = options.force_path || options.all && matches!(options.mode, Output::Path);
+    let mut packaged = None;
+    if !path_only {
+        let alias = aliases.get(&text).map(Command::Alias);
+        let function = functions
+            .get(text.as_ref())
+            .map(|body| Command::Function(body));
+        let builtin = is_builtin(&text).then_some(Command::Builtin);
+        for command in [alias, function, builtin].into_iter().flatten() {
+            if matches!(options.mode, Output::Path) {
+                return Ok(true);
+            }
+            command.write(output, &text, options.mode)?;
+            if !options.all {
+                return Ok(true);
+            }
+            found = true;
+        }
+        if has_utility(&text) && !is_builtin(&text) {
+            packaged = std::env::current_exe()
+                .ok()
+                .map(|path| path.with_file_name(format!("{text}.exe")))
+                .filter(|path| path.is_file());
+            if let Some(path) = &packaged {
+                Command::File(path).write(output, &text, options.mode)?;
+            } else if !matches!(options.mode, Output::Path) {
+                Command::Utility.write(output, &text, options.mode)?;
+            }
+            found = true;
+            if !options.all {
+                return Ok(found);
+            }
+        }
+    }
+    let paths = external::search(name, options.all).unwrap_or_default();
+    for path in paths.iter().filter(|path| Some(*path) != packaged.as_ref()) {
+        let mode = if options.force_path {
+            Output::Path
+        } else {
+            options.mode
+        };
+        Command::File(path).write(output, &text, mode)?;
+        found = true;
+    }
+    Ok(found)
+}
+
+fn is_builtin(name: &str) -> bool {
+    has_session_builtin(name)
+        || matches!(
+            name,
+            "." | "["
+                | "break"
+                | "cd"
+                | "continue"
+                | "echo"
+                | "exit"
+                | "export"
+                | "false"
+                | "printf"
+                | "pwd"
+                | "source"
+                | "test"
+                | "true"
+                | ":"
+        )
+}
+
+impl Command<'_> {
+    fn write(&self, output: &mut dyn Write, name: &str, mode: Output) -> io::Result<()> {
+        match (self, mode) {
+            (Self::Alias(_), Output::Kind) => writeln!(output, "alias"),
+            (Self::Function(_), Output::Kind) => writeln!(output, "function"),
+            (Self::Builtin, Output::Kind) => writeln!(output, "builtin"),
+            (Self::Utility | Self::File(_), Output::Kind) => writeln!(output, "file"),
+            (Self::Alias(value), _) => writeln!(output, "{name} is aliased to `{value}'"),
+            (Self::Function(_), Output::Description) => {
+                writeln!(output, "{name} is a function")?;
+                write!(output, "{name} () \n{{ \n")?;
+                write_function_body(output, self.function_body().unwrap_or_default())?;
+                writeln!(output, "}}")
+            }
+            (Self::Function(_), Output::Path) => Ok(()),
+            (Self::Builtin, _) => writeln!(output, "{name} is a shell builtin"),
+            (Self::Utility, _) => writeln!(output, "{name} is a wbash command"),
+            (Self::File(path), Output::Path) => writeln!(output, "{}", path.display()),
+            (Self::File(path), Output::Description) => {
+                writeln!(output, "{name} is {}", path.display())
+            }
+        }
+    }
+
+    fn function_body(&self) -> Option<&str> {
+        match self {
+            Self::Function(body) => Some(body),
+            _ => None,
+        }
+    }
+}
+
+fn write_function_body(output: &mut dyn Write, body: &str) -> io::Result<()> {
+    let lines: Vec<_> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut depth = 1usize;
+    let mut blocks = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if *line == "do" {
+            if let Some(Block::PendingLoop(base)) = blocks.last().copied() {
+                blocks.pop();
+                blocks.push(Block::Loop(base));
+                depth = base;
+            }
+            write_indented(output, depth, "do")?;
+            depth += 1;
+            continue;
+        }
+        if *line == "done" {
+            let base = match blocks.pop() {
+                Some(Block::Loop(base)) => base,
+                _ => depth.saturating_sub(1),
+            };
+            depth = base;
+            let suffix = if index + 1 < lines.len() { ";" } else { "" };
+            write_indented(output, depth, &format!("done{suffix}"))?;
+            continue;
+        }
+        if *line == "fi" {
+            let base = match blocks.pop() {
+                Some(Block::If(base)) => base,
+                _ => depth.saturating_sub(1),
+            };
+            depth = base;
+            let suffix = if index + 1 < lines.len() { ";" } else { "" };
+            write_indented(output, depth, &format!("fi{suffix}"))?;
+            continue;
+        }
+        if line.starts_with("for ((") {
+            let formatted = format_arithmetic_for(line);
+            write_indented(output, depth, &formatted)?;
+            blocks.push(Block::PendingLoop(depth));
+            continue;
+        }
+        if line.starts_with("if ") {
+            write_indented(output, depth, line)?;
+            blocks.push(Block::If(depth));
+            depth += 1;
+            continue;
+        }
+        let final_command = index + 1 == lines.len();
+        let command = line.trim_end_matches(';');
+        let suffix = if final_command { "" } else { ";" };
+        write_indented(output, depth, &format!("{command}{suffix}"))?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Block {
+    PendingLoop(usize),
+    Loop(usize),
+    If(usize),
+}
+
+fn format_arithmetic_for(line: &str) -> String {
+    let Some(header) = line
+        .strip_prefix("for")
+        .map(str::trim_start)
+        .and_then(|header| header.strip_prefix("(("))
+        .and_then(|header| header.strip_suffix("))"))
+    else {
+        return line.to_owned();
+    };
+    let mut expressions = header.splitn(3, ';').map(str::trim);
+    let initializer = expressions.next().unwrap_or_default();
+    let condition = expressions.next().unwrap_or_default();
+    let step = expressions.next().unwrap_or_default();
+    let closing_gap = if !step.is_empty() && header.ends_with(char::is_whitespace) {
+        " "
+    } else {
+        ""
+    };
+    format!(
+        "for (({}; {}; {}{closing_gap}))",
+        if initializer.is_empty() {
+            "1"
+        } else {
+            initializer
+        },
+        if condition.is_empty() { "1" } else { condition },
+        if step.is_empty() { "1" } else { step }
+    )
+}
+
+fn write_indented(output: &mut dyn Write, depth: usize, line: &str) -> io::Result<()> {
+    writeln!(output, "{}{line}", " ".repeat(depth * 4))
+}

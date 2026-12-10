@@ -1,0 +1,3959 @@
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, OpenOptions};
+use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use tempfile::NamedTempFile;
+
+use crate::children::{self, Group, Process};
+use crate::files::windows_path;
+use crate::shell::{
+    self, CaseCommand, CaseTerminator, Condition, ConditionalCommand, ConditionalToken,
+    ExpansionContext, ForCommand, IfCommand, Pipeline, Redirect, RedirectFile, Stage,
+    UnboundParameter, WhileCommand, Word,
+};
+use crate::shell_state::{
+    BuiltinDiagnostics, CaseAttributes, DeclarationOptions, ShellState, VariableScope,
+    is_readonly_error, session_builtin_required,
+};
+use crate::{Utility, builtin, external, glob, grep, shell_text, upstream};
+
+pub const BUILTIN_FLAG: &str = "--wbash-run-builtin";
+pub const SUBSTITUTION_FLAG: &str = "--wbash-command-substitution";
+pub const STAGE_FLAG: &str = "--wbash-run-stage";
+pub const EXPANSION_STAGE_FLAG: &str = "--wbash-run-expansion-stage";
+pub const SESSION_BUILTIN_FLAG: &str = "--wbash-run-session-builtin";
+pub const SOURCE_FLAG: &str = "--wbash-run-source";
+
+#[derive(Default)]
+struct Streams {
+    input: Option<File>,
+    output: Option<File>,
+    errors: Option<File>,
+    extra: BTreeMap<u32, File>,
+}
+
+impl Streams {
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            input: self.input.as_ref().map(File::try_clone).transpose()?,
+            output: self.output.as_ref().map(File::try_clone).transpose()?,
+            errors: self.errors.as_ref().map(File::try_clone).transpose()?,
+            extra: self
+                .extra
+                .iter()
+                .map(|(fd, file)| Ok((*fd, file.try_clone()?)))
+                .collect::<io::Result<_>>()?,
+        })
+    }
+
+    fn redirect_all(
+        &mut self,
+        redirects: Vec<Redirect>,
+        session: &mut Session<'_>,
+        substitution_status: &mut Option<i32>,
+    ) -> io::Result<()> {
+        for redirect in redirects {
+            self.redirect(redirect, session, substitution_status)?;
+        }
+        Ok(())
+    }
+
+    fn redirect(
+        &mut self,
+        redirect: Redirect,
+        session: &mut Session,
+        substitution_status: &mut Option<i32>,
+    ) -> io::Result<()> {
+        match redirect {
+            Redirect::File(fd, mode, words) => {
+                let mut paths = Vec::new();
+                for word in words {
+                    let word = session.resolve_word(word, false, substitution_status, self)?;
+                    paths.extend(session.expand_pathnames(word)?);
+                }
+                let [path] = paths.as_slice() else {
+                    return Err(io::Error::other("ambiguous redirect"));
+                };
+                let path = shell_text::to_native(path);
+                let file = open_redirect(mode, &path).map_err(|error| {
+                    io::Error::other(format!("{}: {error}", path.to_string_lossy()))
+                })?;
+                self.install(fd, file);
+            }
+            Redirect::HereDocument(fd, body, expand) => {
+                let body = if expand {
+                    let word = shell::arithmetic_word(&body)?;
+                    session
+                        .resolve_word(word, false, substitution_status, self)?
+                        .text
+                } else {
+                    body
+                };
+                let mut file = tempfile::tempfile()?;
+                file.write_all(&shell_text::bytes(&body))?;
+                file.seek(SeekFrom::Start(0))?;
+                self.install(fd, file);
+            }
+            Redirect::HereString(fd, word) => {
+                let body = session.resolve_word(word, true, substitution_status, self)?;
+                let mut file = tempfile::tempfile()?;
+                file.write_all(&shell_text::bytes(&body.text))?;
+                file.write_all(b"\n")?;
+                file.seek(SeekFrom::Start(0))?;
+                self.install(fd, file);
+            }
+            Redirect::Duplicate(fd, target) => {
+                let file = match target {
+                    0 => match &self.input {
+                        Some(file) => file.try_clone()?,
+                        None => clone_input()?,
+                    },
+                    1 => match &self.output {
+                        Some(file) => file.try_clone()?,
+                        None => clone_output()?,
+                    },
+                    2 => match &self.errors {
+                        Some(file) => file.try_clone()?,
+                        None => clone_errors()?,
+                    },
+                    target => self
+                        .extra
+                        .get(&target)
+                        .ok_or_else(|| io::Error::other(format!("{target}: Bad file descriptor")))?
+                        .try_clone()?,
+                };
+                self.install(fd, file);
+            }
+            Redirect::Close(fd) => match fd {
+                0 => {
+                    self.input = Some(open_redirect(RedirectFile::Input, OsStr::new("/dev/null"))?)
+                }
+                1 => {
+                    self.output = Some(open_redirect(
+                        RedirectFile::Output,
+                        OsStr::new("/dev/null"),
+                    )?)
+                }
+                2 => {
+                    self.errors = Some(open_redirect(
+                        RedirectFile::Output,
+                        OsStr::new("/dev/null"),
+                    )?)
+                }
+                _ => {
+                    self.extra.remove(&fd);
+                }
+            },
+        }
+        Ok(())
+    }
+
+    fn install(&mut self, fd: u32, file: File) {
+        match fd {
+            0 => self.input = Some(file),
+            1 => self.output = Some(file),
+            2 => self.errors = Some(file),
+            _ => {
+                self.extra.insert(fd, file);
+            }
+        }
+    }
+
+    fn error(&mut self, message: std::fmt::Arguments<'_>) {
+        self.diagnostic(format_args!("wbash: {message}"));
+    }
+
+    fn diagnostic(&mut self, message: std::fmt::Arguments<'_>) {
+        match &mut self.errors {
+            Some(file) => {
+                let _ = writeln!(file, "{message}");
+            }
+            None => {
+                let _ = writeln!(io::stderr().lock(), "{message}");
+            }
+        }
+    }
+
+    fn diagnostic_shared(&self, message: std::fmt::Arguments<'_>) {
+        match &self.errors {
+            Some(file) => {
+                if let Ok(mut file) = file.try_clone() {
+                    let _ = writeln!(file, "{message}");
+                }
+            }
+            None => {
+                let _ = writeln!(io::stderr().lock(), "{message}");
+            }
+        }
+    }
+
+    fn utility(
+        self,
+        utility: impl FnOnce(&[OsString], &mut dyn Read, &mut dyn Write, &mut dyn Write) -> i32,
+        arguments: &[OsString],
+    ) -> i32 {
+        self.with_io(|file, input, output, errors| {
+            let input = file.map_or(input, |file| file);
+            utility(arguments, input, output, errors)
+        })
+    }
+
+    fn grep(self, program: &str, arguments: &[OsString]) -> i32 {
+        self.with_io(|file, input, output, errors| {
+            let mut inherited = None;
+            let file = file.or_else(|| {
+                inherited = clone_input()
+                    .ok()
+                    .filter(|file| file.metadata().is_ok_and(|metadata| metadata.is_file()));
+                inherited.as_mut()
+            });
+            let input = file.map_or(grep::Input::Stream(input), grep::Input::File);
+            grep::grep_input(program, arguments, input, output, errors, None)
+        })
+    }
+
+    fn session_builtin(
+        self,
+        program: &str,
+        arguments: &[OsString],
+        session: &mut Session<'_>,
+    ) -> i32 {
+        // The read builtin must consume exactly the bytes it needs: stdio
+        // buffering would steal input from child processes that share the
+        // shell's standard input (bash reads fd 0 unbuffered as well).
+        let raw_input = if program == "read" && self.input.is_none() {
+            clone_input().ok()
+        } else {
+            None
+        };
+        self.with_io(move |file, input, output, errors| {
+            let input_is_terminal = program == "read"
+                && file
+                    .as_deref()
+                    .map_or_else(|| io::stdin().is_terminal(), File::is_terminal);
+            let mut raw_input = raw_input;
+            let input: &mut dyn Read = match file {
+                Some(file) => file,
+                None => match raw_input.as_mut() {
+                    Some(raw) => raw,
+                    None => input,
+                },
+            };
+            let location = matches!(
+                program,
+                "declare" | "local" | "typeset" | "readonly" | "unset" | "getopts"
+            )
+            .then(|| {
+                session
+                    .diagnostic_location()
+                    .map(|(name, line)| (name.to_owned(), line))
+            })
+            .flatten();
+            let diagnostics = BuiltinDiagnostics {
+                program,
+                location: location
+                    .as_ref()
+                    .map(|(name, line)| (name.as_os_str(), *line)),
+                errors,
+            };
+            let result =
+                session
+                    .state
+                    .execute(arguments, input, input_is_terminal, output, diagnostics);
+            match result {
+                Ok(status) => status,
+                Err(error) => {
+                    let _ = writeln!(errors, "wbash: {error}");
+                    session.fail_unbound()
+                }
+            }
+        })
+    }
+
+    fn with_io(
+        self,
+        utility: impl FnOnce(Option<&mut File>, &mut dyn Read, &mut dyn Write, &mut dyn Write) -> i32,
+    ) -> i32 {
+        let input = io::stdin();
+        let output = io::stdout();
+        let errors = io::stderr();
+        let mut input_lock = input.lock();
+        let mut output_lock = output.lock();
+        let mut error_lock = errors.lock();
+
+        let mut redirected_input = self.input;
+        let mut redirected_output = self.output.or_else(|| {
+            (!output_lock.is_terminal())
+                .then(|| clone_output().ok())
+                .flatten()
+        });
+        let mut redirected_errors = self.errors;
+        let output = redirected_output
+            .as_mut()
+            .map_or(&mut output_lock as &mut dyn Write, |file| file);
+        let errors = redirected_errors
+            .as_mut()
+            .map_or(&mut error_lock as &mut dyn Write, |file| file);
+        utility(redirected_input.as_mut(), &mut input_lock, output, errors)
+    }
+}
+
+fn open_redirect(mode: RedirectFile, path: &OsStr) -> io::Result<File> {
+    #[cfg(windows)]
+    if path == OsStr::new("/dev/null") {
+        let mut options = OpenOptions::new();
+        return match mode {
+            RedirectFile::Input => options.read(true),
+            RedirectFile::Output | RedirectFile::Append => options.write(true),
+        }
+        .open(r"\\.\NUL");
+    }
+    let path = windows_path(path);
+    let mut options = OpenOptions::new();
+    match mode {
+        RedirectFile::Input => options.read(true),
+        RedirectFile::Output => options.write(true).create(true).truncate(true),
+        RedirectFile::Append => options.append(true).create(true),
+    };
+    options.open(path)
+}
+
+#[cfg(windows)]
+fn open_null_input() -> io::Result<File> {
+    File::open(r"\\.\NUL")
+}
+
+#[cfg(not(windows))]
+fn open_null_input() -> io::Result<File> {
+    File::open("/dev/null")
+}
+
+#[cfg(windows)]
+fn clone_output() -> io::Result<File> {
+    use std::os::windows::io::AsHandle;
+    io::stdout()
+        .as_handle()
+        .try_clone_to_owned()
+        .map(File::from)
+}
+
+#[cfg(unix)]
+fn clone_output() -> io::Result<File> {
+    use std::os::fd::AsFd;
+    io::stdout().as_fd().try_clone_to_owned().map(File::from)
+}
+
+#[cfg(windows)]
+fn clone_errors() -> io::Result<File> {
+    use std::os::windows::io::AsHandle;
+    io::stderr()
+        .as_handle()
+        .try_clone_to_owned()
+        .map(File::from)
+}
+
+#[cfg(unix)]
+fn clone_errors() -> io::Result<File> {
+    use std::os::fd::AsFd;
+    io::stderr().as_fd().try_clone_to_owned().map(File::from)
+}
+
+#[cfg(windows)]
+fn clone_input() -> io::Result<File> {
+    use std::os::windows::io::AsHandle;
+    io::stdin().as_handle().try_clone_to_owned().map(File::from)
+}
+
+#[cfg(unix)]
+fn clone_input() -> io::Result<File> {
+    use std::os::fd::AsFd;
+    io::stdin().as_fd().try_clone_to_owned().map(File::from)
+}
+
+pub fn utility(
+    utility: impl FnOnce(&[OsString], &mut dyn Read, &mut dyn Write, &mut dyn Write) -> i32,
+    arguments: &[OsString],
+) -> i32 {
+    Streams::default().utility(utility, arguments)
+}
+
+pub fn grep(program: &str, arguments: &[OsString]) -> i32 {
+    Streams::default().grep(program, arguments)
+}
+
+pub fn run_session_builtin_worker(
+    program: &str,
+    arguments: &[OsString],
+    state: &mut ShellState,
+) -> i32 {
+    let mut session = Session::new(0, state, RunMode::Worker, 0);
+    Streams::default().session_builtin(program, arguments, &mut session)
+}
+
+enum StageResult {
+    Child(Process),
+    Status(i32),
+}
+
+impl StageResult {
+    fn wait(self) -> Option<i32> {
+        match self {
+            Self::Status(status) => Some(status),
+            Self::Child(mut child) => match child.wait() {
+                Ok(status) => status,
+                Err(error) => {
+                    eprintln!("wbash: cannot wait for child: {error}");
+                    Some(1)
+                }
+            },
+        }
+    }
+}
+
+struct Session<'a> {
+    group: Option<Group>,
+    abort_sequence: bool,
+    unbound_status: Option<i32>,
+    discard_input: bool,
+    exit_requested: bool,
+    function_depth: usize,
+    source_depth: usize,
+    return_requested: bool,
+    positionals_set: bool,
+    loop_depth: usize,
+    expansion_in_pipeline: bool,
+    loop_jump: Option<LoopJump>,
+    status: i32,
+    line: usize,
+    mode: RunMode,
+    source_file: Option<OsString>,
+    worker_origin: Option<(OsString, usize)>,
+    state: &'a mut ShellState,
+    snapshots: Vec<NamedTempFile>,
+}
+
+struct LoopJump {
+    remaining: usize,
+    resume: bool,
+}
+
+pub struct Outcome {
+    pub status: i32,
+    pub exit: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RunMode {
+    Interactive,
+    CommandString,
+    Script,
+    Worker,
+}
+
+impl RunMode {
+    fn is_command_string(self) -> bool {
+        matches!(self, Self::CommandString | Self::Worker)
+    }
+}
+
+pub fn run(
+    commands: Vec<Pipeline>,
+    status: i32,
+    state: &mut ShellState,
+    mode: RunMode,
+    loop_depth: usize,
+) -> Outcome {
+    let finished = |status| Outcome {
+        status,
+        exit: false,
+    };
+    if let Err(error) = children::attach_interrupt() {
+        eprintln!("wbash: cannot handle interrupt: {error}");
+        return finished(1);
+    }
+    let mut session = Session::new(status, state, mode, loop_depth);
+    run_sequence(commands, &mut session, None);
+    Outcome {
+        status: session.finish(session.status),
+        exit: session.exit_requested,
+    }
+}
+
+pub fn run_at(
+    commands: Vec<Pipeline>,
+    status: i32,
+    state: &mut ShellState,
+    mode: RunMode,
+    loop_depth: usize,
+    first_line: usize,
+) -> Outcome {
+    let finished = |status| Outcome {
+        status,
+        exit: false,
+    };
+    if let Err(error) = children::attach_interrupt() {
+        eprintln!("wbash: cannot handle interrupt: {error}");
+        return finished(1);
+    }
+    let mut session = Session::new(status, state, mode, loop_depth);
+    run_sequence_at(commands, &mut session, None, Some(first_line));
+    Outcome {
+        status: session.finish(session.status),
+        exit: session.exit_requested,
+    }
+}
+
+pub fn run_script(
+    source: &str,
+    status: i32,
+    state: &mut ShellState,
+    mode: RunMode,
+    loop_depth: usize,
+) -> i32 {
+    run_script_at(source, status, state, mode, loop_depth, None)
+}
+
+pub(crate) fn run_script_at(
+    source: &str,
+    status: i32,
+    state: &mut ShellState,
+    mode: RunMode,
+    loop_depth: usize,
+    worker_origin: Option<(OsString, usize)>,
+) -> i32 {
+    if let Err(error) = children::attach_interrupt() {
+        eprintln!("wbash: cannot handle interrupt: {error}");
+        return 1;
+    }
+    let mut session = Session::new(status, state, mode, loop_depth);
+    session.worker_origin = worker_origin;
+    run_script_inputs(source, &mut session, &mut Streams::default(), None);
+    run_exit_trap(&mut session);
+    session.finish(session.status)
+}
+
+fn run_exit_trap(session: &mut Session<'_>) {
+    if session.mode == RunMode::Worker {
+        return;
+    }
+    let Some(action) = session.state.traps.remove("EXIT") else {
+        return;
+    };
+    if action.is_empty() {
+        return;
+    }
+    let previous_status = session.status;
+    let previous_exit = session.exit_requested;
+    session.exit_requested = false;
+    match shell::script_commands_with_extglob(&action, session.state.shopt_enabled("extglob")) {
+        Ok(commands) => run_sequence(commands, session, None),
+        Err(error) => eprintln!("wbash: trap: {error}"),
+    }
+    if !session.exit_requested {
+        session.status = previous_status;
+        session.exit_requested = previous_exit;
+    }
+}
+
+const STDIN_SCRIPT_BUFFER: usize = 8192;
+
+struct StdinScript {
+    file: File,
+    seekable: bool,
+    chunk: usize,
+    eof: bool,
+    carry: Vec<u8>,
+}
+
+impl StdinScript {
+    fn new() -> io::Result<Self> {
+        let mut file = clone_input()?;
+        let seekable = stdin_is_seekable(&file) && file.stream_position().is_ok();
+        let chunk = if seekable { STDIN_SCRIPT_BUFFER } else { 1 };
+        Ok(Self {
+            file,
+            seekable,
+            chunk,
+            eof: false,
+            carry: Vec::new(),
+        })
+    }
+
+    fn read(&mut self, text: &mut String) -> io::Result<()> {
+        let mut buffer = vec![0_u8; self.chunk];
+        let count = self.file.read(&mut buffer)?;
+        if count == 0 {
+            self.eof = true;
+            if !self.carry.is_empty() {
+                return Err(invalid_script_utf8());
+            }
+            return Ok(());
+        }
+        self.carry.extend_from_slice(&buffer[..count]);
+        match std::str::from_utf8(&self.carry) {
+            Ok(decoded) => {
+                text.push_str(decoded);
+                self.carry.clear();
+            }
+            Err(error) if error.error_len().is_none() => {
+                let valid = error.valid_up_to();
+                let decoded = std::str::from_utf8(&self.carry[..valid])
+                    .unwrap()
+                    .to_owned();
+                text.push_str(&decoded);
+                self.carry.drain(..valid);
+            }
+            Err(_) => return Err(invalid_script_utf8()),
+        }
+        Ok(())
+    }
+
+    fn seek_to(&mut self, offset: u64) -> io::Result<()> {
+        self.file.seek(SeekFrom::Start(offset))?;
+        Ok(())
+    }
+
+    fn position(&mut self) -> u64 {
+        self.file.stream_position().unwrap_or(0)
+    }
+}
+
+#[cfg(windows)]
+fn stdin_is_seekable(file: &File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+
+    // Windows pipe handles accept SetFilePointerEx without moving the pipe
+    // position, so the file type has to decide, not the seek result.
+    unsafe { GetFileType(file.as_raw_handle()) == FILE_TYPE_DISK }
+}
+
+#[cfg(not(windows))]
+fn stdin_is_seekable(file: &File) -> bool {
+    file.metadata()
+        .map(|metadata| metadata.is_file())
+        .unwrap_or(false)
+}
+
+fn invalid_script_utf8() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "stream did not contain valid UTF-8",
+    )
+}
+
+/// Run the script that standard input supplies, the way bash does when it is
+/// started without a script argument and standard input is not a terminal (or
+/// with -s). Script text is consumed incrementally: before a command runs, the
+/// unused part of the read-ahead buffer is pushed back onto the underlying
+/// file descriptor so child processes and the read builtin see the bytes that
+/// follow the command, exactly like the buffered input bash uses for scripts.
+pub fn run_stdin_script(state: &mut ShellState) -> i32 {
+    if let Err(error) = children::attach_interrupt() {
+        eprintln!("wbash: cannot handle interrupt: {error}");
+        return 1;
+    }
+    let mut session = Session::new(0, state, RunMode::Script, 0);
+    run_stdin_inputs(&mut session);
+    run_exit_trap(&mut session);
+    session.finish(session.status)
+}
+
+fn run_stdin_inputs(session: &mut Session<'_>) {
+    let mut streams = Streams::default();
+    let mut script = match StdinScript::new() {
+        Ok(script) => script,
+        Err(error) => {
+            streams.error(format_args!("wbash: {error}"));
+            session.status = 2;
+            return;
+        }
+    };
+    let mut pending = String::new();
+    let mut pending_offset = if script.seekable {
+        script.position()
+    } else {
+        0
+    };
+    let mut first_line = 1_usize;
+    let no_aliases = crate::aliases::Aliases::default();
+    loop {
+        session.discard_input = false;
+        if session.sequence_stopped() || children::interrupted() {
+            return;
+        }
+        if pending.is_empty() {
+            if script.eof {
+                return;
+            }
+            if let Err(error) = script.read(&mut pending) {
+                streams.error(format_args!("wbash: {error}"));
+                session.status = 2;
+                return;
+            }
+            continue;
+        }
+        shell::clear_comsub_failure_line();
+        let total = pending.len();
+        let parsed = {
+            let mut remaining: &str = &pending;
+            let aliases = if session.state.shopt_enabled("expand_aliases") {
+                &session.state.aliases
+            } else {
+                &no_aliases
+            };
+            shell::next_script_input_incremental(
+                &mut remaining,
+                aliases,
+                session.state.shopt_enabled("extglob"),
+                script.eof,
+            )
+            .map(|input| (input, total - remaining.len()))
+        };
+        let Some((input, consumed)) = parsed else {
+            continue;
+        };
+        match input {
+            shell::ScriptInput::NeedMore => {
+                if let Err(error) = script.read(&mut pending) {
+                    streams.error(format_args!("wbash: {error}"));
+                    session.status = 2;
+                    return;
+                }
+            }
+            shell::ScriptInput::Command(commands) => {
+                let unit = pending[..consumed].to_owned();
+                if script.seekable {
+                    if let Err(error) = script.seek_to(pending_offset + consumed as u64) {
+                        streams.error(format_args!("wbash: {error}"));
+                        session.status = 2;
+                        return;
+                    }
+                    pending.clear();
+                    pending_offset += consumed as u64;
+                } else {
+                    pending.drain(..consumed);
+                }
+                for (line, message) in shell::heredoc_eof_warnings(&unit, first_line) {
+                    streams.diagnostic(format_args!(
+                        "{}: line {line}: {message}",
+                        diagnostic_name(session, None)
+                    ));
+                }
+                run_sequence_at(commands, session, None, Some(first_line));
+                first_line += unit.matches('\n').count();
+                if session.sequence_stopped() || children::interrupted() {
+                    return;
+                }
+                if script.seekable {
+                    pending_offset = script.position();
+                }
+            }
+            shell::ScriptInput::Error(error) => {
+                let unread = pending.clone();
+                let unit = unread[..consumed].to_owned();
+                let last_line = unit.trim_end_matches(['\r', '\n']);
+                let line = first_line + last_line.matches('\n').count();
+                let last_line = last_line.rsplit('\n').next().unwrap_or_default();
+                if error == shell::UNEXPECTED_EOF_COMSUB {
+                    let name = diagnostic_name(session, None);
+                    let start_line = first_line + shell::comsub_failure_line().unwrap_or(1) - 1;
+                    let end_line = first_line + unit.matches('\n').count();
+                    streams.diagnostic(format_args!(
+                        "{name}: line {start_line}: unexpected EOF while looking for matching \u{60})'"
+                    ));
+                    streams.diagnostic(format_args!(
+                        "{name}: line {end_line}: syntax error: unexpected end of file"
+                    ));
+                    session.status = 2;
+                    return;
+                }
+                if shell::array_operator_token(error).is_some() && session.mode == RunMode::Script {
+                    session.status =
+                        script_syntax_error(error, last_line, line, session, &mut streams, None);
+                } else if is_arithmetic_for_syntax_error(error) {
+                    let commands = shell::script_prefix_commands(&unit);
+                    run_sequence_at(commands, session, None, Some(first_line));
+                    if session.sequence_stopped() && !session.discard_input {
+                        return;
+                    }
+                    write_arithmetic_for_diagnostic(
+                        &diagnostic_name(session, None),
+                        line,
+                        error,
+                        last_line,
+                    );
+                    let recovery_end = loop {
+                        if let Some(end) = shell::arithmetic_for_recovery_end(&pending, consumed) {
+                            break end;
+                        }
+                        if script.eof {
+                            break consumed;
+                        }
+                        if let Err(error) = script.read(&mut pending) {
+                            streams.error(format_args!("wbash: {error}"));
+                            session.status = 2;
+                            return;
+                        }
+                    };
+                    if script.seekable {
+                        pending_offset += recovery_end as u64;
+                    }
+                    if recovery_end < pending.len() || !script.eof {
+                        session.status = 2;
+                    }
+                    first_line += pending[..recovery_end].matches('\n').count();
+                    pending = pending[recovery_end..].to_owned();
+                    continue;
+                } else {
+                    session.status =
+                        script_syntax_error(error, last_line, line, session, &mut streams, None);
+                    return;
+                }
+                first_line += unit.matches('\n').count();
+            }
+        }
+    }
+}
+
+fn run_script_inputs(
+    source: &str,
+    session: &mut Session<'_>,
+    streams: &mut Streams,
+    source_file: Option<&OsStr>,
+) {
+    let mut input = source;
+    let mut first_line = 1;
+    let no_aliases = crate::aliases::Aliases::default();
+    let mut ran_command = false;
+    while !input.is_empty() {
+        session.discard_input = false;
+        if session.sequence_stopped() || children::interrupted() {
+            return;
+        }
+        let unread = input;
+        let aliases = if session.state.shopt_enabled("expand_aliases") {
+            &session.state.aliases
+        } else {
+            &no_aliases
+        };
+        shell::clear_comsub_failure_line();
+        let parsed =
+            shell::next_script_input(&mut input, aliases, session.state.shopt_enabled("extglob"))
+                .unwrap();
+        let unit = &unread[..unread.len() - input.len()];
+        match parsed {
+            Ok(commands) => {
+                for (line, message) in shell::heredoc_eof_warnings(unit, first_line) {
+                    streams.diagnostic(format_args!(
+                        "{}: line {line}: {message}",
+                        diagnostic_name(session, source_file)
+                    ));
+                }
+                ran_command |= !commands.is_empty();
+                let inherited = source_file.is_some().then_some(&*streams);
+                run_sequence_at(commands, session, inherited, Some(first_line));
+            }
+            Err(error) => {
+                if error == shell::UNEXPECTED_EOF_COMSUB {
+                    let name = diagnostic_name(session, source_file);
+                    let start_line = first_line + shell::comsub_failure_line().unwrap_or(1) - 1;
+                    let end_line = first_line + unit.matches('\n').count();
+                    streams.diagnostic(format_args!(
+                        "{name}: line {start_line}: unexpected EOF while looking for matching \u{60})'"
+                    ));
+                    streams.diagnostic(format_args!(
+                        "{name}: line {end_line}: syntax error: unexpected end of file"
+                    ));
+                    session.status = 2;
+                    return;
+                }
+                let last_line = unit.trim_end_matches(['\r', '\n']);
+                let line = first_line + last_line.matches('\n').count();
+                let last_line = last_line.rsplit('\n').next().unwrap_or_default();
+                if shell::array_operator_token(error).is_some() && session.mode == RunMode::Script {
+                    session.status =
+                        script_syntax_error(error, last_line, line, session, streams, source_file);
+                } else if source_file.is_none() && is_arithmetic_for_syntax_error(error) {
+                    let commands = shell::script_prefix_commands(unit);
+                    run_sequence_at(commands, session, None, Some(first_line));
+                    if session.sequence_stopped() && !session.discard_input {
+                        return;
+                    }
+                    if session.mode.is_command_string() {
+                        eprintln!("wbash: -c: syntax error: {error}");
+                    } else {
+                        write_arithmetic_for_diagnostic(
+                            shell_text::to_native(&session.state.invocation.name)
+                                .to_string_lossy()
+                                .as_ref(),
+                            line,
+                            error,
+                            last_line,
+                        );
+                    }
+                    if let Some(recovery_end) =
+                        shell::arithmetic_for_recovery_end(unread, unit.len())
+                    {
+                        input = &unread[recovery_end..];
+                    }
+                    if !input.is_empty() && session.mode == RunMode::Script {
+                        session.status = 2;
+                    }
+                } else {
+                    session.status =
+                        script_syntax_error(error, last_line, line, session, streams, source_file);
+                    return;
+                }
+            }
+        }
+        first_line += unread[..unread.len() - input.len()].matches('\n').count();
+    }
+    if source_file.is_some() && !ran_command {
+        session.status = 0;
+    }
+}
+
+fn script_syntax_error(
+    error: &str,
+    text: &str,
+    line: usize,
+    session: &Session<'_>,
+    streams: &mut Streams,
+    source_file: Option<&OsStr>,
+) -> i32 {
+    let array_operator = shell::array_operator_token(error);
+    let unexpected_token = match error {
+        shell::UNEXPECTED_LEFT_PAREN => Some("("),
+        shell::UNEXPECTED_RIGHT_PAREN => Some(")"),
+        _ => array_operator,
+    };
+    if let Some(token) = unexpected_token {
+        let location = if let Some(file) = source_file {
+            format!(
+                "{}: line {line}",
+                shell_text::to_native(file).to_string_lossy()
+            )
+        } else if session.mode.is_command_string() {
+            format!("wbash: -c: line {}", line - 1)
+        } else {
+            format!(
+                "{}: line {line}",
+                shell_text::to_native(&session.state.invocation.name).to_string_lossy()
+            )
+        };
+        streams.diagnostic(format_args!(
+            "{location}: syntax error near unexpected token `{token}'"
+        ));
+        streams.diagnostic(format_args!("{location}: `{text}'"));
+        return if array_operator.is_none()
+            && source_file.is_none()
+            && session.mode == RunMode::Script
+        {
+            2
+        } else {
+            1
+        };
+    }
+    if let Some(file) = source_file {
+        streams.error(format_args!("source: {}: {error}", file.to_string_lossy()));
+        return 1;
+    }
+    if session.mode.is_command_string() {
+        streams.error(format_args!("-c: {error}"));
+        return if matches!(
+            error,
+            shell::MISSING_PIPELINE_COMMAND
+                | shell::INCOMPLETE_COMPOUND_COMMAND
+                | shell::MISSING_FOR_DO
+                | shell::EMPTY_LOOP_BODY
+                | shell::INVALID_CASE
+        ) {
+            1
+        } else {
+            2
+        };
+    }
+    streams.error(format_args!(
+        "{}: {error}",
+        shell_text::to_native(&session.state.invocation.name).to_string_lossy()
+    ));
+    if matches!(
+        error,
+        shell::INCOMPLETE_COMPOUND_COMMAND | shell::MISSING_FOR_DO
+    ) {
+        1
+    } else {
+        2
+    }
+}
+
+fn diagnostic_name(session: &Session<'_>, source_file: Option<&OsStr>) -> String {
+    match source_file {
+        Some(file) => shell_text::to_native(file).to_string_lossy().into_owned(),
+        None => shell_text::to_native(&session.state.invocation.name)
+            .to_string_lossy()
+            .into_owned(),
+    }
+}
+
+fn is_arithmetic_for_syntax_error(error: &str) -> bool {
+    matches!(
+        error,
+        "arithmetic for loop requires three expressions"
+            | "arithmetic for loop accepts exactly three expressions"
+    )
+}
+
+fn write_arithmetic_for_diagnostic(name: &str, line: usize, error: &str, source: &str) {
+    let header = source
+        .find("((")
+        .and_then(|start| source.rfind("))").map(|end| &source[start..end + 2]))
+        .unwrap_or("(( ))");
+    if error == "arithmetic for loop requires three expressions" {
+        eprintln!("{name}: line {line}: syntax error: arithmetic expression required");
+    } else {
+        eprintln!("{name}: line {line}: syntax error: `;' unexpected");
+    }
+    eprintln!("{name}: line {line}: syntax error: `{header}'");
+}
+
+fn run_sequence(commands: Vec<Pipeline>, session: &mut Session<'_>, inherited: Option<&Streams>) {
+    run_sequence_at(
+        commands,
+        session,
+        inherited,
+        inherited.is_none().then_some(1),
+    );
+}
+
+fn run_sequence_at(
+    commands: Vec<Pipeline>,
+    session: &mut Session<'_>,
+    inherited: Option<&Streams>,
+    first_line: Option<usize>,
+) {
+    let mut previous_input_end = false;
+    for Pipeline {
+        condition,
+        stages,
+        input_end,
+        inverted,
+        background,
+        source,
+    } in commands
+    {
+        if children::interrupted() {
+            session.status = session.interrupt();
+            return;
+        }
+        if let Some(first_line) = first_line {
+            if previous_input_end {
+                session.discard_input = false;
+            }
+            previous_input_end = input_end;
+            if session.discard_input {
+                continue;
+            }
+            session.line = first_line + stages.last().unwrap().line - 1;
+        }
+        if session.sequence_stopped() {
+            return;
+        }
+        match condition {
+            Condition::OnSuccess if session.status != 0 => continue,
+            Condition::OnFailure if session.status == 0 => continue,
+            _ => {}
+        }
+        let result = if background {
+            match source
+                .as_deref()
+                .ok_or_else(|| io::Error::other("background command source is missing"))
+                .and_then(|source| session.start_background(source, inherited))
+            {
+                Ok(()) => Some(0),
+                Err(error) => {
+                    eprintln!("wbash: cannot start background job: {error}");
+                    Some(1)
+                }
+            }
+        } else {
+            run_pipeline(stages, session, inherited)
+        };
+        if let Some(result) = result {
+            session.status = if let Some(status) = session.unbound_status {
+                status
+            } else if inverted {
+                i32::from(result == 0)
+            } else {
+                result
+            };
+        } else {
+            session.status = session.interrupt();
+            return;
+        }
+    }
+}
+
+fn run_if(compound: IfCommand, streams: &Streams, session: &mut Session<'_>) -> i32 {
+    for (condition, body) in compound.branches {
+        run_sequence(condition, session, Some(streams));
+        if session.sequence_stopped() || children::interrupted() {
+            return session.status;
+        }
+        if session.status == 0 {
+            run_sequence(body, session, Some(streams));
+            return session.status;
+        }
+    }
+    if let Some(fallback) = compound.fallback {
+        run_sequence(fallback, session, Some(streams));
+        session.status
+    } else {
+        0
+    }
+}
+
+fn run_conditional(
+    compound: ConditionalCommand,
+    streams: &mut Streams,
+    session: &mut Session<'_>,
+) -> i32 {
+    if validate_conditional(&compound.tokens).is_err() {
+        streams.error(format_args!("conditional expression expected"));
+        return 2;
+    }
+    match evaluate_conditional_or(&compound.tokens, streams, session) {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(error) => {
+            streams.error(format_args!("{error}"));
+            2
+        }
+    }
+}
+
+fn validate_conditional(tokens: &[ConditionalToken]) -> Result<(), ()> {
+    if tokens.is_empty() {
+        return Err(());
+    }
+    let mut start = 0;
+    while start < tokens.len() {
+        let end = tokens[start..]
+            .iter()
+            .position(|token| matches!(token, ConditionalToken::Or))
+            .map_or(tokens.len(), |index| start + index);
+        if end == start {
+            return Err(());
+        }
+        let mut and_start = start;
+        while and_start < end {
+            let and_end = tokens[and_start..end]
+                .iter()
+                .position(|token| matches!(token, ConditionalToken::And))
+                .map_or(end, |index| and_start + index);
+            if and_end == and_start {
+                return Err(());
+            }
+            let mut term_start = and_start;
+            while matches!(tokens.get(term_start), Some(ConditionalToken::Not)) {
+                term_start += 1;
+            }
+            let terms = tokens[term_start..and_end]
+                .iter()
+                .filter(|token| {
+                    matches!(
+                        token,
+                        ConditionalToken::Word(_)
+                            | ConditionalToken::Less
+                            | ConditionalToken::Greater
+                            | ConditionalToken::Group(_)
+                    )
+                })
+                .count();
+            if terms == 0 || terms > 3 {
+                return Err(());
+            }
+            for token in &tokens[term_start..and_end] {
+                if let ConditionalToken::Group(tokens) = token {
+                    validate_conditional(tokens)?;
+                }
+            }
+            and_start = and_end + 1;
+        }
+        start = end + 1;
+    }
+    if matches!(
+        tokens.last(),
+        Some(ConditionalToken::And | ConditionalToken::Or)
+    ) {
+        Err(())
+    } else {
+        Ok(())
+    }
+}
+
+fn evaluate_conditional_or(
+    tokens: &[ConditionalToken],
+    streams: &Streams,
+    session: &mut Session<'_>,
+) -> io::Result<bool> {
+    let mut start = 0;
+    let mut result = false;
+    while start < tokens.len() {
+        let end = tokens[start..]
+            .iter()
+            .position(|token| matches!(token, ConditionalToken::Or))
+            .map_or(tokens.len(), |index| start + index);
+        if !result {
+            result = evaluate_conditional_and(&tokens[start..end], streams, session)?;
+        }
+        start = end + 1;
+    }
+    Ok(result)
+}
+
+fn evaluate_conditional_and(
+    tokens: &[ConditionalToken],
+    streams: &Streams,
+    session: &mut Session<'_>,
+) -> io::Result<bool> {
+    let mut start = 0;
+    let mut result = true;
+    while start < tokens.len() {
+        let end = tokens[start..]
+            .iter()
+            .position(|token| matches!(token, ConditionalToken::And))
+            .map_or(tokens.len(), |index| start + index);
+        if result {
+            result = evaluate_conditional_term(&tokens[start..end], streams, session)?;
+        }
+        start = end + 1;
+    }
+    Ok(result)
+}
+
+fn evaluate_conditional_term(
+    tokens: &[ConditionalToken],
+    streams: &Streams,
+    session: &mut Session<'_>,
+) -> io::Result<bool> {
+    let mut negate = false;
+    let mut start = 0;
+    while matches!(tokens.get(start), Some(ConditionalToken::Not)) {
+        negate = !negate;
+        start += 1;
+    }
+    let operands = &tokens[start..];
+    if let [ConditionalToken::Group(tokens)] = operands {
+        return Ok(evaluate_conditional_or(tokens, streams, session)? ^ negate);
+    }
+    if let [
+        ConditionalToken::Word(operator),
+        ConditionalToken::Word(parameter),
+    ] = operands
+        && operator.text == "-v"
+    {
+        let mut substitution_status = None;
+        let parameter = session
+            .resolve_word(parameter.clone(), false, &mut substitution_status, streams)?
+            .join_conditional_fields();
+        let matched = conditional_parameter_is_set(session, &parameter.text);
+        return Ok(matched ^ negate);
+    }
+    let resolved = if operands.len() == 3 {
+        let ConditionalToken::Word(left) = &operands[0] else {
+            return Err(io::Error::other("conditional expression expected"));
+        };
+        let ConditionalToken::Word(right) = &operands[2] else {
+            return Err(io::Error::other("conditional expression expected"));
+        };
+        let mut substitution_status = None;
+        let left = session
+            .resolve_word(left.clone(), false, &mut substitution_status, streams)?
+            .join_conditional_fields();
+        let right_pattern = session
+            .resolve_word(right.clone(), false, &mut substitution_status, streams)?
+            .join_conditional_fields();
+        let operator = match &operands[1] {
+            ConditionalToken::Word(word) => word.text.as_str(),
+            ConditionalToken::Less => "<",
+            ConditionalToken::Greater => ">",
+            _ => return Err(io::Error::other("conditional expression expected")),
+        };
+        if matches!(operator, "=" | "==") {
+            let matched = glob::matches_word(
+                &right_pattern,
+                &left.text,
+                session.pattern_locale(),
+                session.state.shopt_enabled("extglob"),
+            );
+            return Ok(matched ^ negate);
+        }
+        if operator == "!=" {
+            let matched = glob::matches_word(
+                &right_pattern,
+                &left.text,
+                session.pattern_locale(),
+                session.state.shopt_enabled("extglob"),
+            );
+            return Ok(!matched ^ negate);
+        }
+        if operator == "=~" {
+            let pattern = shell_text::bytes(&right_pattern.text);
+            let subject = shell_text::bytes(&left.text);
+            let pattern = std::str::from_utf8(&pattern).unwrap_or(&right_pattern.text);
+            let subject = std::str::from_utf8(&subject).unwrap_or(&left.text);
+            let matched = fancy_regex::Regex::new(pattern)
+                .map_err(io::Error::other)?
+                .is_match(subject)
+                .map_err(io::Error::other)?;
+            return Ok(matched ^ negate);
+        }
+        vec![
+            OsString::from(left.text),
+            OsString::from(operator),
+            OsString::from(right_pattern.text),
+        ]
+    } else {
+        let mut resolved = Vec::with_capacity(operands.len());
+        let mut substitution_status = None;
+        for operand in operands {
+            match operand {
+                ConditionalToken::Word(word) => resolved.push(OsString::from(
+                    session
+                        .resolve_word(word.clone(), false, &mut substitution_status, streams)?
+                        .join_conditional_fields()
+                        .text,
+                )),
+                ConditionalToken::Less => resolved.push("<".into()),
+                ConditionalToken::Greater => resolved.push(">".into()),
+                ConditionalToken::Group(_) => {
+                    return Err(io::Error::other("conditional expression expected"));
+                }
+                _ => return Err(io::Error::other("conditional expression expected")),
+            }
+        }
+        resolved
+    };
+    let resolved = resolved
+        .iter()
+        .map(|argument| shell_text::to_native(argument).into_owned())
+        .collect::<Vec<_>>();
+    let matched =
+        crate::shell_builtins::evaluate_conditional_test(&resolved).map_err(io::Error::other)?;
+    Ok(matched ^ negate)
+}
+
+fn conditional_parameter_is_set(session: &Session<'_>, parameter: &str) -> bool {
+    match parameter {
+        "#" | "?" | "$" | "0" => true,
+        "!" => session.state.last_background_pid.is_some(),
+        _ if parameter.bytes().all(|byte| byte.is_ascii_digit()) => parameter
+            .parse::<usize>()
+            .is_ok_and(|index| index == 0 || index <= session.state.invocation.arguments.len()),
+        "@" | "*" => !session.state.invocation.arguments.is_empty(),
+        _ => session.state.variable_is_set(parameter),
+    }
+}
+
+fn run_case(compound: CaseCommand, streams: &mut Streams, session: &mut Session<'_>) -> i32 {
+    let result = (|| -> io::Result<i32> {
+        let subject = session.resolve_case_word(compound.subject, streams)?;
+        let mut fall_through = false;
+        let mut status = 0;
+        for clause in compound.clauses {
+            let mut matched = fall_through;
+            if !matched {
+                for pattern in clause.patterns {
+                    let pattern = session.resolve_case_word(pattern, streams)?;
+                    let pattern_matches = if session.state.shopt_enabled("nocasematch") {
+                        glob::matches_word_case_insensitive(
+                            &pattern,
+                            &subject.text,
+                            session.pattern_locale(),
+                            session.state.shopt_enabled("extglob"),
+                        )
+                    } else {
+                        glob::matches_word(
+                            &pattern,
+                            &subject.text,
+                            session.pattern_locale(),
+                            session.state.shopt_enabled("extglob"),
+                        )
+                    };
+                    if pattern_matches {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if !matched {
+                continue;
+            }
+            status = if clause.commands.is_empty() {
+                0
+            } else {
+                run_sequence(clause.commands, session, Some(streams));
+                session.status
+            };
+            if session.sequence_stopped()
+                || children::interrupted()
+                || matches!(clause.terminator, CaseTerminator::Stop)
+            {
+                break;
+            }
+            fall_through = matches!(clause.terminator, CaseTerminator::FallThrough);
+        }
+        Ok(status)
+    })();
+    match result {
+        Ok(status) => status,
+        Err(error) if UnboundParameter::is(&error) => session.expansion_error(streams, &error),
+        Err(error) => {
+            if is_readonly_error(&error) {
+                session.runtime_diagnostic(streams, &error);
+            } else {
+                streams.error(format_args!("case: {error}"));
+            }
+            1
+        }
+    }
+}
+
+fn run_for(compound: ForCommand, streams: &mut Streams, session: &mut Session<'_>) -> i32 {
+    let values = if let Some(words) = compound.words {
+        let mut values = Vec::new();
+        for word in words {
+            let mut substitution_status = None;
+            let resolved =
+                match session.resolve_word(word, false, &mut substitution_status, streams) {
+                    Ok(resolved) => resolved,
+                    Err(error) => return session.expansion_error(streams, &error),
+                };
+            match session.expand_pathnames(resolved) {
+                Ok(paths) => values.extend(paths),
+                Err(error) => {
+                    streams.error(format_args!("{error}"));
+                    return 1;
+                }
+            }
+        }
+        values
+    } else {
+        session.state.invocation.arguments.to_vec()
+    };
+
+    if values.is_empty() {
+        return 0;
+    }
+
+    let mut status = 0;
+    for value in values {
+        let Some(value) = value.to_str() else {
+            streams.error(format_args!(
+                "for: positional word for '{}' is not valid Unicode",
+                compound.variable
+            ));
+            status = 1;
+            break;
+        };
+        if let Err(error) = session.state.assign(&compound.variable, value) {
+            session.runtime_diagnostic(streams, &error);
+            return 1;
+        }
+        run_sequence(compound.body.clone(), session, Some(streams));
+        status = session.status;
+        if session.loop_should_stop() {
+            break;
+        }
+    }
+    status
+}
+
+fn run_while(compound: WhileCommand, streams: &mut Streams, session: &mut Session<'_>) -> i32 {
+    let mut body_status = 0;
+    let outer_line = session.line;
+    loop {
+        session.line = outer_line.saturating_sub(compound.line_offset);
+        run_sequence(compound.condition.clone(), session, Some(streams));
+        session.line = outer_line;
+        if session.shell_stopped() {
+            break;
+        }
+        let condition_succeeded = session.status == 0;
+        if condition_succeeded == compound.until {
+            session.consume_loop_jump();
+            session.status = body_status;
+            break;
+        }
+        run_sequence(compound.body.clone(), session, Some(streams));
+        body_status = session.status;
+        if session.loop_should_stop() {
+            break;
+        }
+    }
+    session.status
+}
+
+fn run_arithmetic_for(
+    compound: crate::shell::ArithmeticForCommand,
+    streams: &mut Streams,
+    session: &mut Session<'_>,
+) -> i32 {
+    if !compound.initializer.is_empty()
+        && let Err(status) = evaluate_arithmetic_for(&compound.initializer, streams, session)
+    {
+        return status;
+    }
+    let mut status = 0;
+    loop {
+        if !compound.condition.is_empty() {
+            match evaluate_arithmetic_for(&compound.condition, streams, session) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(status) => return status,
+            }
+        }
+        run_sequence(compound.body.clone(), session, Some(streams));
+        status = session.status;
+        if session.loop_should_stop() {
+            return status;
+        }
+        if !compound.step.is_empty()
+            && let Err(status) = evaluate_arithmetic_for(&compound.step, streams, session)
+        {
+            return status;
+        }
+    }
+    status
+}
+
+fn evaluate_arithmetic_for(
+    expression: &str,
+    streams: &mut Streams,
+    session: &mut Session<'_>,
+) -> Result<i64, i32> {
+    let result = crate::shell::arithmetic_word(expression)
+        .and_then(|word| session.resolve_word(word, true, &mut None, streams))
+        .and_then(|word| crate::shell_arithmetic::evaluate(&word.text, session.state));
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) if is_readonly_error(&error) => {
+            session.runtime_diagnostic(streams, &error);
+            Err(1)
+        }
+        Err(error) => Err(session.expansion_error(streams, &error)),
+    }
+}
+
+pub fn standalone(program: &str, utility_fn: Utility, arguments: &[OsString]) -> i32 {
+    if !(matches!(program, "tail" | "xargs") || find_exec(program, arguments))
+        || !children::has_console()
+    {
+        return utility(utility_fn, arguments);
+    }
+    if let Err(error) = children::attach_interrupt() {
+        eprintln!("wbash: cannot handle interrupt: {error}");
+        return 1;
+    }
+    let mut state = ShellState::default();
+    let mut session = Session::new(0, &mut state, RunMode::Script, 0);
+    let mut streams = Streams::default();
+    let result = start_builtin(&mut session, &mut streams, program, arguments).wait();
+    session.finish(result.unwrap_or(130))
+}
+
+fn find_exec(program: &str, arguments: &[OsString]) -> bool {
+    program == "find" && arguments.iter().any(|argument| argument == "-exec")
+}
+
+impl<'a> Session<'a> {
+    fn new(status: i32, state: &'a mut ShellState, mode: RunMode, loop_depth: usize) -> Self {
+        if mode == RunMode::Interactive
+            && !state.shopt.contains("expand_aliases")
+            && !state.disabled_shopt.contains("expand_aliases")
+        {
+            state.shopt.insert("expand_aliases".to_owned());
+        }
+        Self {
+            group: None,
+            abort_sequence: false,
+            unbound_status: None,
+            discard_input: false,
+            exit_requested: false,
+            function_depth: 0,
+            source_depth: 0,
+            return_requested: false,
+            positionals_set: false,
+            loop_depth,
+            expansion_in_pipeline: false,
+            loop_jump: None,
+            status,
+            line: 1,
+            mode,
+            source_file: None,
+            worker_origin: None,
+            state,
+            snapshots: Vec::new(),
+        }
+    }
+
+    fn shell_stopped(&self) -> bool {
+        self.abort_sequence
+            || self.unbound_status.is_some()
+            || self.discard_input
+            || self.exit_requested
+            || self.return_requested
+            || children::interrupted()
+    }
+
+    fn runtime_diagnostic(&self, streams: &mut Streams, message: &dyn std::fmt::Display) {
+        streams.diagnostic(format_args!("{}", self.runtime_diagnostic_message(message)));
+    }
+
+    fn runtime_diagnostic_shared(&self, streams: &Streams, message: &dyn std::fmt::Display) {
+        streams.diagnostic_shared(format_args!("{}", self.runtime_diagnostic_message(message)));
+    }
+
+    fn expansion_diagnostic(&self, streams: &Streams, message: &dyn std::fmt::Display) {
+        if let Some((name, 0)) = self.diagnostic_location() {
+            streams.diagnostic_shared(format_args!(
+                "{}: {message}",
+                shell_text::to_native(name).to_string_lossy()
+            ));
+        } else {
+            self.runtime_diagnostic_shared(streams, message);
+        }
+    }
+
+    fn diagnostic_location(&self) -> Option<(&OsStr, usize)> {
+        let invocation_name = self.state.invocation.name.as_os_str();
+        let (name, line) = match (self.source_file.as_deref(), self.mode) {
+            (Some(file), _) => (file, self.line),
+            (None, RunMode::Script) => (invocation_name, self.line),
+            (None, RunMode::CommandString) => (invocation_name, self.line.saturating_sub(1)),
+            (None, RunMode::Worker) => {
+                let (file, first_line) = self.worker_origin.as_ref()?;
+                (file.as_os_str(), first_line + self.line.saturating_sub(1))
+            }
+            (None, RunMode::Interactive) => return None,
+        };
+        let name = if name.is_empty() {
+            OsStr::new("wbash")
+        } else {
+            name
+        };
+        Some((name, line))
+    }
+
+    fn runtime_diagnostic_message(&self, message: &dyn std::fmt::Display) -> String {
+        if let Some((name, line)) = self.diagnostic_location() {
+            format!(
+                "{}: line {}: {message}",
+                shell_text::to_native(name).to_string_lossy(),
+                line.max(1)
+            )
+        } else {
+            format!("wbash: {message}")
+        }
+    }
+
+    fn resolve_assignment_index(
+        &mut self,
+        index: &str,
+        substitution_status: &mut Option<i32>,
+        streams: &Streams,
+    ) -> io::Result<i64> {
+        let word = shell::arithmetic_word(index)?;
+        let expression = self.resolve_word(word, true, substitution_status, streams)?;
+        crate::shell_arithmetic::evaluate(&expression.text, self.state)
+    }
+
+    fn resolve_associative_key(
+        &mut self,
+        key: &str,
+        substitution_status: &mut Option<i32>,
+        streams: &Streams,
+    ) -> io::Result<String> {
+        self.resolve_word(
+            shell::associative_key_word(key)?,
+            true,
+            substitution_status,
+            streams,
+        )
+        .map(|word| word.text)
+    }
+
+    fn assign_associative_initializer(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+        words: Vec<shell::ArrayInitializerWord>,
+        append: bool,
+        substitution_status: &mut Option<i32>,
+        streams: &Streams,
+    ) -> io::Result<()> {
+        self.state
+            .prepare_associative_initializer(scope, name, append)?;
+        for shell::ArrayInitializerWord { word, source } in words {
+            let Some((key, value, append)) = word.associative_initializer_element() else {
+                self.expansion_diagnostic(
+                    streams,
+                    &format_args!(
+                        "{name}: {source}: must use subscript when assigning associative array"
+                    ),
+                );
+                continue;
+            };
+            if matches!(key, "@" | "*") {
+                self.expansion_diagnostic(
+                    streams,
+                    &format_args!("{source}: invalid associative array key"),
+                );
+                continue;
+            }
+            let key = self.resolve_associative_key(key, substitution_status, streams)?;
+            if key.is_empty() {
+                self.expansion_diagnostic(streams, &format_args!("{source}: bad array subscript"));
+                continue;
+            }
+            let value = self.resolve_word(value, true, substitution_status, streams)?;
+            self.state
+                .assign_associative_element_at(scope, name, &key, &value.text, append)?;
+        }
+        Ok(())
+    }
+
+    fn assign_indexed_initializer(
+        &mut self,
+        scope: VariableScope,
+        name: &str,
+        words: Vec<shell::ArrayInitializerWord>,
+        append: bool,
+        substitution_status: &mut Option<i32>,
+        streams: &Streams,
+    ) -> io::Result<()> {
+        let mut expanded = Vec::new();
+        for (value, explicit_index) in words
+            .into_iter()
+            .flat_map(|element| element.word.expand_array_initializer())
+        {
+            let value = if explicit_index {
+                value.without_splitting_or_globbing()
+            } else {
+                value
+            };
+            let word = self.resolve_word(value, explicit_index, substitution_status, streams)?;
+            let paths = self.expand_pathnames(word)?;
+            expanded.extend(paths.into_iter().map(|path| (path, explicit_index)));
+        }
+        let last = self
+            .state
+            .prepare_indexed_initializer(scope, name, append)?;
+        let mut next_index = last.map_or(0, |index| index + 1);
+        for (path, explicit_index) in expanded {
+            let value = path.to_str().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "array element is not valid Unicode",
+                )
+            })?;
+            let (index, element, append) = if explicit_index
+                && let Some((index, element, append)) = shell::array_element_assignment(value)
+            {
+                if matches!(index, "" | "@" | "*") {
+                    let message = if index.is_empty() {
+                        "bad array subscript"
+                    } else {
+                        "cannot assign to non-numeric index"
+                    };
+                    self.runtime_diagnostic_shared(streams, &format_args!("{value}: {message}"));
+                    continue;
+                }
+                let index = self
+                    .resolve_assignment_index(index, substitution_status, streams)
+                    .inspect_err(|error| {
+                        self.abort_sequence |= self.mode.is_command_string()
+                            && crate::shell_arithmetic::ArithmeticSyntaxError::is(error);
+                    })?;
+                let Some(index) = self.state.indexed_subscript_at(scope, name, index) else {
+                    self.runtime_diagnostic_shared(
+                        streams,
+                        &format_args!("{value}: bad array subscript"),
+                    );
+                    continue;
+                };
+                (index, element, append)
+            } else {
+                (next_index, value, false)
+            };
+            self.state
+                .assign_indexed_element_at(scope, name, index, element, append)?;
+            next_index = index
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("array index is too large"))?;
+        }
+        Ok(())
+    }
+
+    fn resolve_case_word(&mut self, word: Word, streams: &Streams) -> io::Result<Word> {
+        self.resolve_word(word.without_field_splitting(), false, &mut None, streams)
+    }
+
+    fn expand_pathnames(&self, word: Word) -> io::Result<Vec<OsString>> {
+        let locale = if word.wildcards.is_empty() {
+            glob::PatternLocale::Native
+        } else {
+            self.pattern_locale()
+        };
+        glob::expand(
+            word,
+            glob::PathnameOptions {
+                locale,
+                case_insensitive: self.state.shopt_enabled("nocaseglob"),
+                nullglob: self.state.shopt_enabled("nullglob"),
+                dotglob: self.state.shopt_enabled("dotglob"),
+                failglob: self.state.shopt_enabled("failglob"),
+                extglob: self.state.shopt_enabled("extglob"),
+                globstar: self.state.shopt_enabled("globstar"),
+            },
+        )
+    }
+
+    fn pattern_locale(&self) -> glob::PatternLocale {
+        self.state.pattern_locale()
+    }
+
+    fn resolve_word(
+        &mut self,
+        word: Word,
+        assignment: bool,
+        substitution_status: &mut Option<i32>,
+        streams: &Streams,
+    ) -> io::Result<Word> {
+        let invocation = self.state.invocation.clone();
+        word.resolve(
+            assignment,
+            self.status,
+            substitution_status,
+            &invocation,
+            &mut SessionExpansion {
+                session: self,
+                streams,
+            },
+        )
+    }
+
+    fn sequence_stopped(&self) -> bool {
+        self.abort_sequence
+            || self.unbound_status.is_some()
+            || self.discard_input
+            || self.exit_requested
+            || self.return_requested
+            || self.loop_jump.is_some()
+    }
+
+    fn fail_unbound(&mut self) -> i32 {
+        if self.expansion_in_pipeline {
+            return 127;
+        }
+        let status = if self.mode == RunMode::CommandString {
+            127
+        } else {
+            1
+        };
+        self.unbound_status = Some(status);
+        status
+    }
+
+    fn expansion_error(&mut self, streams: &mut Streams, error: &io::Error) -> i32 {
+        if error.kind() == io::ErrorKind::Interrupted {
+            return 130;
+        }
+        if UnboundParameter::is_array_length(error) {
+            self.expansion_diagnostic(streams, error);
+            self.discard_input = !self.expansion_in_pipeline;
+            return 1;
+        }
+        if crate::shell_arithmetic::ArithmeticSyntaxError::is(error) {
+            self.expansion_diagnostic(streams, error);
+            self.discard_input = true;
+            return 1;
+        }
+        if error
+            .get_ref()
+            .is_some_and(|error| error.is::<shell::BadArraySubstitution>())
+        {
+            self.runtime_diagnostic(streams, error);
+            self.discard_input = true;
+        } else {
+            streams.error(format_args!("{error}"));
+        }
+        if UnboundParameter::is(error) {
+            self.fail_unbound()
+        } else {
+            1
+        }
+    }
+
+    fn loop_should_stop(&mut self) -> bool {
+        if self.shell_stopped() {
+            return true;
+        }
+        self.consume_loop_jump()
+    }
+
+    fn consume_loop_jump(&mut self) -> bool {
+        match self.loop_jump.take() {
+            None => false,
+            Some(mut jump) if jump.remaining > 1 => {
+                jump.remaining -= 1;
+                self.loop_jump = Some(jump);
+                true
+            }
+            Some(jump) => !jump.resume,
+        }
+    }
+
+    fn within_loop(&mut self, execute: impl FnOnce(&mut Self) -> i32) -> i32 {
+        self.loop_depth += 1;
+        let status = execute(self);
+        self.loop_depth -= 1;
+        status
+    }
+
+    fn snapshot(&mut self) -> io::Result<OsString> {
+        let Some(file) = self.state.snapshot()? else {
+            return Ok(OsString::new());
+        };
+        let path = file.path().as_os_str().to_owned();
+        self.snapshots.push(file);
+        Ok(path)
+    }
+
+    fn group(&mut self) -> io::Result<&Group> {
+        if self.group.is_none() {
+            self.group = Some(Group::new()?);
+        }
+        Ok(self.group.as_ref().unwrap())
+    }
+
+    fn start_background(&mut self, source: &str, inherited: Option<&Streams>) -> io::Result<()> {
+        let executable = std::env::current_exe()?;
+        let snapshot = self.snapshot()?;
+        let null_input = open_null_input()?;
+        let previous_status = self.status.to_string();
+        let loop_depth = self.loop_depth.to_string();
+        let input = inherited
+            .and_then(|streams| streams.input.as_ref())
+            .unwrap_or(&null_input);
+        let streams = [
+            Some(input),
+            inherited.and_then(|streams| streams.output.as_ref()),
+            inherited.and_then(|streams| streams.errors.as_ref()),
+        ];
+        let process = self.group()?.spawn(
+            &executable,
+            &[
+                STAGE_FLAG.into(),
+                source.into(),
+                snapshot,
+                previous_status.into(),
+                loop_depth.into(),
+            ],
+            streams,
+        )?;
+        let pid = process.id();
+        self.state.next_job_id += 1;
+        self.state.last_background_pid = Some(pid);
+        self.state
+            .background_jobs
+            .push(crate::children::BackgroundJob {
+                id: self.state.next_job_id,
+                pid,
+                command: source.to_owned(),
+                process,
+                status: None,
+            });
+        Ok(())
+    }
+
+    fn substitute(
+        &mut self,
+        source: &str,
+        streams: &Streams,
+        previous_status: i32,
+    ) -> io::Result<(String, i32)> {
+        match crate::shell::substitution_commands(
+            source,
+            &self.state.aliases,
+            self.state.shopt_enabled("extglob"),
+        ) {
+            Ok(commands) if commands.is_empty() => return Ok((String::new(), 0)),
+            Ok(_) => {}
+            Err(error) => {
+                self.abort_sequence = true;
+                return Err(io::Error::other(format!("command substitution: {error}")));
+            }
+        }
+        let executable = std::env::current_exe()?;
+        let snapshot = self.snapshot()?;
+        let loop_depth = self.loop_depth.to_string();
+        let first_line = self.line;
+        let (mut reader, writer) = io::pipe()?;
+        let writer = file_from_pipe(writer);
+        let mut child = self.group()?.spawn(
+            &executable,
+            &[
+                SUBSTITUTION_FLAG.into(),
+                source.into(),
+                snapshot,
+                previous_status.to_string().into(),
+                loop_depth.into(),
+                first_line.to_string().into(),
+            ],
+            [
+                streams.input.as_ref(),
+                Some(&writer),
+                streams.errors.as_ref(),
+            ],
+        )?;
+        drop(writer);
+        let (send, capture) = mpsc::channel();
+        std::thread::Builder::new().spawn(move || {
+            let mut output = Vec::new();
+            let result = reader.read_to_end(&mut output).map(|_| output);
+            let _ = send.send(result);
+        })?;
+        let status = child
+            .wait()?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::Interrupted))?;
+        let mut output = loop {
+            match capture.recv_timeout(Duration::from_millis(50)) {
+                Ok(result) => break result?,
+                Err(mpsc::RecvTimeoutError::Timeout) if children::interrupted() => {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other("command substitution reader failed"));
+                }
+            }
+        };
+        let length = output.len();
+        output.retain(|byte| *byte != 0);
+        if output.len() != length {
+            eprintln!("wbash: warning: command substitution: ignored null byte in input");
+        }
+        output.truncate(
+            output
+                .iter()
+                .rposition(|&byte| byte != b'\n')
+                .map_or(0, |position| position + 1),
+        );
+        Ok((shell_text::from_bytes(&output).into_owned(), status))
+    }
+
+    fn interrupt(&self) -> i32 {
+        if let Some(group) = &self.group
+            && let Err(error) = group.interrupt()
+        {
+            eprintln!("wbash: cannot terminate child processes: {error}");
+        }
+        130
+    }
+
+    fn finish(&self, status: i32) -> i32 {
+        if children::interrupted() {
+            return self.interrupt();
+        }
+        if let Some(group) = &self.group
+            && let Err(error) = group.allow_remaining_processes()
+        {
+            eprintln!("wbash: cannot release child processes: {error}");
+        }
+        status
+    }
+}
+
+struct SessionExpansion<'a, 'state> {
+    session: &'a mut Session<'state>,
+    streams: &'a Streams,
+}
+
+impl ExpansionContext for SessionExpansion<'_, '_> {
+    fn variable(&self, name: &str) -> Option<OsString> {
+        if name == "LINENO" {
+            return Some(OsString::from(self.session.line.to_string()));
+        }
+        self.session.state.variable(name)
+    }
+
+    fn nameref_target(&self, name: &str) -> Option<String> {
+        self.session.state.nameref_target(name)
+    }
+
+    fn array_entries(&self, name: &str) -> Option<Vec<(usize, OsString)>> {
+        self.session.state.array_entries(name)
+    }
+
+    fn array_has_value(&self, name: &str) -> bool {
+        self.session.state.array_has_value(name)
+    }
+
+    fn array_values(&self, name: &str) -> Option<Vec<OsString>> {
+        if let Some(entries) = self.session.state.associative_array_entries(name) {
+            return Some(entries.map(|(_, value)| OsString::from(value)).collect());
+        }
+        self.array_entries(name)
+            .map(|entries| entries.into_iter().map(|(_, value)| value).collect())
+            .or_else(|| self.variable(name).map(|value| vec![value]))
+    }
+
+    fn array_keys(&self, name: &str) -> Vec<OsString> {
+        if let Some(entries) = self.session.state.associative_array_entries(name) {
+            return entries.map(|(key, _)| OsString::from(key)).collect();
+        }
+        if let Some(entries) = self.array_entries(name) {
+            return entries
+                .into_iter()
+                .map(|(index, _)| OsString::from(index.to_string()))
+                .collect();
+        }
+        self.variable(name)
+            .map(|_| OsString::from("0"))
+            .into_iter()
+            .collect()
+    }
+
+    fn is_associative_array(&self, name: &str) -> bool {
+        self.session.state.is_associative_array(name)
+    }
+
+    fn associative_array_element(&self, name: &str, key: &str) -> Option<OsString> {
+        self.session.state.associative_array_element(name, key)
+    }
+
+    fn array_element(&self, name: &str, index: i64) -> Option<OsString> {
+        let state = &self.session.state;
+        if state.invalid_negative_array_subscript(name, index) {
+            self.session.runtime_diagnostic_shared(
+                self.streams,
+                &format_args!("{name}: bad array subscript"),
+            );
+            return None;
+        }
+        if index == 0 && !state.is_indexed_array(name) {
+            return state.variable(name);
+        }
+        state.array_element(name, index)
+    }
+
+    fn nounset(&self) -> bool {
+        self.session.state.nounset
+    }
+
+    fn assign(&mut self, name: &str, value: &str) -> io::Result<()> {
+        self.session.state.assign(name, value)
+    }
+
+    fn substitute(&mut self, source: &str, status: i32) -> io::Result<(String, i32)> {
+        self.session.substitute(source, self.streams, status)
+    }
+
+    fn arithmetic(&mut self, expression: &str) -> io::Result<i64> {
+        let result = crate::shell_arithmetic::evaluate(expression, self.session.state);
+        if result
+            .as_ref()
+            .is_err_and(|error| !UnboundParameter::is(error))
+        {
+            self.session.discard_input = true;
+        }
+        result
+    }
+
+    fn fail_expansion(&mut self, message: String) -> io::Error {
+        self.session.discard_input = true;
+        io::Error::other(message)
+    }
+
+    fn posix(&self) -> bool {
+        self.session.state.posix
+    }
+
+    fn pattern_locale(&self) -> glob::PatternLocale {
+        self.session.pattern_locale()
+    }
+
+    fn pattern_matches(&self, pattern: &Word, text: &[u8]) -> bool {
+        glob::matches_word_bytes(
+            pattern,
+            text,
+            self.session.pattern_locale(),
+            self.session.state.shopt_enabled("extglob"),
+        )
+    }
+
+    fn shell_pid(&self) -> u32 {
+        self.session.state.shell_pid()
+    }
+
+    fn last_background_pid(&self) -> Option<u32> {
+        self.session.state.last_background_pid
+    }
+}
+
+fn run_pipeline(
+    mut stages: Vec<Stage>,
+    session: &mut Session,
+    inherited: Option<&Streams>,
+) -> Option<i32> {
+    if stages.len() == 1 {
+        let streams = match inherited.map_or_else(|| Ok(Streams::default()), Streams::try_clone) {
+            Ok(streams) => streams,
+            Err(error) => {
+                eprintln!("wbash: cannot duplicate command streams: {error}");
+                return Some(1);
+            }
+        };
+        return start(stages.pop().unwrap(), streams, false, session).wait();
+    }
+    let streams = match pipe_streams(stages.len(), inherited) {
+        Ok(streams) => streams,
+        Err(error) => {
+            eprintln!("wbash: cannot create pipe: {error}");
+            return Some(1);
+        }
+    };
+    let mut results = Vec::with_capacity(stages.len());
+    for (mut stage, streams) in stages.into_iter().zip(streams).rev() {
+        if children::interrupted() {
+            return None;
+        }
+        let source = stage.substitution_source.take().or_else(|| {
+            let declaration = stage
+                .words
+                .first()
+                .is_some_and(|word| is_variable_declaration(&word.text) || word.text == "readonly");
+            stage.source.take_if(|_| {
+                declaration
+                    && stage.words[1..]
+                        .iter()
+                        .any(|word| declaration_assignment(&word.text).is_some())
+            })
+        });
+        results.push(if let Some(source) = source {
+            let mut streams = streams;
+            let previous_status = session.status.to_string();
+            let loop_depth = session.loop_depth.to_string();
+            let flag = if stage.compound.is_some() {
+                STAGE_FLAG
+            } else {
+                EXPANSION_STAGE_FLAG
+            };
+            match std::env::current_exe().and_then(|exe| Ok((exe, session.snapshot()?))) {
+                Ok((executable, snapshot)) => spawn(
+                    session,
+                    &mut streams,
+                    OsStr::new("pipeline stage"),
+                    &executable,
+                    &[
+                        flag.into(),
+                        source.into(),
+                        snapshot,
+                        previous_status.into(),
+                        loop_depth.into(),
+                    ],
+                ),
+                Err(error) => launch_failed(&mut streams, OsStr::new("pipeline stage"), error, 126),
+            }
+        } else {
+            let was_in_pipeline = std::mem::replace(&mut session.expansion_in_pipeline, true);
+            let result = start(stage, streams, true, session);
+            session.expansion_in_pipeline = was_in_pipeline;
+            result
+        });
+    }
+    let mut results = results.into_iter().rev();
+    let last = results.next_back().unwrap();
+    for result in results {
+        result.wait()?;
+    }
+    last.wait()
+}
+
+fn pipe_streams(count: usize, inherited: Option<&Streams>) -> io::Result<Vec<Streams>> {
+    let mut streams = Vec::with_capacity(count);
+    let mut input = inherited
+        .and_then(|streams| streams.input.as_ref())
+        .map(File::try_clone)
+        .transpose()?;
+    for index in 0..count {
+        let extra = inherited
+            .map(|streams| {
+                streams
+                    .extra
+                    .iter()
+                    .map(|(fd, file)| Ok((*fd, file.try_clone()?)))
+                    .collect::<io::Result<BTreeMap<u32, File>>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let output = if index + 1 < count {
+            let (reader, writer) = io::pipe()?;
+            let output = Some(file_from_pipe(writer));
+            streams.push(Streams {
+                input: input.take(),
+                output,
+                errors: inherited
+                    .and_then(|streams| streams.errors.as_ref())
+                    .map(File::try_clone)
+                    .transpose()?,
+                extra,
+            });
+            input = Some(file_from_pipe(reader));
+            continue;
+        } else {
+            inherited
+                .and_then(|streams| streams.output.as_ref())
+                .map(File::try_clone)
+                .transpose()?
+        };
+        streams.push(Streams {
+            input: input.take(),
+            output,
+            errors: inherited
+                .and_then(|streams| streams.errors.as_ref())
+                .map(File::try_clone)
+                .transpose()?,
+            extra,
+        });
+    }
+
+    Ok(streams)
+}
+
+#[cfg(windows)]
+fn file_from_pipe(pipe: impl Into<std::os::windows::io::OwnedHandle>) -> File {
+    File::from(pipe.into())
+}
+
+#[cfg(unix)]
+fn file_from_pipe(pipe: impl Into<std::os::fd::OwnedFd>) -> File {
+    File::from(pipe.into())
+}
+
+fn declaration_options(stage: &Stage) -> impl Iterator<Item = &Word> {
+    let end = stage
+        .array_assignments
+        .first()
+        .map_or(stage.words.len(), |(position, _)| *position);
+    stage.words[..end].iter().skip(1).take_while(|word| {
+        word.text.len() > 1 && word.text != "--" && word.text.starts_with(['-', '+'])
+    })
+}
+
+fn declaration_attribute(stage: &Stage, attribute: u8) -> Option<bool> {
+    let mut enabled = None;
+    for word in declaration_options(stage) {
+        let options_on = word.text.starts_with('-');
+        for option in word.text.as_bytes().iter().skip(1) {
+            if *option == attribute {
+                enabled = Some(options_on);
+            }
+        }
+    }
+    enabled
+}
+
+fn is_variable_declaration(program: &str) -> bool {
+    matches!(program, "declare" | "local" | "typeset")
+}
+
+fn declaration_assignment(operand: &str) -> Option<(&str, Option<&str>, &str, bool)> {
+    if let Some((name, index, value, append)) = shell::indexed_assignment(operand) {
+        return Some((name, Some(index), value, append));
+    }
+    shell::scalar_assignment(operand).map(|(name, value, append)| (name, None, value, append))
+}
+
+#[derive(Default)]
+struct ArrayDeclaration {
+    scope: Option<VariableScope>,
+    associative: bool,
+    integer: Option<bool>,
+    case: CaseAttributes,
+    export: bool,
+}
+
+impl ArrayDeclaration {
+    fn scope(&self, state: &ShellState, name: &str) -> VariableScope {
+        self.scope.unwrap_or_else(|| state.variable_scope(name))
+    }
+
+    fn assign(
+        &self,
+        assignment: shell::ArrayAssignment,
+        session: &mut Session<'_>,
+        streams: &Streams,
+        substitution_status: &mut Option<i32>,
+    ) -> io::Result<()> {
+        let shell::ArrayAssignment {
+            name,
+            values,
+            append,
+        } = assignment;
+        let scope = self.scope(session.state, &name);
+        session
+            .state
+            .check_writable_at(scope, &name)
+            .map_err(io::Error::other)?;
+        if self.scope.is_some() {
+            session
+                .state
+                .prepare_declaration(scope, &name)
+                .map_err(io::Error::other)?;
+            if let Some(enabled) = self.integer {
+                session
+                    .state
+                    .set_integer_attribute(scope, &name, enabled)
+                    .map_err(io::Error::other)?;
+            }
+            session.state.set_case_attributes(scope, &name, &self.case);
+        }
+        if self.associative || session.state.is_associative_array_at(scope, &name) {
+            session.assign_associative_initializer(
+                scope,
+                &name,
+                values,
+                append,
+                substitution_status,
+                streams,
+            )?;
+        } else {
+            session.assign_indexed_initializer(
+                scope,
+                &name,
+                values,
+                append,
+                substitution_status,
+                streams,
+            )?;
+        }
+        if self.export {
+            session.state.set_export_attribute(scope, &name, true);
+        }
+        Ok(())
+    }
+}
+
+fn assign_parsed_array(
+    declaration: &ArrayDeclaration,
+    assignment: shell::ArrayAssignment,
+    session: &mut Session<'_>,
+    streams: &mut Streams,
+    substitution_status: &mut Option<i32>,
+    in_pipeline: bool,
+) -> Result<(), StageResult> {
+    if let Some((array_name, _)) = shell::array_parameter(&assignment.name) {
+        if let Err(error) = session.state.check_writable(array_name) {
+            session.runtime_diagnostic(streams, &error);
+        } else {
+            session.runtime_diagnostic(
+                streams,
+                &format_args!("{}: cannot assign list to array member", assignment.name),
+            );
+        }
+        session.discard_input = !in_pipeline;
+        return Err(StageResult::Status(1));
+    }
+    match declaration.assign(assignment, session, streams, substitution_status) {
+        Err(error) if is_readonly_error(&error) => {
+            session.runtime_diagnostic(streams, &error);
+            Err(StageResult::Status(1))
+        }
+        Err(error) => Err(expansion_failed(streams, error, session)),
+        Ok(()) => Ok(()),
+    }
+}
+
+fn start(
+    mut stage: Stage,
+    mut streams: Streams,
+    in_pipeline: bool,
+    session: &mut Session,
+) -> StageResult {
+    let mut substitution_status = None;
+    let mut array_declaration = ArrayDeclaration::default();
+    if !stage.array_assignments.is_empty() {
+        let program = stage.words.first().map(|word| word.text.as_str());
+        let declaration = program.is_some_and(is_variable_declaration);
+        let export_command = program == Some("export");
+        let declaration_command = stage.compound.is_none()
+            && (declaration || program == Some("readonly") || export_command);
+        if (!stage.words.is_empty() || stage.compound.is_some())
+            && (!declaration_command || in_pipeline)
+        {
+            return expansion_failed(
+                &mut streams,
+                io::Error::other("array assignment cannot be combined with a command"),
+                session,
+            );
+        }
+        if program == Some("local") && !session.state.in_function() {
+            session.runtime_diagnostic(
+                &mut streams,
+                &format_args!("local: can only be used in a function"),
+            );
+            return StageResult::Status(1);
+        }
+        array_declaration.scope = declaration.then(|| {
+            session
+                .state
+                .declaration_scope(declaration_attribute(&stage, b'g') == Some(true))
+        });
+        array_declaration.associative =
+            declaration_command && declaration_attribute(&stage, b'A') == Some(true);
+        array_declaration.export = export_command;
+        array_declaration.integer = array_declaration
+            .scope
+            .and_then(|_| declaration_attribute(&stage, b'i'));
+        for options in declaration_options(&stage) {
+            for flag in options.text[1..].bytes() {
+                array_declaration
+                    .case
+                    .parse(flag, options.text.starts_with('-'));
+            }
+        }
+        if !declaration_command {
+            for (_, assignment) in stage.array_assignments {
+                if let Err(result) = assign_parsed_array(
+                    &array_declaration,
+                    assignment,
+                    session,
+                    &mut streams,
+                    &mut substitution_status,
+                    in_pipeline,
+                ) {
+                    return result;
+                }
+            }
+            if let Err(error) =
+                streams.redirect_all(stage.redirects, session, &mut substitution_status)
+            {
+                return expansion_failed(&mut streams, error, session);
+            }
+            return StageResult::Status(substitution_status.unwrap_or(0));
+        }
+    }
+    let prefix_count = stage
+        .words
+        .iter()
+        .take_while(|word| word.is_assignment())
+        .count();
+    let source_command = stage.words.get(prefix_count).is_some_and(|word| {
+        matches!(word.text.as_str(), "." | "source")
+            && !session.state.functions.contains_key(&word.text)
+    });
+    if prefix_count > 0 && prefix_count < stage.words.len() && !source_command {
+        let assignment_words: Vec<_> = stage.words.drain(..prefix_count).collect();
+        let mut assignments = Vec::with_capacity(assignment_words.len());
+        let mut substitution_status = None;
+        for assignment in assignment_words {
+            let word =
+                match session.resolve_word(assignment, true, &mut substitution_status, &streams) {
+                    Ok(word) => word,
+                    Err(error) if is_readonly_error(&error) => {
+                        session.runtime_diagnostic(&mut streams, &error);
+                        return StageResult::Status(1);
+                    }
+                    Err(error) => return expansion_failed(&mut streams, error, session),
+                };
+            let Some((name, value, append)) = shell::scalar_assignment(&word.text) else {
+                continue;
+            };
+            if let Err(error) = session.state.check_writable(name) {
+                session.runtime_diagnostic(&mut streams, &error);
+                return StageResult::Status(1);
+            }
+            assignments.push((name.to_owned(), value.to_owned(), append));
+        }
+        stage.prefix_assignments = assignments;
+        return start(stage, streams, in_pipeline, session);
+    }
+    if in_pipeline
+        && let Some(name) = stage
+            .words
+            .first()
+            .map(|word| word.text.as_str())
+            .filter(|name| session.state.functions.contains_key(*name))
+        && let Some(source) = stage.source
+    {
+        let (executable, snapshot) =
+            match std::env::current_exe().and_then(|exe| Ok((exe, session.snapshot()?))) {
+                Ok(result) => result,
+                Err(error) => return launch_failed(&mut streams, OsStr::new(name), error, 126),
+            };
+        return spawn(
+            session,
+            &mut streams,
+            OsStr::new(name),
+            &executable,
+            &[
+                STAGE_FLAG.into(),
+                source.into(),
+                snapshot,
+                session.status.to_string().into(),
+                session.loop_depth.to_string().into(),
+            ],
+        );
+    }
+    if let Some(compound) = stage.compound {
+        if !stage.words.is_empty() {
+            return expansion_failed(
+                &mut streams,
+                io::Error::other("unexpected words or redirections after if compound command"),
+                session,
+            );
+        }
+        let mut substitution_status = None;
+        for redirect in stage.redirects {
+            if let Err(error) = streams.redirect(redirect, session, &mut substitution_status) {
+                return expansion_failed(&mut streams, error, session);
+            }
+        }
+        let status = match compound {
+            crate::shell::CompoundCommand::Subshell { body, first_line } => {
+                let worker = std::env::current_exe()
+                    .and_then(|executable| Ok((executable, session.snapshot()?)));
+                match worker {
+                    Ok((executable, snapshot)) => {
+                        let mut operands = vec![
+                            STAGE_FLAG.into(),
+                            body.into(),
+                            snapshot,
+                            session.status.to_string().into(),
+                            session.loop_depth.to_string().into(),
+                        ];
+                        if let Some((name, line)) = session.diagnostic_location() {
+                            let first_line = line.saturating_sub(stage.line - first_line);
+                            operands.extend([name.into(), first_line.to_string().into()]);
+                        }
+                        spawn(
+                            session,
+                            &mut streams,
+                            OsStr::new("subshell"),
+                            &executable,
+                            &operands,
+                        )
+                        .wait()
+                        .unwrap_or(126)
+                    }
+                    Err(error) => launch_failed(&mut streams, OsStr::new("subshell"), error, 126)
+                        .wait()
+                        .unwrap_or(126),
+                }
+            }
+            crate::shell::CompoundCommand::Arithmetic(expression) => {
+                let value = crate::shell::arithmetic_word(&expression)
+                    .and_then(|word| {
+                        session.resolve_word(word, true, &mut substitution_status, &streams)
+                    })
+                    .and_then(|word| crate::shell_arithmetic::evaluate(&word.text, session.state));
+                match value {
+                    Ok(value) => i32::from(value == 0),
+                    Err(error) if is_readonly_error(&error) => {
+                        session.runtime_diagnostic(&mut streams, &error);
+                        1
+                    }
+                    Err(error) => return expansion_failed(&mut streams, error, session),
+                }
+            }
+            crate::shell::CompoundCommand::FunctionDefinition { name, body } => {
+                session
+                    .state
+                    .function_lines
+                    .insert(name.clone(), session.line);
+                session.state.functions.insert(name, body);
+                0
+            }
+            crate::shell::CompoundCommand::Group(commands) => {
+                run_sequence(commands, session, Some(&streams));
+                session.status
+            }
+            crate::shell::CompoundCommand::Conditional(compound) => {
+                run_conditional(compound, &mut streams, session)
+            }
+            crate::shell::CompoundCommand::If(compound) => run_if(compound, &streams, session),
+            crate::shell::CompoundCommand::For(compound) => {
+                session.within_loop(|session| run_for(compound, &mut streams, session))
+            }
+            crate::shell::CompoundCommand::ArithmeticFor(compound) => {
+                session.within_loop(|session| run_arithmetic_for(compound, &mut streams, session))
+            }
+            crate::shell::CompoundCommand::While(compound) => {
+                session.within_loop(|session| run_while(compound, &mut streams, session))
+            }
+            crate::shell::CompoundCommand::Case(compound) => {
+                run_case(compound, &mut streams, session)
+            }
+        };
+        return StageResult::Status(status);
+    }
+    let source_prefix = if source_command {
+        stage.words.drain(..prefix_count).collect()
+    } else {
+        Vec::new()
+    };
+    let assignment_only = !stage.words.is_empty() && stage.words.iter().all(Word::is_assignment);
+    let mut words: Vec<OsString> = Vec::new();
+    let associative_declaration = declaration_attribute(&stage, b'A') == Some(true);
+    let declaration_scope = session
+        .state
+        .declaration_scope(declaration_attribute(&stage, b'g') == Some(true));
+    let export_with_arrays = !stage.array_assignments.is_empty()
+        && stage
+            .words
+            .first()
+            .is_some_and(|word| word.text == "export");
+    let export_option_count = if export_with_arrays {
+        stage
+            .words
+            .iter()
+            .skip(1)
+            .take_while(|word| {
+                word.text.len() > 1 && word.text.starts_with(['-', '+']) && word.text != "--"
+            })
+            .count()
+    } else {
+        0
+    };
+    let mut arrays = stage.array_assignments.into_iter().peekable();
+    for (position, word) in stage.words.into_iter().map(Some).chain([None]).enumerate() {
+        while let Some((_, assignment)) = arrays.next_if(|(index, _)| *index == position) {
+            let name = assignment.name.clone();
+            if let Err(result) = assign_parsed_array(
+                &array_declaration,
+                assignment,
+                session,
+                &mut streams,
+                &mut substitution_status,
+                in_pipeline,
+            ) {
+                return result;
+            }
+            words.push(name.into());
+        }
+        let Some(word) = word else { break };
+        if export_with_arrays && position > 0 && position <= export_option_count {
+            continue;
+        }
+        let declaration = words
+            .first()
+            .and_then(|program| program.to_str())
+            .is_some_and(is_variable_declaration);
+        let assignment = assignment_only
+            || words.first().is_some_and(|program| {
+                matches!(program.to_str(), Some("export" | "alias" | "readonly"))
+            }) && word.is_assignment()
+            || declaration && word.is_assignment();
+        let word = match session.resolve_word(word, assignment, &mut substitution_status, &streams)
+        {
+            Ok(word) => word,
+            Err(error) if is_readonly_error(&error) => {
+                session.runtime_diagnostic(&mut streams, &error);
+                return StageResult::Status(1);
+            }
+            Err(error) => return expansion_failed(&mut streams, error, session),
+        };
+        if assignment {
+            if declaration
+                && let Some((name, key, value, append)) = shell::indexed_assignment(&word.text)
+                && (associative_declaration
+                    || session
+                        .state
+                        .is_associative_array_at(declaration_scope, name))
+            {
+                let key = match session.resolve_associative_key(
+                    key,
+                    &mut substitution_status,
+                    &streams,
+                ) {
+                    Ok(key) => key,
+                    Err(error) => return expansion_failed(&mut streams, error, session),
+                };
+                let key = key.replace('\'', "'\\''");
+                let operator = if append { "+=" } else { "=" };
+                words.push(format!("{name}['{key}']{operator}{value}").into());
+            } else {
+                words.push(word.text.into());
+            }
+        } else {
+            match session.expand_pathnames(word) {
+                Ok(paths) => words.extend(paths),
+                Err(error) => return expansion_failed(&mut streams, error, session),
+            }
+        }
+    }
+    for redirect in stage.redirects {
+        if let Err(error) = streams.redirect(redirect, session, &mut substitution_status) {
+            return expansion_failed(&mut streams, error, session);
+        }
+    }
+    if assignment_only {
+        for word in words {
+            if let Some((name, subscript, value, append)) =
+                word.to_str().and_then(crate::shell::indexed_assignment)
+            {
+                let result = if session.state.is_associative_array(name) {
+                    let key = match session.resolve_associative_key(
+                        subscript,
+                        &mut substitution_status,
+                        &streams,
+                    ) {
+                        Ok(key) => key,
+                        Err(error) => return expansion_failed(&mut streams, error, session),
+                    };
+                    if key.is_empty() || matches!(key.as_str(), "@" | "*") {
+                        Ok(false)
+                    } else if in_pipeline {
+                        session
+                            .state
+                            .check_writable(name)
+                            .map(|()| true)
+                            .map_err(io::Error::other)
+                    } else {
+                        session
+                            .state
+                            .assign_associative_element(name, &key, value, append)
+                            .map(|()| true)
+                    }
+                } else if matches!(subscript, "" | "@" | "*") {
+                    Ok(false)
+                } else {
+                    let index = match session.resolve_assignment_index(
+                        subscript,
+                        &mut substitution_status,
+                        &streams,
+                    ) {
+                        Ok(index) => index,
+                        Err(error) => return expansion_failed(&mut streams, error, session),
+                    };
+                    if in_pipeline {
+                        session
+                            .state
+                            .check_writable(name)
+                            .map(|()| true)
+                            .map_err(io::Error::other)
+                    } else {
+                        session
+                            .state
+                            .update_array_element(name, index, value, append)
+                    }
+                };
+                match result {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        session.runtime_diagnostic(
+                            &mut streams,
+                            &format_args!("{name}[{subscript}]: bad array subscript"),
+                        );
+                        session.discard_input = !in_pipeline;
+                        return StageResult::Status(1);
+                    }
+                    Err(error) => {
+                        session.runtime_diagnostic(&mut streams, &error);
+                        if !in_pipeline {
+                            session.discard_input = true;
+                        }
+                        return StageResult::Status(1);
+                    }
+                }
+            } else if let Some((name, value, append)) =
+                word.to_str().and_then(shell::scalar_assignment)
+            {
+                let result = if in_pipeline {
+                    session.state.check_writable(name).map_err(io::Error::other)
+                } else {
+                    session.state.update_variable(name, value, append)
+                };
+                if let Err(error) = result {
+                    session.runtime_diagnostic(&mut streams, &error);
+                    if !in_pipeline {
+                        session.discard_input = true;
+                    }
+                    return StageResult::Status(1);
+                }
+            }
+        }
+        return StageResult::Status(substitution_status.unwrap_or(0));
+    }
+    start_prepared(
+        words,
+        source_prefix,
+        std::mem::take(&mut stage.prefix_assignments),
+        streams,
+        in_pipeline,
+        substitution_status.unwrap_or(0),
+        session,
+    )
+}
+
+fn start_prepared(
+    words: Vec<OsString>,
+    source_prefix: Vec<Word>,
+    assignments: Vec<(String, String, bool)>,
+    mut streams: Streams,
+    in_pipeline: bool,
+    empty_status: i32,
+    session: &mut Session<'_>,
+) -> StageResult {
+    let Some((program, arguments)) = words.split_first() else {
+        return StageResult::Status(empty_status);
+    };
+    let mut saved = Vec::with_capacity(assignments.len());
+    for (name, value, append) in assignments {
+        match session.state.push_temporary_assignment(name, value, append) {
+            Ok(assignment) => saved.push(assignment),
+            Err(error) => {
+                for assignment in saved.into_iter().rev() {
+                    session.state.pop_temporary_assignment(assignment);
+                }
+                return expansion_failed(&mut streams, error, session);
+            }
+        }
+    }
+    if program.to_str() == Some("command") {
+        let mut index = 0;
+        let mut path_search = false;
+        while let Some(argument) = arguments.get(index).and_then(|argument| argument.to_str()) {
+            if argument == "--" {
+                index += 1;
+                break;
+            }
+            if argument.len() > 1 && argument.starts_with('-') {
+                for flag in argument[1..].bytes() {
+                    match flag {
+                        b'p' => path_search = true,
+                        b'v' | b'V' => {
+                            let Some(name) = arguments.get(index + 1) else {
+                                return StageResult::Status(1);
+                            };
+                            let name_text = name.to_string_lossy();
+                            let known = session.state.functions.contains_key(name_text.as_ref())
+                                || session_builtin_required(name_text.as_ref(), &[]);
+                            let status = i32::from(!known);
+                            if known {
+                                let _ = streams.utility(
+                                    |_, _, output, _| {
+                                        let _ = writeln!(output, "{name_text}");
+                                        0
+                                    },
+                                    &[],
+                                );
+                            }
+                            return StageResult::Status(status);
+                        }
+                        _ => {}
+                    }
+                }
+                index += 1;
+                continue;
+            }
+            break;
+        }
+        let Some(inner) = arguments.get(index) else {
+            return StageResult::Status(0);
+        };
+        if path_search || inner.is_empty() {
+            return StageResult::Status(0);
+        }
+        return execute_prepared(
+            inner,
+            &arguments[index + 1..],
+            source_prefix,
+            in_pipeline,
+            streams,
+            session,
+        );
+    }
+    let persistent = session.state.posix && program.to_str().is_some_and(is_posix_special_builtin);
+    let result = execute_prepared(
+        program,
+        arguments,
+        source_prefix,
+        in_pipeline,
+        streams,
+        session,
+    );
+    if !persistent {
+        for assignment in saved.into_iter().rev() {
+            session.state.pop_temporary_assignment(assignment);
+        }
+    }
+    result
+}
+
+fn is_posix_special_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        ":" | "."
+            | "source"
+            | "break"
+            | "continue"
+            | "eval"
+            | "exec"
+            | "exit"
+            | "export"
+            | "readonly"
+            | "return"
+            | "set"
+            | "shift"
+            | "trap"
+            | "unset"
+            | "times"
+    )
+}
+
+fn compound_declaration_operand(operand: &OsStr) -> Option<(&str, Option<&str>, &str, bool)> {
+    operand
+        .to_str()
+        .and_then(declaration_assignment)
+        .filter(|(_, _, value, _)| value.starts_with('(') && value.ends_with(')'))
+}
+
+fn run_array_declaration(
+    program: &str,
+    arguments: &[OsString],
+    streams: &mut Streams,
+    session: &mut Session<'_>,
+) -> Option<StageResult> {
+    let variable_declaration = is_variable_declaration(program);
+    let export_command = program == "export";
+    let (options, first_operand) = if variable_declaration || export_command {
+        DeclarationOptions::parse(arguments).ok()?
+    } else if program == "readonly" {
+        let option = usize::from(arguments.first().is_some_and(|option| option == "--"));
+        if arguments.get(option)? != "-a" {
+            return None;
+        }
+        let mut options = DeclarationOptions::default();
+        options.indexed = true;
+        (options, option + 1)
+    } else {
+        return None;
+    };
+    if options.print
+        || options.remove_indexed
+        || options.remove_associative
+        || program == "local" && !session.state.in_function()
+    {
+        return None;
+    }
+    let operands = &arguments[first_operand..];
+    if !operands
+        .iter()
+        .any(|operand| compound_declaration_operand(operand).is_some())
+    {
+        return None;
+    }
+    let declaration = ArrayDeclaration {
+        scope: variable_declaration.then(|| session.state.declaration_scope(options.global)),
+        associative: options.associative,
+        integer: options.integer,
+        case: options.case,
+        export: program == "export",
+    };
+    let mut single = if export_command {
+        Vec::new()
+    } else {
+        arguments[..first_operand].to_vec()
+    };
+    if variable_declaration && single.last().is_none_or(|option| option != "--") {
+        single.push("--".into());
+    }
+    let mut status = 0;
+    for operand in operands {
+        let mut builtin_operand = operand.clone();
+        if let Some((name, subscript, value, append)) = compound_declaration_operand(operand) {
+            let scope = declaration.scope(session.state, name);
+            let associative = session.state.is_associative_array_at(scope, name);
+            let existing = session.state.is_array_at(scope, name);
+            let target = if options.indexed {
+                !associative
+            } else if options.associative {
+                !existing || associative
+            } else {
+                subscript.is_none() && existing
+            };
+            if target {
+                let values = if export_command && !options.indexed && !options.associative {
+                    Ok(vec![shell::ArrayInitializerWord {
+                        word: Word::literal(value),
+                        source: value.to_owned(),
+                    }])
+                } else {
+                    shell::array_initializer_words(
+                        value,
+                        &session.state.aliases,
+                        session.state.shopt_enabled("extglob"),
+                    )
+                    .map_err(io::Error::other)
+                    .map(|values| values.unwrap())
+                };
+                let result = values.and_then(|values| {
+                    declaration.assign(
+                        shell::ArrayAssignment {
+                            name: name.to_owned(),
+                            values,
+                            append,
+                        },
+                        session,
+                        streams,
+                        &mut None,
+                    )
+                });
+                match result {
+                    Ok(()) => builtin_operand = name.into(),
+                    Err(error) if is_readonly_error(&error) => {
+                        session.runtime_diagnostic(streams, &format_args!("{program}: {error}"));
+                        status = 1;
+                        continue;
+                    }
+                    Err(error) => return Some(expansion_failed(streams, error, session)),
+                }
+            }
+        }
+        single.push(builtin_operand);
+        let operand_streams = match streams.try_clone() {
+            Ok(streams) => streams,
+            Err(error) => return Some(expansion_failed(streams, error, session)),
+        };
+        status = status.max(operand_streams.session_builtin(program, &single, session));
+        single.pop();
+    }
+    Some(StageResult::Status(status))
+}
+
+fn mapfile_usage(streams: &mut Streams, program: &str, option: Option<char>) {
+    if let Some(option) = option {
+        streams.diagnostic(format_args!("{program}: -{option}: invalid option"));
+    }
+    streams.diagnostic(format_args!(
+        "usage: {program} [-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]"
+    ));
+}
+
+fn mapfile_number(value: &OsStr) -> Option<i64> {
+    value.to_string_lossy().trim().parse::<i64>().ok()
+}
+
+fn read_mapfile_line(reader: &mut dyn Read, delimiter: u8) -> io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    let mut byte = [0_u8; 1];
+    loop {
+        match reader.read(&mut byte) {
+            Ok(0) => return Ok((!line.is_empty()).then_some(line)),
+            Ok(_) => {
+                if byte[0] == delimiter {
+                    if delimiter != 0 {
+                        line.push(byte[0]);
+                    }
+                    return Ok(Some(line));
+                }
+                line.push(byte[0]);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn mapfile_callback(
+    callback: &OsStr,
+    index: usize,
+    line: &[u8],
+    streams: &mut Streams,
+    session: &mut Session<'_>,
+) {
+    let Some(callback) = callback.to_str() else {
+        return;
+    };
+    let line = shell_text::from_bytes(line);
+    let mut quoted = String::with_capacity(line.len() + 2);
+    quoted.push('\'');
+    for character in line.chars() {
+        if character == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(character);
+        }
+    }
+    quoted.push('\'');
+    let source = format!("{callback} {index} {quoted}");
+    let commands = match crate::shell::eval_commands_with_extglob(
+        &source,
+        &session.state.aliases,
+        session.state.shopt_enabled("extglob"),
+    ) {
+        Ok(commands) => commands,
+        Err(error) => {
+            streams.error(format_args!("{error}"));
+            return;
+        }
+    };
+    if !commands.is_empty() {
+        run_sequence(commands, session, Some(&*streams));
+    }
+}
+
+fn run_mapfile(
+    program: &str,
+    arguments: &[OsString],
+    streams: &mut Streams,
+    session: &mut Session<'_>,
+) -> StageResult {
+    let mut strip = false;
+    let mut count = 0_usize;
+    let mut origin = 0_usize;
+    let mut skip = 0_usize;
+    let mut callback: Option<OsString> = None;
+    let mut quantum = 5000_usize;
+    let mut delimiter = b'\n';
+    let mut fd = 0_u32;
+    let mut clear = true;
+    let mut operand: Option<OsString> = None;
+    let mut index = 0;
+    while index < arguments.len() {
+        let Some(argument) = arguments[index].to_str() else {
+            operand = Some(arguments[index].clone());
+            index += 1;
+            continue;
+        };
+        if argument == "--" {
+            index += 1;
+            if let Some(value) = arguments.get(index) {
+                operand = Some(value.clone());
+            }
+            index += 1;
+            continue;
+        }
+        if argument.len() > 1 && argument.starts_with('-') {
+            let options: Vec<char> = argument[1..].chars().collect();
+            let mut position = 0;
+            while position < options.len() {
+                let option = options[position];
+                position += 1;
+                if option == 't' {
+                    strip = true;
+                    continue;
+                }
+                if !matches!(option, 'd' | 'u' | 'n' | 'O' | 's' | 'c' | 'C') {
+                    mapfile_usage(streams, program, Some(option));
+                    return StageResult::Status(2);
+                }
+                let value: OsString = if position < options.len() {
+                    let text: String = options[position..].iter().collect();
+                    position = options.len();
+                    OsString::from(text)
+                } else {
+                    index += 1;
+                    match arguments.get(index) {
+                        Some(value) => value.clone(),
+                        None => {
+                            mapfile_usage(streams, program, Some(option));
+                            return StageResult::Status(2);
+                        }
+                    }
+                };
+                match option {
+                    'd' => delimiter = value.as_encoded_bytes().first().copied().unwrap_or(0),
+                    'u' => {
+                        let number = mapfile_number(&value)
+                            .filter(|number| (0..=i64::from(u32::MAX)).contains(number));
+                        let Some(number) = number else {
+                            streams.diagnostic(format_args!(
+                                "{program}: {}: invalid file descriptor specification",
+                                value.to_string_lossy()
+                            ));
+                            return StageResult::Status(1);
+                        };
+                        fd = number as u32;
+                    }
+                    'n' | 'O' | 's' => {
+                        let number = mapfile_number(&value).filter(|number| *number >= 0);
+                        let Some(number) = number else {
+                            let message = if option == 'O' {
+                                "invalid array origin"
+                            } else {
+                                "invalid line count"
+                            };
+                            streams.diagnostic(format_args!(
+                                "{program}: {}: {message}",
+                                value.to_string_lossy()
+                            ));
+                            return StageResult::Status(1);
+                        };
+                        match option {
+                            'n' => count = number as usize,
+                            'O' => {
+                                origin = number as usize;
+                                clear = false;
+                            }
+                            _ => skip = number as usize,
+                        }
+                    }
+                    'c' => {
+                        let number = mapfile_number(&value).filter(|number| *number > 0);
+                        let Some(number) = number else {
+                            streams.diagnostic(format_args!(
+                                "{program}: {}: invalid callback quantum",
+                                value.to_string_lossy()
+                            ));
+                            return StageResult::Status(1);
+                        };
+                        quantum = number as usize;
+                    }
+                    _ => callback = Some(value),
+                }
+            }
+            index += 1;
+            continue;
+        }
+        operand = Some(arguments[index].clone());
+        index += 1;
+    }
+    if fd != 0 && !streams.extra.contains_key(&fd) {
+        streams.diagnostic(format_args!(
+            "{program}: {fd}: invalid file descriptor: Bad file descriptor"
+        ));
+        return StageResult::Status(1);
+    }
+    let name = operand
+        .as_ref()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "MAPFILE".to_owned());
+    if name.is_empty() {
+        streams.diagnostic(format_args!("{program}: empty array variable name"));
+        return StageResult::Status(2);
+    }
+    if !crate::shell::valid_variable_name(&name) {
+        streams.diagnostic(format_args!("{program}: `{name}': not a valid identifier"));
+        return StageResult::Status(1);
+    }
+    let scope = session.state.variable_scope(&name);
+    if session.state.is_associative_array_at(scope, &name) {
+        streams.diagnostic(format_args!("{program}: {name}: not an indexed array"));
+        return StageResult::Status(1);
+    }
+    if let Err(error) = session.state.check_writable(&name) {
+        streams.diagnostic(format_args!("{program}: {error}"));
+        return StageResult::Status(1);
+    }
+    if clear
+        && let Err(error) = session
+            .state
+            .prepare_indexed_initializer(scope, &name, false)
+    {
+        streams.diagnostic(format_args!("{program}: {error}"));
+        return StageResult::Status(1);
+    }
+    let input = if fd == 0 {
+        streams.input.as_ref().map(File::try_clone).transpose()
+    } else {
+        streams.extra.get(&fd).map(File::try_clone).transpose()
+    };
+    let mut input = match input {
+        Ok(input) => input,
+        Err(error) => {
+            streams.diagnostic(format_args!("{program}: {error}"));
+            return StageResult::Status(1);
+        }
+    };
+    let mut stdin = io::stdin();
+    let reader: &mut dyn Read = if let Some(file) = input.as_mut() {
+        file
+    } else if fd == 0 {
+        &mut stdin
+    } else {
+        streams.diagnostic(format_args!(
+            "{program}: {fd}: invalid file descriptor: Bad file descriptor"
+        ));
+        return StageResult::Status(1);
+    };
+    for _ in 0..skip {
+        match read_mapfile_line(reader, delimiter) {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(error) => {
+                streams.diagnostic(format_args!("{program}: {error}"));
+                return StageResult::Status(1);
+            }
+        }
+    }
+    let mut array_index = origin;
+    let mut line_count = 1_usize;
+    loop {
+        let line = match read_mapfile_line(reader, delimiter) {
+            Ok(line) => line,
+            Err(error) => {
+                streams.diagnostic(format_args!("{program}: {error}"));
+                return StageResult::Status(1);
+            }
+        };
+        let Some(mut line) = line else {
+            break;
+        };
+        if strip && line.last().copied() == Some(delimiter) {
+            line.pop();
+        }
+        if let Some(callback) = callback.as_deref()
+            && line_count.is_multiple_of(quantum)
+        {
+            mapfile_callback(callback, array_index, &line, streams, session);
+        }
+        let value = shell_text::from_bytes(&line).into_owned();
+        match session
+            .state
+            .assign_array_element(&name, array_index as i64, &value)
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                streams.diagnostic(format_args!(
+                    "{program}: {name}[{array_index}]: bad array subscript"
+                ));
+                return StageResult::Status(1);
+            }
+            Err(error) => {
+                streams.diagnostic(format_args!("{program}: {error}"));
+                return StageResult::Status(1);
+            }
+        }
+        array_index += 1;
+        line_count += 1;
+        if count != 0 && line_count > count {
+            break;
+        }
+    }
+    StageResult::Status(0)
+}
+
+fn execute_prepared(
+    program: &OsString,
+    arguments: &[OsString],
+    source_prefix: Vec<Word>,
+    in_pipeline: bool,
+    mut streams: Streams,
+    session: &mut Session<'_>,
+) -> StageResult {
+    if program == "eval" {
+        let mut source = String::new();
+        for (index, argument) in arguments.iter().enumerate() {
+            let Some(argument) = argument.to_str() else {
+                streams.error(format_args!(
+                    "eval: argument {} is not valid Unicode",
+                    index + 1
+                ));
+                return StageResult::Status(2);
+            };
+            if index > 0 {
+                source.push(' ');
+            }
+            source.push_str(argument);
+        }
+        let commands = match crate::shell::eval_commands_with_extglob(
+            &source,
+            &session.state.aliases,
+            session.state.shopt_enabled("extglob"),
+        ) {
+            Ok(commands) => commands,
+            Err(error) => {
+                streams.error(format_args!("eval: {error}"));
+                return StageResult::Status(2);
+            }
+        };
+        if commands.is_empty() {
+            session.status = 0;
+        } else {
+            run_sequence(commands, session, Some(&streams));
+        }
+        return StageResult::Status(session.status);
+    }
+    if program == "return" {
+        if session.function_depth == 0 && session.source_depth == 0 {
+            streams.error(format_args!(
+                "return: can only `return' from a function or sourced script"
+            ));
+            return StageResult::Status(1);
+        }
+        let status = match arguments {
+            [] => session.status,
+            [value] => value
+                .to_str()
+                .and_then(|value| value.parse::<i32>().ok())
+                .map_or_else(
+                    || {
+                        streams.error(format_args!(
+                            "return: {}: numeric argument required",
+                            arguments[0].to_string_lossy()
+                        ));
+                        2
+                    },
+                    |status| i32::from(status as u8),
+                ),
+            _ => {
+                streams.error(format_args!("return: too many arguments"));
+                1
+            }
+        };
+        session.return_requested = true;
+        return StageResult::Status(status);
+    }
+    if let Some(name) = program
+        .to_str()
+        .filter(|name| session.state.functions.contains_key(*name))
+    {
+        let body = session.state.functions[name].clone();
+        let definition_line = session
+            .state
+            .function_lines
+            .get(name)
+            .copied()
+            .unwrap_or(session.line);
+        let commands = match crate::shell::script_commands_with_extglob(
+            &body,
+            session.state.shopt_enabled("extglob"),
+        ) {
+            Ok(commands) => commands,
+            Err(error) => {
+                streams.error(format_args!("{name}: {error}"));
+                return StageResult::Status(2);
+            }
+        };
+        let previous_arguments =
+            std::mem::replace(&mut session.state.invocation.arguments, arguments.to_vec());
+        session.state.enter_function();
+        session.function_depth += 1;
+        session.return_requested = false;
+        let positionals_set = session.positionals_set;
+        if commands.is_empty() {
+            session.status = 0;
+        } else {
+            run_sequence_at(commands, session, Some(&streams), Some(definition_line));
+        }
+        let status = session.status;
+        session.return_requested = false;
+        session.function_depth -= 1;
+        session.state.leave_function();
+        session.state.invocation.arguments = previous_arguments;
+        session.positionals_set = positionals_set;
+        return StageResult::Status(status);
+    }
+    if let Some(program @ ("mapfile" | "readarray")) = program.to_str() {
+        return run_mapfile(program, arguments, &mut streams, session);
+    }
+    if program == "source" || program == "." {
+        return start_source(in_pipeline, source_prefix, arguments, session, &mut streams);
+    }
+    if program == "exit" {
+        let previous_status = session.status;
+        let interactive = session.mode == RunMode::Interactive && !in_pipeline;
+        let status = streams.utility(
+            |arguments, _, _, errors| {
+                let (status, exit) =
+                    crate::shell_builtins::exit(arguments, previous_status, interactive, errors);
+                session.exit_requested = exit && !in_pipeline;
+                status
+            },
+            arguments,
+        );
+        return StageResult::Status(status);
+    }
+    if let Some(name @ ("break" | "continue")) = program.to_str() {
+        let status = streams.utility(
+            |arguments, _, _, errors| {
+                let (status, levels) = crate::shell_builtins::loop_control(
+                    name,
+                    arguments,
+                    session.loop_depth,
+                    errors,
+                );
+                if !in_pipeline {
+                    session.abort_sequence |= levels.is_none();
+                    session.loop_jump =
+                        levels
+                            .filter(|levels| *levels != 0)
+                            .map(|remaining| LoopJump {
+                                remaining,
+                                resume: name == "continue" && status == 0,
+                            });
+                }
+                status
+            },
+            arguments,
+        );
+        return StageResult::Status(status);
+    }
+    if let Some(name) = program
+        .to_str()
+        .filter(|name| session_builtin_required(name, arguments))
+    {
+        if !in_pipeline {
+            if let Some(result) = run_array_declaration(name, arguments, &mut streams, session) {
+                return result;
+            }
+            let status = streams.session_builtin(name, arguments, session);
+            if status == 0
+                && name == "set"
+                && arguments.first().is_some_and(|argument| argument == "--")
+            {
+                session.positionals_set = true;
+            }
+            return StageResult::Status(status);
+        }
+        let (executable, snapshot) =
+            match std::env::current_exe().and_then(|exe| Ok((exe, session.snapshot()?))) {
+                Ok(result) => result,
+                Err(error) => return launch_failed(&mut streams, program, error, 126),
+            };
+        let mut operands = Vec::with_capacity(arguments.len() + 3);
+        operands.extend([SESSION_BUILTIN_FLAG.into(), program.clone(), snapshot]);
+        operands.extend_from_slice(arguments);
+        return spawn(session, &mut streams, program, &executable, &operands);
+    }
+    let program = shell_text::to_native(program);
+    let native_arguments: Vec<_> = arguments
+        .iter()
+        .map(|argument| shell_text::to_native(argument).into_owned())
+        .collect();
+    let program: &OsStr = program.as_ref();
+    let arguments = native_arguments.as_slice();
+    if let Some(name) = program.to_str()
+        && grep::handles(name)
+    {
+        if in_pipeline || children::has_console() {
+            return start_builtin(session, &mut streams, name, arguments);
+        }
+        return StageResult::Status(streams.grep(name, arguments));
+    }
+    if let Some(name) = program.to_str()
+        && let Some(utility) = builtin(name)
+    {
+        if in_pipeline || name == "stat" || find_exec(name, arguments) || children::has_console() {
+            return start_builtin(session, &mut streams, name, arguments);
+        }
+        return StageResult::Status(streams.utility(utility, arguments));
+    }
+    if let Some(name) = program.to_str()
+        && upstream::resolve(name).is_some()
+    {
+        return start_builtin(session, &mut streams, name, arguments);
+    }
+    let command_name = program.to_str().filter(|name| !name.contains(['/', '\\']));
+    let cached = command_name.and_then(|name| session.state.cached_command(name));
+    let executable = if let Some(executable) = cached {
+        executable
+    } else {
+        match external::resolve(program) {
+            Ok(executable) => {
+                if let Some(name) = command_name {
+                    session.state.remember_command(name, &executable);
+                }
+                executable
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::NotFound
+                ) =>
+            {
+                if external::resolve_script(program).is_err() {
+                    if error.kind() == io::ErrorKind::NotFound {
+                        return command_not_found(&mut streams, program, session);
+                    }
+                    return launch_failed(&mut streams, program, error, 126);
+                }
+                let executable = match std::env::current_exe() {
+                    Ok(executable) => executable,
+                    Err(error) => return launch_failed(&mut streams, program, error, 126),
+                };
+                let mut operands = Vec::with_capacity(arguments.len() + 1);
+                // bash keeps $0 as the script argument it was given, so pass it
+                // through unmodified instead of the resolved absolute path.
+                operands.push(program.to_os_string());
+                operands.extend_from_slice(arguments);
+                return spawn(session, &mut streams, program, &executable, &operands);
+            }
+            Err(error) => {
+                if error.kind() == io::ErrorKind::NotFound {
+                    return command_not_found(&mut streams, program, session);
+                }
+                return launch_failed(&mut streams, program, error, 126);
+            }
+        }
+    };
+    spawn(session, &mut streams, program, &executable, arguments)
+}
+
+fn start_source(
+    in_pipeline: bool,
+    assignments: Vec<Word>,
+    arguments: &[OsString],
+    session: &mut Session<'_>,
+    streams: &mut Streams,
+) -> StageResult {
+    let mut saved = Vec::with_capacity(assignments.len());
+    let mut substitution_status = None;
+    let mut status = None;
+    for assignment in assignments {
+        let word = match session.resolve_word(assignment, true, &mut substitution_status, streams) {
+            Ok(word) => word,
+            Err(error) => {
+                status = Some(expansion_failed(streams, error, session));
+                break;
+            }
+        };
+        let Some((name, value, append)) = shell::scalar_assignment(&word.text) else {
+            continue;
+        };
+        if let Err(error) = session.state.check_writable(name) {
+            session.runtime_diagnostic(streams, &error);
+            continue;
+        }
+        match session
+            .state
+            .push_temporary_assignment(name.to_owned(), value.to_owned(), append)
+        {
+            Ok(assignment) => saved.push(assignment),
+            Err(error) => {
+                status = Some(expansion_failed(streams, error, session));
+                break;
+            }
+        }
+    }
+    let result = status.unwrap_or_else(|| {
+        if in_pipeline {
+            spawn_source(arguments, session, streams)
+        } else {
+            StageResult::Status(run_source(arguments, session, streams))
+        }
+    });
+    for assignment in saved.into_iter().rev() {
+        session.state.pop_temporary_assignment(assignment);
+    }
+    result
+}
+
+fn spawn_source(
+    arguments: &[OsString],
+    session: &mut Session<'_>,
+    streams: &mut Streams,
+) -> StageResult {
+    let program = OsStr::new("source");
+    let (executable, snapshot) = match std::env::current_exe()
+        .and_then(|executable| Ok((executable, session.snapshot()?)))
+    {
+        Ok(worker) => worker,
+        Err(error) => return launch_failed(streams, program, error, 126),
+    };
+    let mut operands = vec![
+        SOURCE_FLAG.into(),
+        snapshot,
+        session.status.to_string().into(),
+        session.loop_depth.to_string().into(),
+        u8::from(session.state.shopt_enabled("expand_aliases"))
+            .to_string()
+            .into(),
+    ];
+    operands.extend_from_slice(arguments);
+    spawn(session, streams, program, &executable, &operands)
+}
+
+pub fn run_source_worker(
+    arguments: &[OsString],
+    status: i32,
+    loop_depth: usize,
+    expand_aliases: bool,
+    state: &mut ShellState,
+) -> i32 {
+    if let Err(error) = children::attach_interrupt() {
+        eprintln!("wbash: cannot handle interrupt: {error}");
+        return 1;
+    }
+    let mut session = Session::new(status, state, RunMode::Worker, loop_depth);
+    if expand_aliases {
+        session.state.shopt.insert("expand_aliases".to_owned());
+        session.state.disabled_shopt.remove("expand_aliases");
+    } else {
+        session.state.shopt.remove("expand_aliases");
+        session
+            .state
+            .disabled_shopt
+            .insert("expand_aliases".to_owned());
+    }
+    let status = run_source(arguments, &mut session, &mut Streams::default());
+    session.finish(status)
+}
+
+fn run_source(arguments: &[OsString], session: &mut Session<'_>, streams: &mut Streams) -> i32 {
+    let arguments = match arguments {
+        [marker, more @ ..] if marker == "--" => more,
+        [option, ..] if option != "-" && option.as_encoded_bytes().starts_with(b"-") => {
+            streams.error(format_args!(
+                "source: {}: invalid option",
+                option.to_string_lossy()
+            ));
+            return 2;
+        }
+        _ => arguments,
+    };
+    let Some(filename) = arguments.first() else {
+        streams.error(format_args!("source: filename argument required"));
+        return 2;
+    };
+    let path = resolve_source_path(filename, session);
+    let source = match std::fs::read_to_string(&path) {
+        Ok(source) => source,
+        Err(error) => {
+            streams.error(format_args!(
+                "source: {}: {error}",
+                shell_text::to_native(filename).to_string_lossy()
+            ));
+            return 1;
+        }
+    };
+    let previous_arguments = if arguments.len() > 1 {
+        Some(std::mem::replace(
+            &mut session.state.invocation.arguments,
+            arguments[1..].to_vec(),
+        ))
+    } else {
+        None
+    };
+    session.positionals_set = false;
+    let previous_return_requested = session.return_requested;
+    let previous_line = session.line;
+    let previous_source_file = session.source_file.replace(filename.clone());
+    session.source_depth += 1;
+    session.return_requested = false;
+    run_script_inputs(
+        &shell_text::encode(&source),
+        session,
+        streams,
+        Some(filename),
+    );
+    let status = session.status;
+    session.line = previous_line;
+    session.source_file = previous_source_file;
+    session.return_requested = previous_return_requested;
+    session.source_depth -= 1;
+    if let Some(previous_arguments) = previous_arguments {
+        if session.function_depth != 0 || !session.positionals_set {
+            session.state.invocation.arguments = previous_arguments;
+        }
+        session.positionals_set = false;
+    }
+    status
+}
+
+fn resolve_source_path(filename: &OsStr, session: &Session<'_>) -> std::path::PathBuf {
+    let filename = shell_text::to_native(filename);
+    let filename: &OsStr = filename.as_ref();
+    let path = Path::new(filename);
+    let has_separator = filename
+        .to_string_lossy()
+        .chars()
+        .any(|character| matches!(character, '/' | '\\'));
+    if !has_separator
+        && session.state.shopt_enabled("sourcepath")
+        && let Some(search_path) = session.state.variable("PATH")
+    {
+        for directory in std::env::split_paths(&shell_text::to_native(&search_path)) {
+            let candidate = directory.join(filename);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    path.to_owned()
+}
+
+fn expansion_failed(
+    streams: &mut Streams,
+    error: io::Error,
+    session: &mut Session<'_>,
+) -> StageResult {
+    StageResult::Status(session.expansion_error(streams, &error))
+}
+
+fn start_builtin(
+    session: &mut Session,
+    streams: &mut Streams,
+    program: &str,
+    arguments: &[OsString],
+) -> StageResult {
+    let program = OsStr::new(program);
+    let executable = match std::env::current_exe() {
+        Ok(executable) => executable,
+        Err(error) => return launch_failed(streams, program, error, 126),
+    };
+    let mut operands = Vec::with_capacity(arguments.len() + 2);
+    operands.extend([BUILTIN_FLAG.into(), program.into()]);
+    operands.extend_from_slice(arguments);
+    spawn(session, streams, program, &executable, &operands)
+}
+
+fn spawn(
+    session: &mut Session,
+    streams: &mut Streams,
+    program: &OsStr,
+    executable: &Path,
+    arguments: &[OsString],
+) -> StageResult {
+    let stream_handles = [
+        streams.input.as_ref(),
+        streams.output.as_ref(),
+        streams.errors.as_ref(),
+    ];
+    match session
+        .group()
+        .and_then(|group| group.spawn(executable, arguments, stream_handles))
+    {
+        Ok(child) => StageResult::Child(child),
+        Err(error) => launch_failed(streams, program, error, 126),
+    }
+}
+
+fn launch_failed(
+    streams: &mut Streams,
+    program: &OsStr,
+    error: io::Error,
+    status: i32,
+) -> StageResult {
+    streams.error(format_args!("{}: {error}", program.to_string_lossy()));
+    StageResult::Status(status)
+}
+
+fn command_not_found(streams: &mut Streams, program: &OsStr, session: &Session<'_>) -> StageResult {
+    let name = shell_text::to_native(&session.state.invocation.name);
+    let name = name.to_string_lossy();
+    let name = if name.is_empty() { "wbash" } else { &name };
+    if session.mode == RunMode::Interactive {
+        streams.diagnostic(format_args!(
+            "{name}: {}: command not found",
+            program.to_string_lossy()
+        ));
+    } else {
+        streams.diagnostic(format_args!(
+            "{name}: line {}: {}: command not found",
+            session.line,
+            program.to_string_lossy()
+        ));
+    }
+    StageResult::Status(127)
+}

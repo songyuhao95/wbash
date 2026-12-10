@@ -1,0 +1,628 @@
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::io::{self, IsTerminal, Read, Write};
+
+use crate::files::windows_path;
+use crate::printf::{EscapeMode, write_escape};
+use crate::shell_state::ShellState;
+
+pub fn exit(
+    arguments: &[OsString],
+    previous_status: i32,
+    interactive: bool,
+    errors: &mut dyn Write,
+) -> (i32, bool) {
+    let arguments = match arguments {
+        [first, rest @ ..] if first == "--" => rest,
+        _ => arguments,
+    };
+    let [status, rest @ ..] = arguments else {
+        return (previous_status, true);
+    };
+    let status = status.to_string_lossy();
+    let Ok(code) = status.trim_ascii().parse::<i64>() else {
+        let _ = writeln!(errors, "exit: {status}: numeric argument required");
+        return (2, true);
+    };
+    if !rest.is_empty() {
+        let _ = writeln!(errors, "exit: too many arguments");
+        return (1, !interactive);
+    }
+    (i32::from(code as u8), true)
+}
+
+pub fn loop_control(
+    name: &str,
+    arguments: &[OsString],
+    depth: usize,
+    errors: &mut dyn Write,
+) -> (i32, Option<usize>) {
+    if depth == 0 {
+        let _ = writeln!(
+            errors,
+            "{name}: only meaningful in a `for', `while', or `until' loop"
+        );
+        return (0, Some(0));
+    }
+    let arguments = match arguments {
+        [first, rest @ ..] if first == "--" => rest,
+        _ => arguments,
+    };
+    let [count, rest @ ..] = arguments else {
+        return (0, Some(1));
+    };
+    let Some(levels) = parse_shell_integer(count) else {
+        let _ = writeln!(
+            errors,
+            "{name}: {}: numeric argument required",
+            count.to_string_lossy()
+        );
+        return (128, None);
+    };
+    if !rest.is_empty() {
+        let _ = writeln!(errors, "{name}: too many arguments");
+        return (1, None);
+    }
+    if levels < 1 {
+        let _ = writeln!(
+            errors,
+            "{name}: {}: loop count out of range",
+            count.to_string_lossy()
+        );
+        return (1, Some(depth));
+    }
+    (
+        0,
+        Some(usize::try_from(levels).unwrap_or(usize::MAX).min(depth)),
+    )
+}
+
+pub fn cd(
+    arguments: &[OsString],
+    _input: &mut dyn Read,
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> i32 {
+    let mut state = ShellState::default();
+    state.initialize_directory_variables();
+    let arguments: Vec<_> = arguments
+        .iter()
+        .map(|argument| crate::shell_text::from_native(argument))
+        .collect();
+    cd_in_session(&mut state, &arguments, output, errors)
+}
+
+pub(crate) fn cd_in_session(
+    state: &mut ShellState,
+    arguments: &[OsString],
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> i32 {
+    let arguments = match arguments {
+        [first, rest @ ..] if first == "--" => rest,
+        [first, ..] if first != "-" && first.as_encoded_bytes().starts_with(b"-") => {
+            let _ = writeln!(errors, "cd: unsupported option {}", first.to_string_lossy());
+            return 2;
+        }
+        arguments => arguments,
+    };
+    let print_path = matches!(arguments, [operand] if operand == "-");
+    let path = match arguments {
+        [] => state.variable("HOME"),
+        [_] if print_path => state.variable("OLDPWD"),
+        [path] => Some(path.clone()),
+        _ => {
+            let _ = writeln!(errors, "cd: too many arguments");
+            return 1;
+        }
+    };
+    let Some(path) = path else {
+        let name = if print_path { "OLDPWD" } else { "HOME" };
+        let _ = writeln!(errors, "cd: {name} not set");
+        return 1;
+    };
+    let previous = state.variable("PWD");
+    let path = crate::shell_text::to_native(&path);
+    if !path.is_empty()
+        && let Err(error) = env::set_current_dir(windows_path(&path))
+    {
+        let _ = writeln!(errors, "cd: {}: {error}", path.to_string_lossy());
+        return 1;
+    }
+
+    let mut status = 0;
+    if print_path
+        && let Err(error) = writeln!(output, "{}", path.to_string_lossy())
+        && error.kind() != io::ErrorKind::BrokenPipe
+    {
+        let _ = writeln!(errors, "cd: {error}");
+        status = 1;
+    }
+    let oldpwd = state.assign_oldpwd(previous.as_deref());
+    let pwd = env::current_dir().and_then(|current| {
+        state.assign(
+            "PWD",
+            &crate::shell_text::encode(&current.to_string_lossy()),
+        )
+    });
+    for error in [oldpwd, pwd].into_iter().filter_map(Result::err) {
+        let _ = writeln!(errors, "cd: {error}");
+        status = 1;
+    }
+    status
+}
+
+pub fn pwd(
+    arguments: &[OsString],
+    _input: &mut dyn Read,
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> i32 {
+    if !arguments.is_empty() && arguments != ["--"] {
+        let _ = writeln!(errors, "pwd: unexpected argument");
+        return 2;
+    }
+    match env::current_dir().and_then(|path| writeln!(output, "{}", path.display())) {
+        Ok(()) => 0,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
+        Err(error) => {
+            let _ = writeln!(errors, "pwd: {error}");
+            1
+        }
+    }
+}
+
+pub fn no_op(
+    _arguments: &[OsString],
+    _input: &mut dyn Read,
+    _output: &mut dyn Write,
+    _errors: &mut dyn Write,
+) -> i32 {
+    0
+}
+
+pub fn false_command(
+    _arguments: &[OsString],
+    _input: &mut dyn Read,
+    _output: &mut dyn Write,
+    _errors: &mut dyn Write,
+) -> i32 {
+    1
+}
+
+pub fn printenv(arguments: &[OsString], output: &mut dyn Write) -> i32 {
+    if arguments.is_empty() {
+        let mut variables = std::env::vars_os().collect::<Vec<_>>();
+        variables.sort_by(|left, right| left.0.cmp(&right.0));
+        for (name, value) in variables {
+            let _ = writeln!(
+                output,
+                "{}={}",
+                name.to_string_lossy(),
+                value.to_string_lossy()
+            );
+        }
+        return 0;
+    }
+    let mut status = 0;
+    for name in arguments {
+        match std::env::var_os(name) {
+            Some(value) => {
+                let _ = writeln!(output, "{}", value.to_string_lossy());
+            }
+            None => status = 1,
+        }
+    }
+    status
+}
+pub fn echo(
+    arguments: &[OsString],
+    _input: &mut dyn Read,
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> i32 {
+    let mut newline = true;
+    let mut expand_escapes = false;
+    let mut operands = arguments;
+    while let Some((argument, rest)) = operands.split_first() {
+        let Some(options) = argument.as_encoded_bytes().strip_prefix(b"-") else {
+            break;
+        };
+        if options.is_empty()
+            || !options
+                .iter()
+                .all(|option| matches!(option, b'n' | b'e' | b'E'))
+        {
+            break;
+        }
+        for option in options {
+            match option {
+                b'n' => newline = false,
+                b'e' => expand_escapes = true,
+                b'E' => expand_escapes = false,
+                _ => unreachable!(),
+            }
+        }
+        operands = rest;
+    }
+    let result = (|| {
+        for (index, argument) in operands.iter().enumerate() {
+            if index > 0 {
+                output.write_all(b" ")?;
+            }
+            let value = crate::shell_text::native_bytes(argument);
+            let mut bytes = value.as_ref();
+            if expand_escapes {
+                while let Some(backslash) = bytes.iter().position(|&byte| byte == b'\\') {
+                    output.write_all(&bytes[..backslash])?;
+                    bytes = &bytes[backslash + 1..];
+                    if write_escape(&mut bytes, output, EscapeMode::Echo)? {
+                        return Ok(());
+                    }
+                }
+            }
+            output.write_all(bytes)?;
+        }
+        if newline {
+            output.write_all(b"\n")?;
+        }
+        Ok::<_, io::Error>(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
+        Err(error) => {
+            let _ = writeln!(errors, "echo: {error}");
+            1
+        }
+    }
+}
+
+pub fn export(
+    arguments: &[OsString],
+    _input: &mut dyn Read,
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> i32 {
+    crate::shell_state::ShellState::default().export(arguments, output, errors)
+}
+
+pub fn test(
+    arguments: &[OsString],
+    _input: &mut dyn Read,
+    _output: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> i32 {
+    test_expression("test", arguments, errors)
+}
+
+pub fn bracket(
+    arguments: &[OsString],
+    _input: &mut dyn Read,
+    _output: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> i32 {
+    let Some((closing, expression)) = arguments.split_last() else {
+        let _ = writeln!(errors, "[: missing `]'");
+        return 2;
+    };
+    if closing != "]" {
+        let _ = writeln!(errors, "[: missing `]'");
+        return 2;
+    }
+    test_expression("[", expression, errors)
+}
+
+fn test_expression(name: &str, arguments: &[OsString], errors: &mut dyn Write) -> i32 {
+    match evaluate_test(arguments) {
+        Ok(value) => i32::from(!value),
+        Err(error) => {
+            let _ = writeln!(errors, "{name}: {error}");
+            2
+        }
+    }
+}
+
+pub(crate) fn evaluate_conditional_test(arguments: &[OsString]) -> Result<bool, String> {
+    evaluate_test(arguments).map_err(|error| error.to_string())
+}
+
+enum TestError<'a> {
+    ArgumentExpected,
+    TooManyArguments,
+    UnaryOperator(&'a OsStr),
+    BinaryOperator(&'a OsStr),
+    Integer(&'a OsStr),
+    CloseParenthesis(Option<&'a OsStr>),
+}
+
+impl fmt::Display for TestError<'_> {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ArgumentExpected => output.write_str("argument expected"),
+            Self::TooManyArguments => output.write_str("too many arguments"),
+            Self::UnaryOperator(value) => {
+                write!(
+                    output,
+                    "{}: unary operator expected",
+                    value.to_string_lossy()
+                )
+            }
+            Self::BinaryOperator(value) => {
+                write!(
+                    output,
+                    "{}: binary operator expected",
+                    value.to_string_lossy()
+                )
+            }
+            Self::Integer(value) => {
+                write!(
+                    output,
+                    "{}: integer expression expected",
+                    value.to_string_lossy()
+                )
+            }
+            Self::CloseParenthesis(found) => {
+                output.write_str("`)' expected")?;
+                if let Some(value) = found {
+                    write!(output, ", found {}", value.to_string_lossy())?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+type TestResult<'a> = Result<bool, TestError<'a>>;
+
+fn evaluate_test(operands: &[OsString]) -> TestResult<'_> {
+    match operands {
+        [] => Ok(false),
+        [value] => Ok(!value.is_empty()),
+        [operator, value] => two_argument_test(operator, value),
+        [left, operator, right] => {
+            let operator_text = operator.to_str().unwrap_or_default();
+            match operator_text {
+                "-a" => Ok(!left.is_empty() && !right.is_empty()),
+                "-o" => Ok(!left.is_empty() || !right.is_empty()),
+                operator if is_binary_test(operator) => binary_test(left, operator, right),
+                _ if left == "!" => two_argument_test(operator, right).map(|value| !value),
+                _ if left.as_encoded_bytes().starts_with(b"(")
+                    && right.as_encoded_bytes().starts_with(b")") =>
+                {
+                    Ok(!operator.is_empty())
+                }
+                _ => Err(TestError::BinaryOperator(operator)),
+            }
+        }
+        [negation, rest @ ..] if operands.len() == 4 && negation == "!" => {
+            evaluate_test(rest).map(|value| !value)
+        }
+        [open, operator, value, close] if open == "(" && close == ")" => {
+            two_argument_test(operator, value)
+        }
+        _ => {
+            let mut parser = TestParser(operands);
+            let result = parser.parse_or()?;
+            if parser.0.is_empty() {
+                Ok(result)
+            } else {
+                Err(TestError::TooManyArguments)
+            }
+        }
+    }
+}
+
+struct TestParser<'a>(&'a [OsString]);
+
+impl<'a> TestParser<'a> {
+    fn parse_or(&mut self) -> TestResult<'a> {
+        let mut result = self.parse_and()?;
+        while self.consume("-o") {
+            result |= self.parse_and()?;
+        }
+        Ok(result)
+    }
+
+    fn parse_and(&mut self) -> TestResult<'a> {
+        let mut result = self.parse_term()?;
+        while self.consume("-a") {
+            result &= self.parse_term()?;
+        }
+        Ok(result)
+    }
+
+    fn parse_term(&mut self) -> TestResult<'a> {
+        let mut negate = false;
+        while self.consume("!") {
+            negate = !negate;
+        }
+        let result = if self.consume("(") {
+            let result = self.parse_or()?;
+            if !self.consume(")") {
+                return Err(TestError::CloseParenthesis(
+                    self.0.first().map(OsString::as_os_str),
+                ));
+            }
+            result
+        } else {
+            self.parse_comparison()?
+        };
+        Ok(result ^ negate)
+    }
+
+    fn parse_comparison(&mut self) -> TestResult<'a> {
+        let [left, remaining @ ..] = self.0 else {
+            return Err(TestError::ArgumentExpected);
+        };
+        if let [operator, right, rest @ ..] = remaining
+            && let Some(operator) = operator
+                .to_str()
+                .filter(|operator| is_binary_test(operator))
+        {
+            self.0 = rest;
+            return binary_test(left, operator, right);
+        }
+        if matches!(left.as_encoded_bytes(), [b'-', _]) {
+            let [right, rest @ ..] = remaining else {
+                if !left.to_str().is_some_and(is_unary_test) {
+                    return Err(TestError::UnaryOperator(left));
+                }
+                return Err(TestError::ArgumentExpected);
+            };
+            self.0 = rest;
+            return two_argument_test(left, right);
+        }
+        self.0 = remaining;
+        Ok(!left.is_empty())
+    }
+
+    fn consume(&mut self, expected: &str) -> bool {
+        if let [value, rest @ ..] = self.0
+            && value == expected
+        {
+            self.0 = rest;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn is_file_test(operator: &str) -> bool {
+    matches!(
+        operator,
+        "-e" | "-a" | "-f" | "-d" | "-s" | "-r" | "-w" | "-x" | "-t" | "-L" | "-h"
+    )
+}
+
+fn is_unary_test(operator: &str) -> bool {
+    matches!(operator, "-n" | "-z") || is_file_test(operator)
+}
+
+fn two_argument_test<'a>(operator: &'a OsStr, value: &OsStr) -> TestResult<'a> {
+    match operator.to_str() {
+        Some("!" | "-z") => Ok(value.is_empty()),
+        Some("-n") => Ok(!value.is_empty()),
+        Some(operator) if is_file_test(operator) => Ok(file_test(operator, value)),
+        _ => Err(TestError::UnaryOperator(operator)),
+    }
+}
+
+fn is_binary_test(operator: &str) -> bool {
+    matches!(
+        operator,
+        "=" | "=="
+            | "!="
+            | "<"
+            | ">"
+            | "-eq"
+            | "-ne"
+            | "-gt"
+            | "-ge"
+            | "-lt"
+            | "-le"
+            | "-ef"
+            | "-nt"
+            | "-ot"
+    )
+}
+
+fn file_test(operator: &str, value: &OsStr) -> bool {
+    let path = windows_path(value);
+    match operator {
+        "-e" | "-a" => path.exists(),
+        "-f" => path.is_file(),
+        "-d" => path.is_dir(),
+        "-s" => std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0),
+        "-r" | "-w" => {
+            let mut options = std::fs::OpenOptions::new();
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+                options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
+            options
+                .read(operator == "-r")
+                .write(operator == "-w")
+                .open(path)
+                .is_ok()
+        }
+        "-x" => {
+            path.is_file()
+                && path.extension().is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("com")
+                })
+        }
+        "-t" => match parse_shell_integer(value) {
+            Some(0) => io::stdin().is_terminal(),
+            Some(1) => io::stdout().is_terminal(),
+            Some(2) => io::stderr().is_terminal(),
+            _ => false,
+        },
+        "-L" | "-h" => {
+            std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+        }
+        _ => false,
+    }
+}
+
+fn binary_test<'a>(left: &'a OsStr, operator: &str, right: &'a OsStr) -> TestResult<'a> {
+    match operator {
+        "-ef" => Ok(
+            crate::file_management::same_file(&windows_path(left), &windows_path(right))
+                .unwrap_or(false),
+        ),
+        "-nt" | "-ot" => {
+            let modified = |path: &OsStr| {
+                std::fs::metadata(windows_path(path))
+                    .and_then(|file| file.modified())
+                    .ok()
+            };
+            Ok(match (modified(left), modified(right)) {
+                (Some(left), Some(right)) => {
+                    let ordering = left.cmp(&right);
+                    if operator == "-nt" {
+                        ordering.is_gt()
+                    } else {
+                        ordering.is_lt()
+                    }
+                }
+                (Some(_), None) => operator == "-nt",
+                (None, Some(_)) => operator == "-ot",
+                (None, None) => false,
+            })
+        }
+        "=" | "==" => Ok(left == right),
+        "!=" => Ok(left != right),
+        "<" => Ok(left < right),
+        ">" => Ok(left > right),
+        "-eq" | "-ne" | "-gt" | "-ge" | "-lt" | "-le" => {
+            let left_number = parse_shell_integer(left).ok_or(TestError::Integer(left))?;
+            let right_number = parse_shell_integer(right).ok_or(TestError::Integer(right))?;
+            Ok(match operator {
+                "-eq" => left_number == right_number,
+                "-ne" => left_number != right_number,
+                "-gt" => left_number > right_number,
+                "-ge" => left_number >= right_number,
+                "-lt" => left_number < right_number,
+                "-le" => left_number <= right_number,
+                _ => unreachable!(),
+            })
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn parse_shell_integer(value: &OsStr) -> Option<i64> {
+    value
+        .to_str()?
+        .trim_start_matches(|character: char| {
+            character.is_ascii_whitespace() || character == '\u{000b}'
+        })
+        .trim_end_matches([' ', '\t'])
+        .parse::<i64>()
+        .ok()
+}
