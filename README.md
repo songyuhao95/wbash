@@ -8,8 +8,8 @@ wbash 用 Rust 和 Win32 在 Windows x64 上原生实现 Bash。兼容基准是 
 
 | 验收项 | 当前结果 |
 | --- | --- |
-| 固定 CentOS 全量差分矩阵 | 837/837 通过 |
-| GNU Bash 4.4 默认 79 组 | 已登记 28 组，全部通过 |
+| 固定 CentOS 全量差分矩阵 | 839/839 通过 |
+| GNU Bash 4.4 默认 79 组 | 已登记 30 组，全部通过 |
 | Windows x64 release 串行测试 | 360 通过 / 0 失败（entry 250，ConPTY 24，其余分散在各集成测试） |
 | 数组定向 / 别名定向测试 | 68 / 4 通过 |
 | 手动性能基准 | 1 项，未运行 |
@@ -97,7 +97,7 @@ python .\scripts\centos-reference.py --rpm-dir $reference --qemu $qemu --shell-d
 
 先重建发布包和驱动，再跑矩阵。`report.json` 以用例名为键，含两侧退出状态、原始输出/诊断和文件断言结果，失败时先看该文件。GNU 原始行号可用 `tar -xOf $archive bash-4.4/tests/array.tests` 查看。数组与 `assoc` 夹具用 `BASH_ENV` 提供 `recho`/`zecho`；`comsub`、`nquote` 家族各有专用 helper 复刻 `support/recho.c` 的脱字符可见化约定；`nquote4`、`comsub`、`nquote`/`nquote1-3` 已因此通过固定客体差分。
 
-GNU 组登记位置：`scripts/centos-reference.py` 的 `explicit_group_files`（逐组显式列出 `.tests`、`.right`、`.sub`）与 `helper_groups`（共享 gnu-helper）以及各组的专用 helper 与 `BASH_ENV` 接线。新增一组时先试跑 `run-<group>` 驱动，比较两侧 stdout/stderr/状态，再决定 helper 方式。
+GNU 组登记位置：`scripts/centos-reference.py` 的 `explicit_group_files`（逐组显式列出 `.tests`、`.right`、`.sub`）与 `helper_groups`（共享 gnu-helper）以及各组的专用 helper 与 `BASH_ENV` 接线。新增一组时先试跑 `run-<group>` 驱动，比较两侧 stdout/stderr/状态，再决定 helper 方式。caret helper 内的局部变量赋值与 `case` 词必须加引号（`local t="$1"`、`c="${t:n:1}"`、`case "$c" in`）：当 IFS 被设为控制字符时，不加引号的赋值和 `case` 词会被字段切分，helper 自己会吞掉控制字节，`nquote5` 曾因此在两侧同时表现为“丢字符”。
 
 字符类重建：`src/pattern-ctype.bin` 与 `src/pattern-case.bin` 是编译时输入；需要时从 `glibc-common-2.28-164.el8.x86_64.rpm` 提取 `usr/lib/locale/C.utf8/LC_CTYPE`，运行 `python .\scripts\generate-pattern-ctype.py .\target\LC_CTYPE .\src\pattern-ctype.bin --case-maps .\src\pattern-case.bin`。
 
@@ -113,11 +113,11 @@ GNU 组登记位置：`scripts/centos-reference.py` 的 `explicit_group_files`�
 
 ## 7. GNU 组进度与路线图
 
-已登记并通过固定客体差分的 28 组：`alias`、`appendop`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`getopts`、`herestr`、`ifs`、`input-test`、`invert`、`mapfile`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`parser`、`precedence`、`rhs-exp`、`strip`、`tilde2`。
+已登记并通过固定客体差分的 30 组：`alias`、`appendop`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`getopts`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`mapfile`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`precedence`、`rhs-exp`、`strip`、`tilde2`。
 
-规格与决策记录在 GitHub：决策图 [#28](https://github.com/songyuhao95/wbash/issues/28)、总规格 [#32](https://github.com/songyuhao95/wbash/issues/32)、Windows 平台 [#31](https://github.com/songyuhao95/wbash/issues/31)、循环 [#39](https://github.com/songyuhao95/wbash/issues/39)、`case` [#40](https://github.com/songyuhao95/wbash/issues/40)。剩余 51 组按改造量分桶（详见历史分析，当前仓库不保留 `target/` 内的路线图文件）：
+规格与决策记录在 GitHub：决策图 [#28](https://github.com/songyuhao95/wbash/issues/28)、总规格 [#32](https://github.com/songyuhao95/wbash/issues/32)、Windows 平台 [#31](https://github.com/songyuhao95/wbash/issues/31)、循环 [#39](https://github.com/songyuhao95/wbash/issues/39)、`case` [#40](https://github.com/songyuhao95/wbash/issues/40)。剩余 49 组按改造量分桶（详见历史分析，当前仓库不保留 `target/` 内的路线图文件）：
 
-- **夹具/接线为主（约 10 组）**：`arith`、`dollars`、`iquote`、`nquote5`、`posixexp`、`posixexp2`、`quote` 等。先试跑 `run-<group>`，多数可能已能通过，只需登记与 helper。
+- **夹具/接线为主（约 8 组）**：`arith`、`dollars`、`posixexp`、`posixexp2`、`quote` 等。先试跑 `run-<group>`，多数可能已能通过，只需登记与 helper；`iquote`、`nquote5` 已按此路径完成。
 - **小修复（约 24 组）**：`cond`、`cprint`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`func`、`glob-test`、`globstar`、`heredoc`、`ifs-posix`、`intl`、`more-exp`、`posixpat`、`printf`、`read`、`redir`、`set-e`、`shopt`、`test`、`tilde`、`type`、`vredir` 等。
 - **大特性（约 17 组）**：`builtins`、`comsub-posix`、`coproc`、`dbg-support`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`jobs`、`lastpipe`、`nameref`、`new-exp`、`posix2`、`posixpipe`、`rsh`、`set-x`、`trap`、`varenv` 等。
 
@@ -127,7 +127,7 @@ GNU 组登记位置：`scripts/centos-reference.py` 的 `explicit_group_files`�
 2. **非 0/1/2 描述符**：数字描述符 `3<`、`3>`、`N>&M` 已接入内建且 `mapfile` 组通过；`{fd}>` 动态描述符分配、向外部子进程传递 0/1/2 之外描述符仍未实现，阻塞 `redir`/`vredir`/`coproc`/`new-exp` 等组。
 3. **Shell 选项引擎**：`set -o` 目前只接受 `nounset`、`allexport`、`posix`；`PIPESTATUS`、`pipefail`、`xtrace`、`restricted`、`lastpipe` 尚无实现；`shopt` 只有 9 个选项。它决定 `set-e`、`set-x`、`posix2`、`shopt`、`lastpipe`、`rsh`、`trap` 等组。
 
-建议的下一批（一组一批或 3 个同类小组合并成批）：`nquote5`、`iquote`、`posixexp`、`posixexp2`、`quote`、`arith`、`dollars`。再往后按“共享前置能力”优先级推进：先 `{fd}>`/描述符继承，再 Shell 选项引擎，再 `coproc`/`jobs`/`trap` 等大特性。
+建议的下一批（一组一批或 3 个同类小组合并成批）：`posixexp`、`posixexp2`、`quote`（共用 POSIX 模式 `${...}` 扫描语义），之后 `arith`、`dollars`。再往后按“共享前置能力”优先级推进：先 `{fd}>`/描述符继承，再 Shell 选项引擎，再 `coproc`/`jobs`/`trap` 等大特性。
 
 ## 8. 已知缺口
 
@@ -139,7 +139,7 @@ GNU 组登记位置：`scripts/centos-reference.py` 的 `explicit_group_files`�
 
 ## 9. 最近验证记录
 
-2026-12-10 完整复跑：Windows release 串行 360 项通过（entry 250、ConPTY 24、数组定向 68、别名定向 4），1 项手动性能基准未运行；固定 CentOS 全量矩阵 837/837；GNU 默认 79 组登记 28 组且全部通过；113/113 原名发布入口匹配；fmt 与 Clippy 干净。
+2026-12-10 完整复跑：Windows release 串行 360 项通过（0 失败、1 项手动性能基准未运行）；固定 CentOS 全量矩阵 839/839；GNU 默认 79 组登记 30 组且全部通过（新增 `nquote5`、`iquote`）；113/113 原名发布入口匹配；fmt 与 Clippy 干净。本批同时修正参数展开两个语义点（非空白 IFS 分隔符落在值末尾时不再生成尾部空字段；`$-x`/`$@` 默认值展开按位置参数是否为空判断），并让 `awk` 接受 gawk 的 `printf(format, ...)` 调用式写法。
 
 ## 10. 接手第一步
 

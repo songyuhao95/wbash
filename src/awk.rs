@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 
-use awk_rs::{Interpreter, Lexer, Parser};
+use awk_rs::{Interpreter, Lexer, Parser, Token, TokenKind};
 
 use crate::files::windows_path;
 
@@ -31,7 +31,7 @@ pub fn awk(
             return 2;
         }
     };
-    let mut parser = Parser::new(tokens);
+    let mut parser = Parser::new(normalize_parenthesized_printf(tokens));
     let program = match parser.parse() {
         Ok(program) => program,
         Err(error) => {
@@ -87,6 +87,49 @@ pub fn awk(
             2
         }
     }
+}
+
+/// GNU awk also accepts `printf(format, arg, ...)` written with a
+/// function-call style parenthesis pair. The POSIX statement form is
+/// `printf format, arg, ...`, so drop the two parentheses that wrap the
+/// whole argument list and let the parser read the remaining tokens.
+fn normalize_parenthesized_printf(tokens: Vec<Token>) -> Vec<Token> {
+    let mut normalized = Vec::with_capacity(tokens.len());
+    let mut index = 0;
+    while index < tokens.len() {
+        let parenthesized = matches!(tokens[index].kind, TokenKind::Printf)
+            && tokens
+                .get(index + 1)
+                .is_some_and(|token| token.kind == TokenKind::LeftParen);
+        if !parenthesized {
+            normalized.push(tokens[index].clone());
+            index += 1;
+            continue;
+        }
+        let mut depth = 0;
+        let mut close = None;
+        for (offset, token) in tokens[index + 1..].iter().enumerate() {
+            match token.kind {
+                TokenKind::LeftParen => depth += 1,
+                TokenKind::RightParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(index + 1 + offset);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else {
+            normalized.extend(tokens[index..].iter().cloned());
+            break;
+        };
+        normalized.push(tokens[index].clone());
+        normalized.extend(tokens[index + 2..close].iter().cloned());
+        index = close + 1;
+    }
+    normalized
 }
 
 fn parse_arguments(

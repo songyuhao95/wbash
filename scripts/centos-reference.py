@@ -4146,6 +4146,8 @@ def upstream_bash_tests(archive_path):
         "nquote2": ["nquote2.tests", "nquote2.right"],
         "nquote3": ["nquote3.tests", "nquote3.right"],
         "nquote4": ["nquote4.tests", "nquote4.right"],
+        "nquote5": ["nquote5.tests", "nquote5.right"],
+        "iquote": ["iquote.tests", "iquote.right", "iquote1.sub"],
         "comsub": [
             "comsub.tests",
             "comsub.right",
@@ -4185,10 +4187,10 @@ zecho() {
 }
 
 recho_visible() {
-  local t=$1 n=0 c
+  local t="$1" n=0 c
   while [ "$n" -lt "${#t}" ]; do
-    c=${t:n:1}
-    case $c in
+    c="${t:n:1}"
+    case "$c" in
     $'\\001') printf '^A' ;;
     $'\\002') printf '^B' ;;
     $'\\003') printf '^C' ;;
@@ -4267,6 +4269,10 @@ recho_visible() {
                 fixtures[group]["nquote-helper"] = caret_helper
             if group == "nquote4":
                 fixtures[group]["nquote4-helper"] = caret_helper
+            if group == "nquote5":
+                fixtures[group]["nquote5-helper"] = caret_helper
+            if group == "iquote":
+                fixtures[group]["iquote-helper"] = caret_helper
             if group == "comsub":
                 fixtures[group]["comsub-helper"] = caret_helper
     windows_alias_files = dict(fixtures["alias"])
@@ -4389,6 +4395,8 @@ zecho() {
                     "BASH_ENV": "./nquote-helper"
                 } if group in ("nquote", "nquote1", "nquote2", "nquote3") else {}),
                 **({"BASH_ENV": "./nquote4-helper"} if group == "nquote4" else {}),
+                **({"BASH_ENV": "./nquote5-helper"} if group == "nquote5" else {}),
+                **({"BASH_ENV": "./iquote-helper"} if group == "iquote" else {}),
                 **({"BASH_ENV": "./comsub-helper"} if group == "comsub" else {}),
             },
             windows_files=(
@@ -4410,6 +4418,8 @@ zecho() {
                     "BASH_ENV": "./nquote-helper"
                 } if group in ("nquote", "nquote1", "nquote2", "nquote3") else {}),
                 **({"BASH_ENV": "./nquote4-helper"} if group == "nquote4" else {}),
+                **({"BASH_ENV": "./nquote5-helper"} if group == "nquote5" else {}),
+                **({"BASH_ENV": "./iquote-helper"} if group == "iquote" else {}),
                 **({"BASH_ENV": "./comsub-helper"} if group == "comsub" else {}),
                 **({"TMPDIR": "."} if group == "alias" else {}),
                 **({"TMPDIR": "."} if group == "mapfile" else {}),

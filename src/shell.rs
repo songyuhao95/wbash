@@ -233,11 +233,9 @@ impl Word {
         }
         let mut part = word.slice(start, word.text.len());
         part.drop_if_empty = word.drop_if_empty;
-        part.preserve_empty = word.preserve_empty
-            || word
-                .field_boundaries
-                .last()
-                .is_some_and(|(position, preserve)| *position == word.text.len() && *preserve);
+        // A field boundary marking a separator at the very end of the value
+        // terminates the last field without creating a trailing empty one.
+        part.preserve_empty = word.preserve_empty;
         fields.extend(part.split_fields());
         fields
     }
@@ -758,39 +756,111 @@ impl Word {
                         assign,
                         word,
                     } = parameter.as_ref();
-                    let value = scalar_parameter_value(name, status, invocation, context);
-                    let is_set = value.is_some()
-                        && (!null_is_unset
-                            || value.as_ref().is_some_and(|value| !value.is_empty()));
-                    if *alternate {
-                        if is_set {
-                            let alternate = word.clone().resolve(
+                    if matches!(name.as_str(), "@" | "*") {
+                        let ifs = parameter_ifs(context);
+                        let set = !invocation.arguments.is_empty();
+                        let expand_globs = expansion.expand_globs && !assignment;
+                        let split_fields = expansion.split_fields && !assignment;
+                        if *alternate {
+                            if !set {
+                                Some(String::new().into())
+                            } else {
+                                let values = positional_values(
+                                    invocation,
+                                    1..invocation.arguments.len() + 1,
+                                );
+                                if name == "@" {
+                                    append_positional_at(
+                                        &mut resolved,
+                                        values,
+                                        expand_globs,
+                                        split_fields,
+                                        &ifs,
+                                    )?;
+                                } else {
+                                    let first = ifs.first();
+                                    append_positional_star(
+                                        &mut resolved,
+                                        values,
+                                        first.as_ref(),
+                                        expand_globs,
+                                        split_fields,
+                                        &ifs,
+                                    )?;
+                                }
+                                cursor = expansion.end;
+                                continue;
+                            }
+                        } else if set {
+                            let values =
+                                positional_values(invocation, 1..invocation.arguments.len() + 1);
+                            if name == "@" {
+                                append_positional_at(
+                                    &mut resolved,
+                                    values,
+                                    expand_globs,
+                                    split_fields,
+                                    &ifs,
+                                )?;
+                            } else {
+                                let first = ifs.first();
+                                append_positional_star(
+                                    &mut resolved,
+                                    values,
+                                    first.as_ref(),
+                                    expand_globs,
+                                    split_fields,
+                                    &ifs,
+                                )?;
+                            }
+                            cursor = expansion.end;
+                            continue;
+                        } else {
+                            let fallback = word.clone().resolve(
                                 assignment,
                                 previous_status,
                                 substitution_status,
                                 invocation,
                                 context,
                             )?;
-                            parameter_word = Some(alternate);
+                            parameter_word = Some(fallback);
                             None
-                        } else {
-                            Some(String::new().into())
                         }
-                    } else if is_set {
-                        value
                     } else {
-                        let fallback = word.clone().resolve(
-                            assignment,
-                            previous_status,
-                            substitution_status,
-                            invocation,
-                            context,
-                        )?;
-                        if *assign {
-                            context.assign(name, &fallback.text)?;
+                        let value = scalar_parameter_value(name, status, invocation, context);
+                        let is_set = value.is_some()
+                            && (!null_is_unset
+                                || value.as_ref().is_some_and(|value| !value.is_empty()));
+                        if *alternate {
+                            if is_set {
+                                let alternate = word.clone().resolve(
+                                    assignment,
+                                    previous_status,
+                                    substitution_status,
+                                    invocation,
+                                    context,
+                                )?;
+                                parameter_word = Some(alternate);
+                                None
+                            } else {
+                                Some(String::new().into())
+                            }
+                        } else if is_set {
+                            value
+                        } else {
+                            let fallback = word.clone().resolve(
+                                assignment,
+                                previous_status,
+                                substitution_status,
+                                invocation,
+                                context,
+                            )?;
+                            if *assign {
+                                context.assign(name, &fallback.text)?;
+                            }
+                            parameter_word = Some(fallback);
+                            None
                         }
-                        parameter_word = Some(fallback);
-                        None
                     }
                 }
                 ExpansionKind::PatternRemoval(removal) => {
@@ -4673,6 +4743,15 @@ fn function_definition_at(
                 )? + 1;
                 word_start = false;
             }
+            (Quote::Unquoted | Quote::Double, '$') if source[cursor..].starts_with('{') => {
+                cursor = parameter_expansion_end(
+                    source,
+                    &mut indexed(source, cursor + 1).peekable(),
+                    1,
+                    quote,
+                )? + 1;
+                word_start = false;
+            }
             (Quote::Unquoted, '{') => {
                 brace_depth += 1;
                 word_start = true;
@@ -4738,6 +4817,23 @@ fn brace_group_at(source: &str, start: usize) -> Result<(usize, String), &'stati
             (Quote::Unquoted, '#') if word_start => comment = true,
             (Quote::Unquoted | Quote::Double, '`') => {
                 (cursor, _) = backquoted_command(&mut indexed(source, cursor).peekable())?;
+                word_start = false;
+            }
+            (Quote::Unquoted | Quote::Double, '$') if source[cursor..].starts_with('{') => {
+                cursor = parameter_expansion_end(
+                    source,
+                    &mut indexed(source, cursor + 1).peekable(),
+                    1,
+                    quote,
+                )? + 1;
+                word_start = false;
+            }
+            (Quote::Unquoted | Quote::Double, '$') if source[cursor..].starts_with('(') => {
+                cursor = command_substitution_end(
+                    source,
+                    &mut indexed(source, cursor + 1).peekable(),
+                    1,
+                )? + 1;
                 word_start = false;
             }
             (Quote::Unquoted, '{') => depth += 1,
@@ -5985,7 +6081,9 @@ fn parameter_default(
             _ => continue,
         };
         let name = &parameter[..position];
-        if !is_scalar_parameter(name) || (assign && !valid_variable_name(name)) {
+        if !is_scalar_parameter(name)
+            || (assign && (!valid_variable_name(name) || matches!(name, "@" | "*")))
+        {
             continue;
         }
         let source = &parameter[operator_end..];
@@ -6570,7 +6668,7 @@ fn unbound_parameter_name(name: &str) -> String {
 fn is_scalar_parameter(name: &str) -> bool {
     valid_variable_name(name)
         || is_positional_parameter(name)
-        || matches!(name, "?" | "#" | "-" | "$")
+        || matches!(name, "?" | "#" | "-" | "$" | "@" | "*")
 }
 
 fn parameter_text<'value>(
