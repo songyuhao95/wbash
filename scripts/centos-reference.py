@@ -229,6 +229,12 @@ printf 'declare:<%s>\\n' "$status"
 """
 
 CASES = [
+    Case("expr-precedence-and-capture", r"expr 2 + 3 '*' 4; expr abc123 : '[a-z]*\([0-9]*\)'",
+         exact_stderr=True),
+    Case("expr-zero-status", "expr 100 % 100", status=1, exact_stderr=True),
+    Case("seq-reverse-padded", "seq -s ',' -w 12 -2 6", exact_stderr=True),
+    Case("sleep-fractional-operands", "sleep 0.001s 0.002", exact_stderr=True),
+    Case("yes-pipe-early-close", "yes go now | head -n 3", exact_stderr=True),
     public_invocation(
         "public-declare-compound-array-subscript-error", "./subscript-error.sh",
         files={"subscript-error.sh": DECLARE_SUBSCRIPT_ERROR_SCRIPT},
@@ -4149,6 +4155,7 @@ def upstream_bash_tests(archive_path):
         "ifs": ["ifs.tests", "ifs.right"],
         "input-test": ["input-line.sh", "input-line.sub", "input.right"],
         "lastpipe": ["lastpipe.tests", "lastpipe.right", "lastpipe1.sub", "lastpipe2.sub"],
+        "set-e": ["set-e.tests", "set-e.right", "set-e1.sub", "set-e2.sub", "set-e3.sub", "set-e3a.sub"],
         "parser": ["parser.tests", "parser.right", "parser1.sub"],
         "printf": [
             "run-printf",
@@ -4671,7 +4678,7 @@ zecho() {
             presence={f"{group}.output": group == "array"},
             environment={
                 "THIS_SH": "bash", "BASH_TSTOUT": f"{group}.output",
-                **({"TMPDIR": "."} if group == "lastpipe" else {}),
+                **({"TMPDIR": "."} if group in ("lastpipe", "set-e") else {}),
                 **({"BASH_ENV": "./array-helper"} if group == "array" else {}),
                 **({"BASH_ENV": "./assoc-helper"} if group == "assoc" else {}),
                 **({"BASH_ENV": "./gnu-helper"} if group in helper_groups else {}),

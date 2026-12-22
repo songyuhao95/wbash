@@ -2173,6 +2173,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "uu_expr"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09cb5d7300a4ba550936bd6f0b512305a1afbbec8f0ff7d022970f299c2e808e"
+dependencies = [
+ "clap",
+ "fancy-regex",
+ "fluent",
+ "num-bigint",
+ "num-traits",
+ "thiserror 2.0.21",
+ "uucore",
+]
+
+[[package]]
 name = "uu_fmt"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2336,6 +2351,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "uu_seq"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98f82bbfb6932d16942ce929e6eeacebe43a4993b0e0cde5c2333b1fdaa903ec"
+dependencies = [
+ "bigdecimal",
+ "clap",
+ "fluent",
+ "num-bigint",
+ "num-traits",
+ "thiserror 2.0.21",
+ "uucore",
+]
+
+[[package]]
 name = "uu_sha1sum"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2412,6 +2442,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "uu_sleep"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee55e1ae396cc2064c17f4402f6bb3396244d14fa813eec2411edffb3b7777c5"
+dependencies = [
+ "clap",
+ "fluent",
+ "uucore",
+]
+
+[[package]]
 name = "uu_split"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2481,6 +2522,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "uu_yes"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "80a954875ed7b64a66d63fcb175ae87fa5837f7835a475d3048fbca4291af4f1"
+dependencies = [
+ "clap",
+ "fluent",
+ "itertools",
+ "rustix",
+ "uucore",
+]
+
+[[package]]
 name = "uucore"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2500,6 +2554,7 @@ dependencies = [
  "dunce",
  "fluent",
  "fluent-syntax",
+ "glob",
  "hex",
  "icu_collator",
  "icu_decimal",
@@ -2647,6 +2702,7 @@ dependencies = [
  "uu_dd",
  "uu_dirname",
  "uu_expand",
+ "uu_expr",
  "uu_fmt",
  "uu_fold",
  "uu_join",
@@ -2660,17 +2716,20 @@ dependencies = [
  "uu_pr",
  "uu_readlink",
  "uu_realpath",
+ "uu_seq",
  "uu_sha1sum",
  "uu_sha224sum",
  "uu_sha256sum",
  "uu_sha384sum",
  "uu_sha512sum",
  "uu_shuf",
+ "uu_sleep",
  "uu_split",
  "uu_stat",
  "uu_tac",
  "uu_truncate",
  "uu_unexpand",
+ "uu_yes",
  "uucore",
  "windows-sys",
  "zip",

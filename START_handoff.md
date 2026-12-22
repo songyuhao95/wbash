@@ -10,26 +10,26 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 - 兼容基准：CentOS Linux 8.5.2111 x86_64 的 **GNU Bash 4.4.20-2.el8**。
 - 不仅要覆盖脚本语法，还要覆盖启动/调用方式、展开、内建命令、管道/重定向、Shell 状态、作业控制、交互控制台与 Windows 语义投影。
-- 同一可执行文件以自身文件名分派为 `cat.exe`、`grep.exe`、`sed.exe` 等 **114 个发布工具入口**（113 个既有工具入口 + 原生 `ps.exe`），同时支持作为 Shell 子进程、`find -exec`、`xargs` 与 Shell 内建调用。
+- 同一可执行文件以自身文件名分派为 `cat.exe`、`grep.exe`、`sed.exe` 等 **118 个发布工具入口**，同时支持作为 Shell 子进程、`find -exec`、`xargs` 与 Shell 内建调用。
 - 长期质量目标：持续登记并跑通 GNU Bash 4.4 默认 **79 个测试组**，保持固定 CentOS 全量差分矩阵不新增失败、Windows 原生串行测试通过、发布入口校验通过、fmt/clippy 干净。
 - 当前目标覆盖 Bash 作业控制、进程信号、P0～P2 Shell 能力、Windows 交互、全命令 `--help` 和第 11 节列出的新工具。用户已授权为这批工具增加发布入口。功能交付后编写面向用户的 Markdown 使用指南。
 
 ## 2. 当前验收快照
 
-本表记录加入 `errexit` 执行行为后的验收结果。批次开始前已在 `c57cbeb` 复现 Windows 361/361、发布入口 114/114、CentOS 857/858 和 GNU 49/49。
+本表记录 `expr`、`seq`、`sleep`、`yes` 接入发布包，以及 GNU `set-e` 纳入固定矩阵后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
 | Windows x64 release 串行测试 | **362 通过 / 0 失败** |
-| 固定 CentOS 全量差分矩阵 | **857 / 858 通过** |
+| 固定 CentOS 全量差分矩阵 | **863 / 864 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **49 组已登记，全部通过，剩余 30 组** |
-| 上游差分组 | **49 / 49 通过** |
-| 发布工具入口 | **114 / 114 通过**（`scripts/verify-package.py`，含 `ps.exe`） |
+| GNU Bash 4.4 默认 79 组 | **50 组已登记，全部通过，剩余 29 组** |
+| 上游差分组 | **50 / 50 通过** |
+| 发布工具入口 | **118 / 118 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `a0a4d6225698849783044d1500fb78fc337797cb359c77e0f861d85c11bb02b0` |
+| 最后一次发布包 SHA-256 | `dda587ba07354e85ace7fba5758038b7f26d87b5a0b12a6ee5e187728e5baeda` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -115,10 +115,10 @@ python .\scripts\centos-reference.py `
 ```
 
 - 结果解析：`target\centos-reference-run\report.json`，键为用例名，含两侧状态、stdout/stderr/base64 与文件断言。`upstream-run-*` 即 GNU 组。
-- 期望为 **858** 项中通过 **857** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。
+- 期望为 **864** 项中通过 **863** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。
 - GNU 归档固定 SHA-256 由两个脚本校验；`WBASH_GUEST_TIMEOUT`（秒，默认 180）可调大慢机超时；比较阶段临时清理失败不影响结论。
 - 矩阵必须使用**最新源码重建的发布包**运行，否则测到旧二进制。
-- 试跑单个 GNU 组时，从 `bash-4.4.tar.gz` 解出完整 `tests/` 到临时目录，设 `THIS_SH`、`BASH_TSTOUT`、`TMPDIR`、`TEMP/TMP`，按组设置 `BASH_ENV` helper；`scripts/centos-reference.py::upstream_bash_tests` 是正式夹具与 helper 的唯一权威来源。临时试跑脚本/辅助文件不要提交；现在 `target/` 已清理，需自行重建临时联调工具。
+- 试跑单个 GNU 组时，从 `bash-4.4.tar.gz` 解出完整 `tests/` 到临时目录，设 `THIS_SH`、`BASH_TSTOUT`、`TMPDIR`、`TEMP/TMP`，按组设置 `BASH_ENV` helper；`scripts/centos-reference.py::upstream_bash_tests` 是正式夹具与 helper 的唯一权威来源。临时试跑脚本和辅助文件留在构建目录。
 
 ## 5. 架构导航
 
@@ -155,21 +155,22 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 49 组
-`alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`rhs-exp`、`rsh`、`shopt`、`strip`、`tilde`、`tilde2`。
+### 6.1 GNU 已登记并全部通过的 50 组
+`alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`rhs-exp`、`rsh`、`set-e`、`shopt`、`strip`、`tilde`、`tilde2`。
 
-### 6.2 剩余 30 组
-- 小修复/中等（12）：`cond`、`cprint`、`exp-tests`、`func`、`heredoc`、`ifs-posix`、`intl`、`redir`、`set-e`、`test`、`type`、`vredir`。
+### 6.2 剩余 29 组
+- 小修复/中等（11）：`cond`、`cprint`、`exp-tests`、`func`、`heredoc`、`ifs-posix`、`intl`、`redir`、`test`、`type`、`vredir`。
 - 大特性（18）包括 `builtins`、`comsub-posix`、`coproc`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`jobs`、`nameref`、`new-exp`、`posixpipe`、`set-x`、`trap`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
 1. **非 0/1/2 描述符与动态 fd**：数字描述符 3<、3>、N>&M 已有支持且 `mapfile` 通过；`{fd}>` 动态分配、向外部子进程传递 extra fd、`exec {v}>&-` 等仍不完整，阻塞 `redir`/`vredir`/`coproc`/`new-exp`。
-2. **Shell 选项行为引擎**支持 `set -e`、`set -o errexit`、`wbash -ce` 和 `set -euo pipefail`。失败退出遵循 `if`/`while`/`until` 的条件、`&&`/`||` 的短路判断和 `!` 的例外规则，子 Shell 和命令替换按各自执行上下文处理。`inherit_errexit` 和 POSIX 模式可让命令替换继承 `-e`。前台管道按阶段记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，结束后恢复管道输入。`shopt` 和 `lastpipe` 组已登记，`set-e` 待 `expr` 发布后登记。`xtrace`、`ERR` trap 和完整作业控制仍待实现。
+2. **Shell 选项行为引擎**支持 `set -e`、`set -o errexit`、`wbash -ce` 和 `set -euo pipefail`。失败退出遵循 `if`/`while`/`until` 的条件、`&&`/`||` 的短路判断和 `!` 的例外规则，子 Shell 和命令替换按各自执行上下文处理。`inherit_errexit` 和 POSIX 模式可让命令替换继承 `-e`。前台管道按阶段记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，结束后恢复管道输入。`shopt`、`lastpipe` 和 `set-e` 已纳入固定矩阵。`xtrace`、`ERR` trap 和完整作业控制仍待实现。
 3. **`type`/函数系统**：关键字/内建/别名/哈希查找分类已改进；完整函数规范化打印（here-document、coproc、缩进/分号格式）、here-doc 行续行解析（如 `EO\`）与 `type1-4.sub` 仍阻塞 `type`、`heredoc` 等组。
 4. **`nameref`**：已有基础引用与诊断，但整数组/元素目标、循环引用、`declare -n` 与数组组合仍大量差异，未登记。
 5. **其他大特性**：`coproc`、作业状态通知/`fg`/`bg`、历史扩展、`export -f`、完整 `trap` 语义、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
 
 ### 6.4 已实现命令的深水区现状（本次周期新增/完善）
+- **`expr`、`seq`、`sleep`、`yes`** 接入现有 uutils 0.13.0 分派，支持 Shell 调用、独立 `.exe` 和 `--help`。差分覆盖表达式优先级、模式捕获和零值退出码，递减补零序列，多个小数等待时长，以及 `yes` 管道读端提前关闭。Windows 上 `yes` 在读端关闭后静默返回 `0`，SIGPIPE 退出状态属于后续信号兼容范围。
 - **`ps`**：原生 Windows 实现；`-e/-A/-a`、`-p`、`-q`、`--ppid`、`-C`、`-o/--format`、`--no-headers`、`-f`、`-h`、`--sort=KEY`/`-r`；字段 `pid/ppid/sid/sess/session/nlwp(thcount)/pri/rss/vsz/etime/time/comm/command(args)`；ToolHelp + OpenProcess/QueryFullProcessImageNameW/GetProcessTimes/ProcessIdToSessionId/GetProcessMemoryInfo；`ps.exe` 独立入口已打包。限制：Windows 语义子集，无 Unix UID/TTY/进程组；受保护进程内存可能为 0；未实现全部 procps 选项。
 - **`printf`**：GNU `printf` 组已登记；支持标准整数/字符串/字符/`%b`/`%q`、`%f/%F/%e/%E/%g/%G`、长度修饰符、`%n`、`%(fmt)T`（TZ/DST、-1/-2、字段/嵌套括号）、主要诊断/行号/缓冲顺序。限制：`%a/%A`、更广多字节/时间长尾等仍可继续补齐。
 - **`read`**：GNU `read` 组已登记；支持 `-a/-d/-n/-N/-p/-r/-s/-t/-u`、续行/转义、IFS 多字节 C.UTF-8 数组切分、超时和位置诊断。限制：更复杂多字节 IFS 标量切分等 Bash 长尾仍可收敛。
@@ -193,7 +194,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-22，定向验证覆盖 `errexit` 的短选项、组合选项、条件、函数、子 Shell、管道和命令替换。补齐了 `f() ( ... )` 形式的函数体解析。使用 Git for Windows 的 `expr` 临时试跑 GNU `run-set-e`，原始断言比对通过。固定矩阵在 wbash 发布 `expr` 后登记此组。全量验收见第 2 节。
+- 2026-12-22，定向验证了 `expr`、`seq`、`sleep`、`yes` 和对应的 `--help`。GNU `run-set-e` 在 Windows 上调用 wbash 自带的 `expr` 并通过原始断言，两侧使用相同夹具文件。独立 `yes.exe` 经 `head.exe` 关闭读端后正常退出，独立 `expr.exe` 的零值退出码为 `1`。全量验收见第 2 节。
 
 ## 9. 接手第一步
 
@@ -230,8 +231,8 @@ python .\scripts\centos-reference.py `
 
 ### 已确定的范围
 
-- 脚本兼容覆盖 `set -e`、`set -u`、`set -x`、`trap`、`exec`、动态文件描述符、`type`、`command`、函数规范化打印、`nameref`、`read`、`printf`、`jobs` 和 `coproc`，继续推进相关 GNU Bash 4.4 测试组。`errexit` 的执行规则见第 6.3 节，GNU `set-e` 的登记依赖发布 `expr`。
-- 新工具包括 `sleep`、`date`、`env`、`seq`、`expr`、`uname`、`id`、`clear`、`timeout`、`yes`、`watch`、`bc`、`pgrep`、`pkill`、`top`、`nohup`、`jq`、`ssh` 和 `scp`。每个命令用 `--help` 查看详细用法。
+- 脚本兼容覆盖 `set -e`、`set -u`、`set -x`、`trap`、`exec`、动态文件描述符、`type`、`command`、函数规范化打印、`nameref`、`read`、`printf`、`jobs` 和 `coproc`，继续推进相关 GNU Bash 4.4 测试组。`errexit` 的执行规则见第 6.3 节。
+- 已新增 `sleep`、`seq`、`expr`、`yes`。尚需实现 `date`、`env`、`uname`、`id`、`clear`、`timeout`、`watch`、`bc`、`pgrep`、`pkill`、`top`、`nohup`、`jq`、`ssh` 和 `scp`。每个命令用 `--help` 查看详细用法。
 - Windows 交互覆盖 Tab 自动补全、历史搜索、中文路径、终端输入输出、快捷键和 Windows Terminal 集成。用 ConPTY 和 Windows 原生入口验收。
 
 ### 待定的实现决策
@@ -241,7 +242,7 @@ python .\scripts\centos-reference.py `
 | Windows 作业控制与信号 | 前台和后台作业如何切换？支持哪些控制台事件、进程信号及停止和继续语义？ | 确认信号映射后实现作业表、`fg`、`bg`、`wait`、`kill` 和 `trap`，再接入终端快捷键及依赖作业生命周期的工具。 |
 | 终端行编辑与补全 | 如何共享 UTF-16 控制台输入与 Shell 转义逻辑？Tab 补全、历史搜索和中文路径需要哪些验收场景？ | 先确定行编辑与补全接口，再验证 ConPTY 和 Windows Terminal。 |
 | 全命令帮助 | `--help` 如何与现有参数解析、字面参数和 Bash 内建语义共存？ | 统一帮助信息来源，再覆盖所有命令入口并生成指南中的命令索引。 |
-| 新工具兼容范围 | 各工具需要兼容哪些 GNU 或上游选项、退出码和 Windows 行为？ | `expr` 接入后将 GNU `set-e` 纳入固定矩阵。涉及进程的工具复用作业控制和信号逻辑。 |
+| 新工具兼容范围 | 各工具需要兼容哪些 GNU 或上游选项、退出码和 Windows 行为？ | `expr`、`seq`、`sleep`、`yes` 经现有 uutils 分派进入发布包。涉及进程的工具复用作业控制和信号逻辑。 |
 | SSH 客户端来源 | `ssh` 和 `scp` 使用 Windows OpenSSH 还是由 wbash 发布包提供客户端？如何处理连接配置、终端和文件路径？ | 先确定部署与兼容要求，再实现两种命令的正常入口与测试。 |
 
 使用指南以通过验收的行为为准，覆盖安装、Windows Terminal 配置、脚本与交互、命令用法和平台差异。

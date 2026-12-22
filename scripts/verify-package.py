@@ -70,6 +70,10 @@ CASES = {
     "dos2unix": (["-q", "child dir/file"], b""),
     "egrep": (["ok|skip", "rows"], b""),
     "expand": (["-t", "4"], b"a\tb\n"),
+    "expr": (["2", "+", "3", "*", "4"], b""),
+    "seq": (["-s", ",", "-w", "12", "-2", "6"], b""),
+    "sleep": (["0.001s", "0.002"], b""),
+    "yes": (["--help"], b""),
     "fgrep": (["ok.*", "literal"], b""),
     "file": (["-i", "child dir/file", "rows.gz", "-"], b"abc\0xyz"),
     "gunzip": (["-c", "rows.gz"], b""),
@@ -594,6 +598,18 @@ printf 'parent:<%s>\n' "$SOURCED"'''],
             expected_status = 1 if name in ("diff", "cmp", "sdiff") else 0
             assert shell.returncode == standalone.returncode == expected_status, (name, shell, standalone)
             assert shell.stderr == standalone.stderr == b"", (name, shell.stderr, standalone.stderr)
+            if name in ("expr", "seq", "sleep", "yes"):
+                expected_output = {"expr": b"14\n", "seq": b"12,10,08,06\n", "sleep": b""}
+                if name in expected_output:
+                    assert shell.stdout == standalone.stdout == expected_output[name], (name, shell, standalone)
+                    help_shell = run([driver, "-c", f"{name} --help"], shell_dir, b"")
+                    help_standalone = run([directory / f"{name}.exe", "--help"], standalone_dir, b"")
+                else:
+                    help_shell, help_standalone = shell, standalone
+                assert help_shell.returncode == help_standalone.returncode == 0, (help_shell, help_standalone)
+                assert help_shell.stderr == help_standalone.stderr == b"", (help_shell, help_standalone)
+                assert help_shell.stdout == help_standalone.stdout, (help_shell, help_standalone)
+                assert name.encode() in help_shell.stdout and b"--help" in help_shell.stdout, help_shell
             if name == "mktemp":
                 for result, path in ((shell, shell_dir), (standalone, standalone_dir)):
                     filename = result.stdout.decode().strip()
