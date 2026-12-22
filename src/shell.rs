@@ -4951,10 +4951,8 @@ fn function_definition_at(
         };
         cursor += character.len_utf8();
     }
-    let mut function_header_parentheses = false;
     if source[cursor..].starts_with("()") {
         cursor += 2;
-        function_header_parentheses = true;
         while source[cursor..].starts_with([' ', '\t', '\n']) {
             let Some(character) = source[cursor..].chars().next() else {
                 return Err(INCOMPLETE_COMPOUND_COMMAND);
@@ -4969,15 +4967,15 @@ fn function_definition_at(
         if source[cursor..].is_empty() {
             return Err(INCOMPLETE_COMPOUND_COMMAND);
         }
+        if source[cursor..].starts_with("((") {
+            let end = arithmetic_command_end(source, compound_start + 2)? + 2;
+            return Ok(Some((end, name, source[compound_start..end].to_owned())));
+        }
+        if source[cursor..].starts_with('(') {
+            let (end, _) = parenthesized_group_at(source, compound_start)?;
+            return Ok(Some((end, name, source[compound_start..end].to_owned())));
+        }
         if function_keyword {
-            if source[cursor..].starts_with("((") {
-                let end = arithmetic_command_end(source, compound_start + 2)? + 2;
-                return Ok(Some((end, name, source[compound_start..end].to_owned())));
-            }
-            if source[cursor..].starts_with('(') && function_header_parentheses {
-                let (end, _) = parenthesized_group_at(source, compound_start)?;
-                return Ok(Some((end, name, source[compound_start..end].to_owned())));
-            }
             let mut body_source = source[compound_start..].to_owned();
             let _prepared = prepare_here_documents(&mut body_source)?;
             let body_tokens = tokenize(
@@ -7257,7 +7255,6 @@ fn scalar_parameter_value(
             .last_background_pid()
             .map(|pid| pid.to_string().into()),
         "#" => Some(invocation.arguments.len().to_string().into()),
-        "-" => Some("hB".into()),
         _ if is_positional_parameter(name) => invocation
             .positional(name.parse().unwrap_or(usize::MAX))
             .map(OsStr::to_os_string),

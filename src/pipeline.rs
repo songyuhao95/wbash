@@ -452,12 +452,13 @@ pub fn run_session_builtin_worker(
 enum StageResult {
     Child(Process),
     Status(i32),
+    CompoundStatus(i32),
 }
 
 impl StageResult {
     fn wait(self) -> Option<i32> {
         match self {
-            Self::Status(status) => Some(status),
+            Self::Status(status) | Self::CompoundStatus(status) => Some(status),
             Self::Child(mut child) => match child.wait() {
                 Ok(status) => status,
                 Err(error) => {
@@ -1112,14 +1113,15 @@ fn run_sequence_at(
     first_line: Option<usize>,
 ) {
     let mut previous_input_end = false;
-    for Pipeline {
+    let mut commands = commands.into_iter().peekable();
+    while let Some(Pipeline {
         condition,
         stages,
         input_end,
         inverted,
         background,
         source,
-    } in commands
+    }) = commands.next()
     {
         if children::interrupted() {
             session.status = session.interrupt();
@@ -1156,7 +1158,13 @@ fn run_sequence_at(
                 }
             }
         } else {
-            run_pipeline(stages, inverted, session, inherited)
+            let tested = inverted
+                || commands
+                    .peek()
+                    .is_some_and(|next| !matches!(next.condition, Condition::Always));
+            session.with_errexit_ignored(tested, |session| {
+                run_pipeline(stages, inverted, session, inherited)
+            })
         };
         if let Some(result) = result {
             session.status = if let Some(status) = session.unbound_status {
@@ -1175,7 +1183,9 @@ fn run_sequence_at(
 
 fn run_if(compound: IfCommand, streams: &Streams, session: &mut Session<'_>) -> i32 {
     for (condition, body) in compound.branches {
-        run_sequence(condition, session, Some(streams));
+        session.with_errexit_ignored(true, |session| {
+            run_sequence(condition, session, Some(streams));
+        });
         if session.sequence_stopped() || children::interrupted() {
             return session.status;
         }
@@ -1559,7 +1569,9 @@ fn run_while(compound: WhileCommand, streams: &mut Streams, session: &mut Sessio
     let outer_line = session.line;
     loop {
         session.line = outer_line.saturating_sub(compound.line_offset);
-        run_sequence(compound.condition.clone(), session, Some(streams));
+        session.with_errexit_ignored(true, |session| {
+            run_sequence(compound.condition.clone(), session, Some(streams));
+        });
         session.line = outer_line;
         if session.shell_stopped() {
             break;
@@ -1966,6 +1978,24 @@ impl<'a> Session<'a> {
             || self.loop_jump.is_some()
     }
 
+    fn with_errexit_ignored<T>(&mut self, ignore: bool, run: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = self.state.ignore_errexit;
+        self.state.ignore_errexit |= ignore;
+        let result = run(self);
+        self.state.ignore_errexit = previous;
+        result
+    }
+
+    fn exit_on_error(&mut self, status: i32) {
+        if status != 0
+            && !self.state.ignore_errexit
+            && self.state.set_option_enabled("errexit")
+            && !self.sequence_stopped()
+        {
+            self.exit_requested = true;
+        }
+    }
+
     fn fail_unbound(&mut self) -> i32 {
         if self.expansion_in_pipeline {
             return 127;
@@ -2212,6 +2242,23 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
         if name == "LINENO" {
             return Some(OsString::from(self.session.line.to_string()));
         }
+        if name == "-" {
+            let options = [
+                ('a', "allexport"),
+                ('e', "errexit"),
+                ('f', "noglob"),
+                ('h', "hashall"),
+                ('m', "monitor"),
+                ('u', "nounset"),
+                ('B', "braceexpand"),
+            ];
+            let flags: String = options
+                .into_iter()
+                .filter(|&(_, option)| self.session.state.set_option_enabled(option))
+                .map(|(flag, _)| flag)
+                .collect();
+            return Some(flags.into());
+        }
         self.session.state.variable(name)
     }
 
@@ -2341,6 +2388,7 @@ fn run_pipeline(
             Err(error) => {
                 eprintln!("wbash: cannot duplicate command streams: {error}");
                 session.state.update_pipeline_status([1]);
+                session.exit_on_error(1);
                 return Some(1);
             }
         };
@@ -2354,13 +2402,18 @@ fn run_pipeline(
                 stage.compound,
                 None | Some(shell::CompoundCommand::Subshell { .. })
             );
-        let status = start(stage, streams, false, session).wait()?;
+        let result = start(stage, streams, false, session);
+        let check_errexit = !matches!(result, StageResult::CompoundStatus(_));
+        let status = result.wait()?;
         if records_status {
             session.state.update_pipeline_status([if test && inverted {
                 i32::from(status == 0)
             } else {
                 status
             }]);
+        }
+        if check_errexit {
+            session.exit_on_error(status);
         }
         return Some(status);
     }
@@ -2369,6 +2422,7 @@ fn run_pipeline(
         Err(error) => {
             eprintln!("wbash: cannot create pipe: {error}");
             session.state.update_pipeline_status([1]);
+            session.exit_on_error(1);
             return Some(1);
         }
     };
@@ -2460,6 +2514,7 @@ fn run_pipeline(
         last_status
     };
     session.state.update_pipeline_status(statuses);
+    session.exit_on_error(status);
     Some(status)
 }
 
@@ -2803,6 +2858,12 @@ fn start(
                 return expansion_failed(&mut streams, error, session);
             }
         }
+        let check_errexit = matches!(
+            compound,
+            shell::CompoundCommand::Arithmetic(_)
+                | shell::CompoundCommand::Conditional(_)
+                | shell::CompoundCommand::Subshell { .. }
+        );
         let status = match compound {
             crate::shell::CompoundCommand::Subshell { body, first_line } => {
                 let worker = std::env::current_exe()
@@ -2892,7 +2953,11 @@ fn start(
                 run_case(compound, &mut streams, session)
             }
         };
-        return StageResult::Status(status);
+        return if check_errexit {
+            StageResult::Status(status)
+        } else {
+            StageResult::CompoundStatus(status)
+        };
     }
     let source_prefix = if source_command {
         stage.words.drain(..prefix_count).collect()

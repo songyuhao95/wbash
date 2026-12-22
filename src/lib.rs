@@ -174,6 +174,9 @@ fn run(test_driver: bool) -> i32 {
         return with_state(snapshot, |state| {
             source.to_str().map_or(2, |source| {
                 if flag == pipeline::SUBSTITUTION_FLAG {
+                    if !state.shopt_enabled("inherit_errexit") {
+                        state.set_option("errexit", false);
+                    }
                     interactive::substitute(source, status, state, loop_depth, substitution_line)
                 } else {
                     let mode = if flag == pipeline::EXPANSION_STAGE_FLAG {
@@ -258,18 +261,26 @@ struct InvocationOptions {
     allexport: bool,
     noglob: bool,
     posix: bool,
+    errexit: bool,
+    pipefail: bool,
 }
 
 impl InvocationOptions {
     fn state(&self, invocation: Invocation) -> ShellState {
-        ShellState {
+        let mut state = ShellState {
             nounset: self.nounset,
             allexport: self.allexport,
             noglob: self.noglob,
-            posix: self.posix,
             invocation,
             ..ShellState::default()
+        };
+        state.set_option("posix", self.posix);
+        for (name, enabled) in [("errexit", self.errexit), ("pipefail", self.pipefail)] {
+            if enabled {
+                state.set_option(name, true);
+            }
         }
+        state
     }
 }
 
@@ -331,16 +342,14 @@ fn parse_invocation(arguments: &[OsString]) -> Option<ParsedInvocation<'_>> {
             let letter = letters.as_bytes()[offset] as char;
             offset += 1;
             match letter {
-                'c' => {
-                    command = true;
-                    break;
-                }
+                'c' => command = true,
                 's' => stdin_script = true,
                 'u' => options.nounset = true,
                 'a' => options.allexport = true,
                 'f' => options.noglob = true,
+                'e' => options.errexit = true,
                 'i' | 'l' | 'm' | 'b' | 'B' | 'C' | 'E' | 'H' | 'P' | 'T' | 'h' | 'k' | 'p'
-                | 't' | 'v' | 'x' | 'n' | 'e' | 'r' => {}
+                | 't' | 'v' | 'x' | 'n' | 'r' => {}
                 'o' => {
                     let name = if offset < letters.len() {
                         let name = &letters[offset..];
@@ -355,6 +364,8 @@ fn parse_invocation(arguments: &[OsString]) -> Option<ParsedInvocation<'_>> {
                         "allexport" | "a" => options.allexport = true,
                         "noglob" | "f" => options.noglob = true,
                         "posix" => options.posix = true,
+                        "errexit" => options.errexit = true,
+                        "pipefail" => options.pipefail = true,
                         "history" => {}
                         _ => return None,
                     }

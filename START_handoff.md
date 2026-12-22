@@ -12,16 +12,16 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 - 不仅要覆盖脚本语法，还要覆盖启动/调用方式、展开、内建命令、管道/重定向、Shell 状态、作业控制、交互控制台与 Windows 语义投影。
 - 同一可执行文件以自身文件名分派为 `cat.exe`、`grep.exe`、`sed.exe` 等 **114 个发布工具入口**（113 个既有工具入口 + 原生 `ps.exe`），同时支持作为 Shell 子进程、`find -exec`、`xargs` 与 Shell 内建调用。
 - 长期质量目标：持续登记并跑通 GNU Bash 4.4 默认 **79 个测试组**，保持固定 CentOS 全量差分矩阵不新增失败、Windows 原生串行测试通过、发布入口校验通过、fmt/clippy 干净。
-- 当前阶段用户要求：**不再新增其他命令**；除已经完成的原生 `ps` 外，只深化已经实现的命令和共享前置能力（例如 `printf`、`read`、`exec`、`type`/`command`、`kill`/`trap`、`xargs`、`ps` 等）。若用户未明确授权，不要添加新的对外命令或发布入口。
+- 当前目标覆盖 Bash 作业控制、进程信号、P0～P2 Shell 能力、Windows 交互、全命令 `--help` 和第 11 节列出的新工具。用户已授权为这批工具增加发布入口。功能交付后编写面向用户的 Markdown 使用指南。
 
 ## 2. 当前验收快照
 
-接手时确认 `main` 与 `origin/main` 均指向干净基线 `3aba03d`。重建后复现了 Windows 361/361、发布入口 114/114、CentOS 856/857 和 GNU 48/48。本表记录本批加入 `lastpipe` 后的验收结果。
+本表记录加入 `errexit` 执行行为后的验收结果。批次开始前已在 `c57cbeb` 复现 Windows 361/361、发布入口 114/114、CentOS 857/858 和 GNU 49/49。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **361 通过 / 0 失败** |
+| Windows x64 release 串行测试 | **362 通过 / 0 失败** |
 | 固定 CentOS 全量差分矩阵 | **857 / 858 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **49 组已登记，全部通过，剩余 30 组** |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **114 / 114 通过**（`scripts/verify-package.py`，含 `ps.exe`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `f2c63f54376e8d216fac0bd86fcff08b8185888b4506f87c4b5b5b23f4f759df` |
+| 最后一次发布包 SHA-256 | `a0a4d6225698849783044d1500fb78fc337797cb359c77e0f861d85c11bb02b0` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -81,6 +81,7 @@ cargo fmt --check
 $native = 'x86_64-pc-windows-msvc'
 cargo fmt --check
 cargo clippy --locked --all-targets --target $native -- -D warnings
+cargo build --locked --release --target $native --bins
 cargo test --locked --release --target $native -- --test-threads=1
 Get-Process wbash -ErrorAction SilentlyContinue | Stop-Process -Force
 .\scripts\package.ps1
@@ -91,7 +92,7 @@ python .\scripts\verify-package.py .\target\wbash-windows-x64 --shell-driver ".\
 - 测试串行运行以复现验收条件；`tests/entry.rs` 覆盖正常调用、状态与副作用，`tests/interactive.rs` 用 ConPTY 覆盖多行/分页/中断，`tests/streams.rs` 覆盖管道与字节重定向。
 - 数组定向测试：`cargo test --locked --release --target $native --test entry array -- --test-threads=1`。
 - 手动性能基准（非默认门槛）：`cargo test --locked --release --target $native --test performance -- --ignored --nocapture`。
-- 期望：361 通过、0 失败；发布入口 114/114。受限文件系统下 ACL 用例可能受环境权限影响，真实验收环境需允许 ACL 操作。
+- Windows 测试数量和发布入口数量以第 2 节为基线。受限文件系统下 ACL 用例可能受环境权限影响，真实验收环境需允许 ACL 操作。
 
 ### 4.3 固定 CentOS 全量差分矩阵
 
@@ -163,7 +164,7 @@ python .\scripts\centos-reference.py `
 
 ### 6.3 共享前置能力与关键缺口
 1. **非 0/1/2 描述符与动态 fd**：数字描述符 3<、3>、N>&M 已有支持且 `mapfile` 通过；`{fd}>` 动态分配、向外部子进程传递 extra fd、`exec {v}>&-` 等仍不完整，阻塞 `redir`/`vredir`/`coproc`/`new-exp`。
-2. **Shell 选项行为引擎**已支持前台管道按阶段顺序记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，可保留 `read`、函数和赋值的状态变更。管道输入在末段结束后恢复，`set -m`/`set +m` 可切换 `monitor`。`shopt` 和 `lastpipe` 组已通过，`errexit`、`xtrace` 和完整作业控制仍待实现。
+2. **Shell 选项行为引擎**支持 `set -e`、`set -o errexit`、`wbash -ce` 和 `set -euo pipefail`。失败退出遵循 `if`/`while`/`until` 的条件、`&&`/`||` 的短路判断和 `!` 的例外规则，子 Shell 和命令替换按各自执行上下文处理。`inherit_errexit` 和 POSIX 模式可让命令替换继承 `-e`。前台管道按阶段记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，结束后恢复管道输入。`shopt` 和 `lastpipe` 组已登记，`set-e` 待 `expr` 发布后登记。`xtrace`、`ERR` trap 和完整作业控制仍待实现。
 3. **`type`/函数系统**：关键字/内建/别名/哈希查找分类已改进；完整函数规范化打印（here-document、coproc、缩进/分号格式）、here-doc 行续行解析（如 `EO\`）与 `type1-4.sub` 仍阻塞 `type`、`heredoc` 等组。
 4. **`nameref`**：已有基础引用与诊断，但整数组/元素目标、循环引用、`declare -n` 与数组组合仍大量差异，未登记。
 5. **其他大特性**：`coproc`、作业状态通知/`fg`/`bg`、历史扩展、`export -f`、完整 `trap` 语义、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
@@ -180,8 +181,8 @@ python .\scripts\centos-reference.py `
 
 ## 7. 工程规则与常见坑（必须遵守）
 
-1. **唯一权威文档**：只维护 `START_handoff.md`；`README.md` 只做入口指针。每批完成后更新本文件的当前基线、能力/缺口、验证记录（结论性数字即可，不堆积旧历史日志）。不要把测试报告/临时分析写进仓库。
-2. **批次闭环**按以下顺序执行。针对性测试 → `cargo fmt --check` / Clippy → 最新源码重建 release → 完整 Windows 串行（361）→ package + `verify-package.py`（114）→ 固定 CentOS 全量矩阵（期望 857/858，仅 acl-named）→ 更新 START_handoff → 英文提交并推 `origin/main`。矩阵不得新增失败，验收必须使用最新二进制。
+1. **唯一工程交接文档**：工程状态、规则和验收口径统一维护在 `START_handoff.md`。`README.md` 只做入口指针。面向用户的 Markdown 使用指南在本轮功能完成后单独编写。每批完成后更新本文件的当前基线、能力和验证结论。测试报告和临时分析留在构建目录。
+2. **批次闭环**按以下顺序执行。针对性测试 → `cargo fmt --check` / Clippy → 最新源码重建 release → 完整 Windows 串行 → package + `verify-package.py` → 固定 CentOS 全量矩阵 → 更新 START_handoff → 英文提交并推 `origin/main`。对照第 2 节基线，矩阵不得新增失败，验收必须使用最新二进制。
 3. **良好代码习惯**：改前读代码/夹具；用最小范围补丁；保持模块边界；不加与任务无关的依赖/文件；不提交 `target/`、`__pycache__`、临时脚本、报告、日志、凭据。提交信息简短英文（例：`Add xargs max-lines logical grouping`）。保持 `main` 单分支、工作区干净。
 4. **不削弱测试**：GNU 测试的 `.right` 与断言是基线；Windows 平台差异只允许适配路径/临时目录/宿主机工具/控制台可见化等，且必须两侧 helper 语义一致，不能为了过测试删断言或单侧“凑输出”。新增行为优先补公共入口或针对性回归。
 5. **禁止修改用户环境文件**：`Linux_test.txt`（若存在）只读、用户所有；不得修改、移动、发送或泄露。
@@ -192,13 +193,13 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-22，定向验证覆盖 `lastpipe`、`PIPESTATUS`、`pipefail`、`monitor` 和末段执行后的持久标准输入。GNU `run-lastpipe` 使用归档内的原始断言，Windows 夹具用等价脚本提供外部 `true`/`false` 的退出状态。全量验收数字见第 2 节。
+- 2026-12-22，定向验证覆盖 `errexit` 的短选项、组合选项、条件、函数、子 Shell、管道和命令替换。补齐了 `f() ( ... )` 形式的函数体解析。使用 Git for Windows 的 `expr` 临时试跑 GNU `run-set-e`，原始断言比对通过。固定矩阵在 wbash 发布 `expr` 后登记此组。全量验收见第 2 节。
 
 ## 9. 接手第一步
 
 1. 阅读本文件，执行 `git status --short --branch`、`git log --oneline --decorate -5`、`git ls-remote --heads origin`，确认工作区干净且 `main` 与 `origin/main` 同步。
 2. 按第 4 节重建 `target\wbash-windows-x64` 与 `wbash-test-driver.exe`，完整运行 Windows 测试、`verify-package.py` 和固定 CentOS 矩阵，对照第 2 节验证。
-3. 向用户确认/按用户指定选择下一批目标；默认优先从第 6.2/6.3 的共享前置能力或剩余 GNU 组中选一组，先试跑 `run-<group>` 做差异定位，再实现并登记。
+3. 按第 11 节和当前用户优先级选择下一批。涉及 GNU 组时先试跑 `run-<group>` 定位差异，再实现并登记。
 4. 每批遵守“针对性测试 → fmt/clippy → 全量 Windows → package/verify → CentOS 矩阵 → 更新本文件 → 英文提交推送”的闭环；收工前清理未追踪产物（至少不留 `target/` 内的试跑垃圾），保持项目干净。
 
 ## 10. 新会话提示词（可直接复制）
@@ -208,17 +209,39 @@ python .\scripts\centos-reference.py `
 
 基线与环境：
 - 核对 main 工作区干净且与 origin/main 同步，按文档重建 target/ 中的构建和测试产物。
-- 已实测基线为 Windows release 串行 361 通过/0 失败，固定 CentOS 全量矩阵 857/858（唯一失败 acl-named，属环境 ACL 限制），GNU Bash 4.4 默认 79 组已登记并通过 49 组，114/114 发布工具入口通过，fmt/clippy 干净。
+- 以第 2 节的实测基线为准。固定 CentOS 全量矩阵的已知环境失败为 acl-named。
 - 环境：Windows x64、Rust 1.98.1 MSVC（x86_64-pc-windows-msvc）、Python 3.12、PowerShell；运行 wbash/驱动前设置 TEMP/TMP/TMPDIR 到 target/tmp。固定 CentOS 参考缓存/归档位置与完整命令见 START_handoff.md 第 3、4 节。
 - Linux_test.txt 若在项目外存在，是用户维护的测试环境信息，只有只读权限；严禁修改、移动、发送、复制或泄露其中凭据与禁止项。项目根目录当前没有该文件。
 
 工作规则：
 - START_handoff.md 是唯一权威文档，README.md 只是指针。每批结束更新 START_handoff.md 而不是堆积历史日志；不要提交 target/、__pycache__、临时测试脚本/报告/日志/凭据。
-- 用户当前要求：不再新增命令；只深化已实现命令与共享前置能力（优先 printf/read/exec/type/command/kill/trap/xargs/ps 等，或按用户指定选择剩余 GNU 组），除非用户明确授权新增命令或发布入口。
-- 每批闭环：先针对性测试 → cargo fmt --check 与 Clippy(-D warnings, all targets) → 最新源码重建 release → 完整 Windows 串行测试(361) → scripts/package.ps1 + verify-package.py(114 入口) → 固定 CentOS 全量矩阵（必须确认仅 acl-named 失败、upstream-run-* 全部通过）→ 更新 START_handoff.md → 英文提交并推送 origin/main。矩阵不得新增失败，不提交构建产物。
+- 执行第 11 节的长期目标。已授权新增列出的命令和发布入口，并要求补全 Windows 日常交互与全命令 --help。功能完成后编写 Markdown 使用指南。
+- 按第 4 节和第 7 节完成每批验收、交接文档更新、英文提交和推送。固定矩阵须确认仅 acl-named 失败且 upstream-run-* 全部通过。
 - 保持良好代码习惯：先读后改、最小补丁、正确模块边界、不硬编码/削弱测试断言；Windows 夹具只做平台适配且两侧 helper 语义一致；工作区结束保持干净。
 - 沙箱当前为 danger-full-access、审批禁用；不要设置 sandbox_permissions。遇到构建/权限问题按 START_handoff.md 第 7 节常见坑处理。
 
 最终目标：
-把 wbash 推进为完整可靠的 CentOS Bash 4.4.20-2.el8 兼容 Windows 原生 Shell。从 49/79 已登记组继续推进剩余组与共享能力（选项行为引擎、动态描述符、函数规范化打印、nameref、coproc/jobs/trap 等），保持 114 个发布入口与现有验收基线，持续完善已有命令并更新唯一权威文档 START_handoff.md。接手后先复现基线，再从用户指定目标或 START_handoff.md 第 6.2/6.3 节候选开始实施。
+把 wbash 推进为完整可靠的 CentOS Bash 4.4.20-2.el8 兼容 Windows 原生 Shell。推进剩余 GNU 组与共享能力，保留已通过验收的发布入口并校验新增入口。接手后先复现第 2 节基线，再按照第 11 节推进功能与使用指南。
 ```
+
+## 11. 长期目标与决策
+
+将 wbash 做成可在 Windows 日常使用的原生 Bash 4.4 Shell。实现指定的 Shell 能力和命令，每批通过第 4 节验收。功能完成后提供易懂的完整 Markdown 使用指南。
+
+### 已确定的范围
+
+- 脚本兼容覆盖 `set -e`、`set -u`、`set -x`、`trap`、`exec`、动态文件描述符、`type`、`command`、函数规范化打印、`nameref`、`read`、`printf`、`jobs` 和 `coproc`，继续推进相关 GNU Bash 4.4 测试组。`errexit` 的执行规则见第 6.3 节，GNU `set-e` 的登记依赖发布 `expr`。
+- 新工具包括 `sleep`、`date`、`env`、`seq`、`expr`、`uname`、`id`、`clear`、`timeout`、`yes`、`watch`、`bc`、`pgrep`、`pkill`、`top`、`nohup`、`jq`、`ssh` 和 `scp`。每个命令用 `--help` 查看详细用法。
+- Windows 交互覆盖 Tab 自动补全、历史搜索、中文路径、终端输入输出、快捷键和 Windows Terminal 集成。用 ConPTY 和 Windows 原生入口验收。
+
+### 待定的实现决策
+
+| 决策 | 需要确定的问题 | 依赖 |
+| --- | --- | --- |
+| Windows 作业控制与信号 | 前台和后台作业如何切换？支持哪些控制台事件、进程信号及停止和继续语义？ | 确认信号映射后实现作业表、`fg`、`bg`、`wait`、`kill` 和 `trap`，再接入终端快捷键及依赖作业生命周期的工具。 |
+| 终端行编辑与补全 | 如何共享 UTF-16 控制台输入与 Shell 转义逻辑？Tab 补全、历史搜索和中文路径需要哪些验收场景？ | 先确定行编辑与补全接口，再验证 ConPTY 和 Windows Terminal。 |
+| 全命令帮助 | `--help` 如何与现有参数解析、字面参数和 Bash 内建语义共存？ | 统一帮助信息来源，再覆盖所有命令入口并生成指南中的命令索引。 |
+| 新工具兼容范围 | 各工具需要兼容哪些 GNU 或上游选项、退出码和 Windows 行为？ | `expr` 接入后将 GNU `set-e` 纳入固定矩阵。涉及进程的工具复用作业控制和信号逻辑。 |
+| SSH 客户端来源 | `ssh` 和 `scp` 使用 Windows OpenSSH 还是由 wbash 发布包提供客户端？如何处理连接配置、终端和文件路径？ | 先确定部署与兼容要求，再实现两种命令的正常入口与测试。 |
+
+使用指南以通过验收的行为为准，覆盖安装、Windows Terminal 配置、脚本与交互、命令用法和平台差异。

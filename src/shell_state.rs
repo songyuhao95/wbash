@@ -375,6 +375,8 @@ pub struct ShellState {
     #[serde(default)]
     pub(crate) set_options: BTreeMap<String, bool>,
     #[serde(default)]
+    pub(crate) ignore_errexit: bool,
+    #[serde(default)]
     pub(crate) nounset: bool,
     #[serde(default)]
     pub(crate) allexport: bool,
@@ -3240,6 +3242,24 @@ impl ShellState {
         })
     }
 
+    pub(crate) fn set_option(&mut self, name: &str, enabled: bool) {
+        match name {
+            "nounset" => self.nounset = enabled,
+            "allexport" => self.allexport = enabled,
+            "noglob" => self.noglob = enabled,
+            "posix" => {
+                self.posix = enabled;
+                if enabled {
+                    self.shopt.insert("inherit_errexit".to_owned());
+                    self.disabled_shopt.remove("inherit_errexit");
+                }
+            }
+            _ => {
+                self.set_options.insert(name.to_owned(), enabled);
+            }
+        }
+    }
+
     fn write_option_table(&self, output: &mut dyn Write, options: &[(&str, bool)], set: bool) {
         for &(name, _) in options {
             let enabled = if set {
@@ -3443,15 +3463,7 @@ impl ShellState {
                 );
                 continue;
             }
-            let enabled = mode == 's';
-            self.set_options.insert(option.clone(), enabled);
-            match option.as_str() {
-                "nounset" => self.nounset = enabled,
-                "allexport" => self.allexport = enabled,
-                "noglob" => self.noglob = enabled,
-                "posix" => self.posix = enabled,
-                _ => {}
-            }
+            self.set_option(option, mode == 's');
         }
         status
     }
@@ -4544,6 +4556,8 @@ impl ShellState {
             && self.functions.is_empty()
             && self.shopt.is_empty()
             && self.disabled_shopt.is_empty()
+            && self.set_options.is_empty()
+            && !self.ignore_errexit
             && !self.nounset
             && !self.bash_arrays_initialized
             && self.invocation.name.is_empty()
@@ -4848,123 +4862,84 @@ fn set(
             index += 1;
             break;
         }
-        match argument.to_str() {
-            Some("-o" | "+o") => {
-                let enabled = argument == "-o";
-                index += 1;
-                let Some(name) = arguments.get(index).and_then(|name| name.to_str()) else {
-                    if enabled {
-                        state.write_option_table(output, SET_OPTIONS, true);
-                    } else {
-                        for &(name, _) in SET_OPTIONS {
-                            let _ = writeln!(
-                                output,
-                                "set {}o {name}",
-                                if state.set_option_enabled(name) {
-                                    '-'
-                                } else {
-                                    '+'
-                                }
-                            );
-                        }
-                    }
-                    return 0;
-                };
-                if name == "restricted" {
-                    if enabled {
-                        enable_restricted(state);
-                    } else {
-                        write_set_diagnostic(
-                            errors,
-                            location,
-                            format_args!("set: restricted: invalid option name"),
-                        );
-                        return 2;
-                    }
-                } else if SET_OPTIONS.iter().any(|(option, _)| *option == name) {
-                    state.set_options.insert(name.to_owned(), enabled);
-                    match name {
-                        "nounset" => state.nounset = enabled,
-                        "allexport" => state.allexport = enabled,
-                        "noglob" => state.noglob = enabled,
-                        "posix" => state.posix = enabled,
-                        _ => {}
-                    }
+        let Some(option) = argument
+            .to_str()
+            .filter(|text| text.len() > 1 && text.starts_with(['-', '+']))
+        else {
+            break;
+        };
+        let enabled = option.starts_with('-');
+        let letters = &option[1..];
+        let short = letters.strip_suffix('o').unwrap_or(letters);
+        if !enabled && short.contains('r') {
+            write_set_diagnostic(
+                errors,
+                location,
+                format_args!("set: {option}: invalid option"),
+            );
+            let _ = writeln!(
+                errors,
+                "set: usage: set [-abefhkmnptuvxBCHP] [-o option-name] [--] [arg ...]"
+            );
+            return 2;
+        }
+        if !short
+            .bytes()
+            .all(|letter| matches!(letter, b'u' | b'a' | b'H' | b'f' | b'r' | b'm' | b'e'))
+        {
+            write_set_diagnostic(
+                errors,
+                location,
+                format_args!("set: unsupported option {option}"),
+            );
+            return 2;
+        }
+        for letter in short.bytes() {
+            let name = match letter {
+                b'u' => "nounset",
+                b'a' => "allexport",
+                b'f' => "noglob",
+                b'm' => "monitor",
+                b'e' => "errexit",
+                b'H' => continue,
+                b'r' => {
+                    enable_restricted(state);
+                    continue;
+                }
+                _ => unreachable!(),
+            };
+            state.set_option(name, enabled);
+        }
+        if letters.ends_with('o') {
+            index += 1;
+            let Some(name) = arguments.get(index).and_then(|name| name.to_str()) else {
+                if enabled {
+                    state.write_option_table(output, SET_OPTIONS, true);
                 } else {
-                    write_set_diagnostic(
-                        errors,
-                        location,
-                        format_args!("set: {name}: invalid option name"),
-                    );
-                    return 2;
-                }
-            }
-            Some(option) if option.starts_with('-') && option.len() > 1 => {
-                if option[1..].is_empty()
-                    || !option[1..]
-                        .bytes()
-                        .all(|letter| matches!(letter, b'u' | b'a' | b'H' | b'f' | b'r' | b'm'))
-                {
-                    write_set_diagnostic(
-                        errors,
-                        location,
-                        format_args!("set: unsupported option {option}"),
-                    );
-                    return 2;
-                }
-                for letter in option[1..].bytes() {
-                    match letter {
-                        b'u' => state.nounset = true,
-                        b'a' => state.allexport = true,
-                        b'f' => state.noglob = true,
-                        b'H' => {}
-                        b'r' => enable_restricted(state),
-                        b'm' => {
-                            state.set_options.insert("monitor".to_owned(), true);
-                        }
-                        _ => unreachable!(),
+                    for &(name, _) in SET_OPTIONS {
+                        let sign = if state.set_option_enabled(name) {
+                            '-'
+                        } else {
+                            '+'
+                        };
+                        let _ = writeln!(output, "set {sign}o {name}");
                     }
                 }
+                return 0;
+            };
+            if name == "restricted" && enabled {
+                enable_restricted(state);
+            } else if name != "restricted" && SET_OPTIONS.iter().any(|(option, _)| *option == name)
+            {
+                state.set_option(name, enabled);
+            } else {
+                write_set_diagnostic(
+                    errors,
+                    location,
+                    format_args!("set: {name}: invalid option name"),
+                );
+                return 2;
             }
-            Some(option) if option.starts_with('+') && option.len() > 1 => {
-                if option[1..].contains('r') {
-                    write_set_diagnostic(
-                        errors,
-                        location,
-                        format_args!("set: {option}: invalid option"),
-                    );
-                    let _ = writeln!(
-                        errors,
-                        "set: usage: set [-abefhkmnptuvxBCHP] [-o option-name] [--] [arg ...]"
-                    );
-                    return 2;
-                }
-                if option[1..].is_empty()
-                    || !option[1..]
-                        .bytes()
-                        .all(|letter| matches!(letter, b'u' | b'a' | b'H' | b'f' | b'm'))
-                {
-                    write_set_diagnostic(
-                        errors,
-                        location,
-                        format_args!("set: unsupported option {option}"),
-                    );
-                    return 2;
-                }
-                for letter in option[1..].bytes() {
-                    match letter {
-                        b'u' => state.nounset = false,
-                        b'a' => state.allexport = false,
-                        b'f' => state.noglob = false,
-                        b'H' => {}
-                        b'm' => {
-                            state.set_options.insert("monitor".to_owned(), false);
-                        }
-                        _ => unreachable!(),
-                    }
-                }
-            }
-            _ => break,
         }
         index += 1;
     }

@@ -5931,6 +5931,69 @@ printf 'array:%s\n' "${PIPESTATUS[*]}""#,
 }
 
 #[test]
+fn errexit_respects_conditions_and_subshell_boundaries() {
+    let cases = [
+        ("-ce", "(exit 17); echo wrong", 17, ""),
+        ("-c", "set -o errexit; false; echo wrong", 1, ""),
+        (
+            "-c",
+            "set -euo pipefail; (exit 7) | true; echo wrong",
+            7,
+            "",
+        ),
+        ("-ce", "false | true; echo ok", 0, "ok\n"),
+        ("-ce", "false && false; ! true; echo ok", 0, "ok\n"),
+        ("-ce", "false || false; echo wrong", 1, ""),
+        (
+            "-ce",
+            "if false; then echo wrong; fi; while false; do :; done; echo ok",
+            0,
+            "ok\n",
+        ),
+        ("-ce", "{ false && true; }; echo ok", 0, "ok\n"),
+        (
+            "-ce",
+            "f() { set -e; false; echo ok; }; f && true",
+            0,
+            "ok\n",
+        ),
+        ("-ce", "f() (false; echo ok); f && true", 0, "ok\n"),
+        ("-ce", "f() (false; echo wrong); f; echo wrong", 1, ""),
+        ("-ce", "! eval '(false; echo ok)'; echo $?", 0, "ok\n1\n"),
+        ("-ce", "! { false; echo ok; } | cat; echo $?", 0, "ok\n1\n"),
+        ("-ce", "{ false; echo wrong; } | cat; echo ok", 0, "ok\n"),
+        ("-ce", "x=$(false; echo ok); echo \"$x\"", 0, "ok\n"),
+        (
+            "-ce",
+            "shopt -s inherit_errexit; x=$(false; echo wrong); echo wrong",
+            1,
+            "",
+        ),
+        (
+            "-ce",
+            "set -o posix; x=$(false; echo wrong); echo wrong",
+            1,
+            "",
+        ),
+        (
+            "-c",
+            "set -e; echo \"$-\"; set +e; false; echo \"$-\"",
+            0,
+            "ehB\nhB\n",
+        ),
+    ];
+    for (invocation, source, status, stdout) in cases {
+        let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+            .args([invocation, source])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(status), "{source}: {result:?}");
+        assert_eq!(result.stdout, stdout.as_bytes(), "{source}: {result:?}");
+        assert!(result.stderr.is_empty(), "{source}: {result:?}");
+    }
+}
+
+#[test]
 fn null_device_redirections_work_in_pipelines_and_subshells() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
