@@ -14,25 +14,25 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 - 长期质量目标：持续登记并跑通 GNU Bash 4.4 默认 **79 个测试组**，保持固定 CentOS 全量差分矩阵不新增失败、Windows 原生串行测试通过、发布入口校验通过、fmt/clippy 干净。
 - 当前阶段用户要求：**不再新增其他命令**；除已经完成的原生 `ps` 外，只深化已经实现的命令和共享前置能力（例如 `printf`、`read`、`exec`、`type`/`command`、`kill`/`trap`、`xargs`、`ps` 等）。若用户未明确授权，不要添加新的对外命令或发布入口。
 
-## 2. 当前基线快照
+## 2. 当前验收快照
 
-交接前最后一次完整验收基于功能提交 `da43539`，随后所有历史已压缩为 `main` 上的单一干净基线提交；本文件不再写死旧提交哈希。请以 `git log`、`git status` 和本文件数字为准。
+接手时确认 `main` 与 `origin/main` 均指向干净基线 `3aba03d`。重建后复现了 Windows 361/361、发布入口 114/114、CentOS 856/857 和 GNU 48/48。本表记录本批加入 `lastpipe` 后的验收结果。
 
-| 验收项 | 交接时已实测结果 |
+| 验收项 | 当前实测结果 |
 | --- | --- |
-| Git | 仅 `main` 分支；本地/远程 `origin/main` 同步；历史压缩为单一基线提交；工作区干净 |
+| Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
 | Windows x64 release 串行测试 | **361 通过 / 0 失败** |
-| 固定 CentOS 全量差分矩阵 | **856 / 857 通过** |
+| 固定 CentOS 全量差分矩阵 | **857 / 858 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **48 组已登记，全部通过；剩余 31 组** |
-| 上游差分组 | **48 / 48 通过** |
+| GNU Bash 4.4 默认 79 组 | **49 组已登记，全部通过，剩余 30 组** |
+| 上游差分组 | **49 / 49 通过** |
 | 发布工具入口 | **114 / 114 通过**（`scripts/verify-package.py`，含 `ps.exe`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `1adcc1120c033cb2741c247c3f04d816aec183cec5cbe4e4bbf6757171c8fe6c` |
+| 最后一次发布包 SHA-256 | `f2c63f54376e8d216fac0bd86fcff08b8185888b4506f87c4b5b5b23f4f759df` |
 
 说明：
-- 交接清理时已删除 `target/` 与 `scripts/__pycache__/`。发布包、测试驱动、矩阵输出、临时试跑脚本均属于可重建产物，不进入版本库；首次接手需按第 4 节重建并确认上述基线。
+- 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
 - 上面的发布包哈希是最后一次构建实测值；不同机器/工具链重建可能产生不同哈希，以新构建后的 `verify-package.py` 输出为准。
 
 ## 3. 环境与安全边界
@@ -52,6 +52,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 $env:TEMP = 'D:\syh_code\dsh-shell\target\tmp'
 $env:TMP = $env:TEMP
 $env:TMPDIR = $env:TEMP
+[IO.Directory]::CreateDirectory($env:TEMP) | Out-Null
 ```
 
 ### 3.3 用户环境文件与机密
@@ -113,7 +114,7 @@ python .\scripts\centos-reference.py `
 ```
 
 - 结果解析：`target\centos-reference-run\report.json`，键为用例名，含两侧状态、stdout/stderr/base64 与文件断言。`upstream-run-*` 即 GNU 组。
-- 期望：总计 **857** 项、通过 **856**，唯一失败 `acl-named`。矩阵退出码因该环境失败通常为 1；必须确认失败集合只有 `acl-named` 且 `upstream-run-*` 全部 passed。
+- 期望为 **858** 项中通过 **857** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。
 - GNU 归档固定 SHA-256 由两个脚本校验；`WBASH_GUEST_TIMEOUT`（秒，默认 180）可调大慢机超时；比较阶段临时清理失败不影响结论。
 - 矩阵必须使用**最新源码重建的发布包**运行，否则测到旧二进制。
 - 试跑单个 GNU 组时，从 `bash-4.4.tar.gz` 解出完整 `tests/` 到临时目录，设 `THIS_SH`、`BASH_TSTOUT`、`TMPDIR`、`TEMP/TMP`，按组设置 `BASH_ENV` helper；`scripts/centos-reference.py::upstream_bash_tests` 是正式夹具与 helper 的唯一权威来源。临时试跑脚本/辅助文件不要提交；现在 `target/` 已清理，需自行重建临时联调工具。
@@ -153,16 +154,16 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 48 组
-`alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`rhs-exp`、`rsh`、`shopt`、`strip`、`tilde`、`tilde2`。
+### 6.1 GNU 已登记并全部通过的 49 组
+`alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`rhs-exp`、`rsh`、`shopt`、`strip`、`tilde`、`tilde2`。
 
-### 6.2 剩余 31 组（按改造量粗分，仓库不保留过期路线图文件）
+### 6.2 剩余 30 组
 - 小修复/中等（12）：`cond`、`cprint`、`exp-tests`、`func`、`heredoc`、`ifs-posix`、`intl`、`redir`、`set-e`、`test`、`type`、`vredir`。
-- 大特性（19）：`builtins`、`comsub-posix`、`coproc`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`jobs`、`lastpipe`、`nameref`、`new-exp`、`posixpipe`、`set-x`、`trap`、`varenv`。
+- 大特性（18）包括 `builtins`、`comsub-posix`、`coproc`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`jobs`、`nameref`、`new-exp`、`posixpipe`、`set-x`、`trap`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
 1. **非 0/1/2 描述符与动态 fd**：数字描述符 3<、3>、N>&M 已有支持且 `mapfile` 通过；`{fd}>` 动态分配、向外部子进程传递 extra fd、`exec {v}>&-` 等仍不完整，阻塞 `redir`/`vredir`/`coproc`/`new-exp`。
-2. **Shell 选项行为引擎**：`set -o` 27 项、`shopt` 48 项表/默认值/开关/列表/受限 `set -r` 与 `shopt` 组已通过；`PIPESTATUS`、`pipefail`、`xtrace`、`lastpipe` 等行为未完整，是 `set-e`/`set-x`/`lastpipe`/`trap` 等的前置。
+2. **Shell 选项行为引擎**已支持前台管道按阶段顺序记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，可保留 `read`、函数和赋值的状态变更。管道输入在末段结束后恢复，`set -m`/`set +m` 可切换 `monitor`。`shopt` 和 `lastpipe` 组已通过，`errexit`、`xtrace` 和完整作业控制仍待实现。
 3. **`type`/函数系统**：关键字/内建/别名/哈希查找分类已改进；完整函数规范化打印（here-document、coproc、缩进/分号格式）、here-doc 行续行解析（如 `EO\`）与 `type1-4.sub` 仍阻塞 `type`、`heredoc` 等组。
 4. **`nameref`**：已有基础引用与诊断，但整数组/元素目标、循环引用、`declare -n` 与数组组合仍大量差异，未登记。
 5. **其他大特性**：`coproc`、作业状态通知/`fg`/`bg`、历史扩展、`export -f`、完整 `trap` 语义、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
@@ -180,7 +181,7 @@ python .\scripts\centos-reference.py `
 ## 7. 工程规则与常见坑（必须遵守）
 
 1. **唯一权威文档**：只维护 `START_handoff.md`；`README.md` 只做入口指针。每批完成后更新本文件的当前基线、能力/缺口、验证记录（结论性数字即可，不堆积旧历史日志）。不要把测试报告/临时分析写进仓库。
-2. **批次闭环**：先针对性测试 → `cargo fmt --check` / Clippy → 最新源码重建 release → 完整 Windows 串行（361）→ package + `verify-package.py`（114）→ 固定 CentOS 全量矩阵（期望 856/857，仅 acl-named）→ 更新 START_handoff → 英文提交并推 `origin/main`。矩阵不得新增失败；不要提交旧二进制得出的结论。
+2. **批次闭环**按以下顺序执行。针对性测试 → `cargo fmt --check` / Clippy → 最新源码重建 release → 完整 Windows 串行（361）→ package + `verify-package.py`（114）→ 固定 CentOS 全量矩阵（期望 857/858，仅 acl-named）→ 更新 START_handoff → 英文提交并推 `origin/main`。矩阵不得新增失败，验收必须使用最新二进制。
 3. **良好代码习惯**：改前读代码/夹具；用最小范围补丁；保持模块边界；不加与任务无关的依赖/文件；不提交 `target/`、`__pycache__`、临时脚本、报告、日志、凭据。提交信息简短英文（例：`Add xargs max-lines logical grouping`）。保持 `main` 单分支、工作区干净。
 4. **不削弱测试**：GNU 测试的 `.right` 与断言是基线；Windows 平台差异只允许适配路径/临时目录/宿主机工具/控制台可见化等，且必须两侧 helper 语义一致，不能为了过测试删断言或单侧“凑输出”。新增行为优先补公共入口或针对性回归。
 5. **禁止修改用户环境文件**：`Linux_test.txt`（若存在）只读、用户所有；不得修改、移动、发送或泄露。
@@ -189,16 +190,14 @@ python .\scripts\centos-reference.py `
 8. **Windows 交互注意**：`printf` 非交互脚本需注入脚本位置和 `%n` 赋值回调，但交互控制台仍走既有 `start_builtin` 路径；不要粗暴让所有 `printf` 都进 `session_builtin_required`，否则会破坏 ConPTY 测试。
 9. **未追踪产物**：`.gitignore` 已忽略 `/target/`、`__pycache__/`；交接前仍需删除以保持项目干净。
 
-## 8. 最近验证记录（交接基线）
+## 8. 最近验证记录
 
-- 2026-12-20（功能提交 `da43539` 最终验收）：Windows release 串行测试 361 通过 / 0 失败；固定 CentOS 全量矩阵 856/857（唯一失败 `acl-named`，环境 ACL）；GNU 默认 79 组登记 48 组且全部通过（含新增 `printf`、`read`）；114/114 发布入口匹配（SHA-256 `1adcc1120c033cb2741c247c3f04d816aec183cec5cbe4e4bbf6757171c8fe6c`）；fmt/clippy 干净。
-- 本轮交接清理（2026-12-22）：删除 `target/`（约 9.2 GB 构建/矩阵/历史试跑产物）与 `scripts/__pycache__/`；将本地/远程历史压缩为 `main` 单一基线提交；`README.md` 改为指向本文件；本文件重写为唯一权威文档与交接说明。上述历史验收数字来自清理前最后一次完整验收；接手后按第 4 节重建复跑确认。
-- 注意：`acl-named` 是已知测试环境 ACL 权限限制，不是允许的新回归；任何批次后失败集合必须仍只有该项，且 `upstream-run-*` 数量与通过数应覆盖当前登记的 48 组。
+- 2026-12-22，定向验证覆盖 `lastpipe`、`PIPESTATUS`、`pipefail`、`monitor` 和末段执行后的持久标准输入。GNU `run-lastpipe` 使用归档内的原始断言，Windows 夹具用等价脚本提供外部 `true`/`false` 的退出状态。全量验收数字见第 2 节。
 
 ## 9. 接手第一步
 
-1. 阅读本文件，执行 `git status --short --branch`、`git log --oneline --decorate -5`、`git ls-remote --heads origin`，确认 `main` 单分支、单一基线提交、与 `origin/main` 同步、工作区干净。
-2. 按第 4 节重建 `target\wbash-windows-x64` 与 `wbash-test-driver.exe`，跑完整 Windows 测试、`verify-package.py` 与固定 CentOS 矩阵，复现基线（361/0、114/114、856/857 仅 acl-named）。
+1. 阅读本文件，执行 `git status --short --branch`、`git log --oneline --decorate -5`、`git ls-remote --heads origin`，确认工作区干净且 `main` 与 `origin/main` 同步。
+2. 按第 4 节重建 `target\wbash-windows-x64` 与 `wbash-test-driver.exe`，完整运行 Windows 测试、`verify-package.py` 和固定 CentOS 矩阵，对照第 2 节验证。
 3. 向用户确认/按用户指定选择下一批目标；默认优先从第 6.2/6.3 的共享前置能力或剩余 GNU 组中选一组，先试跑 `run-<group>` 做差异定位，再实现并登记。
 4. 每批遵守“针对性测试 → fmt/clippy → 全量 Windows → package/verify → CentOS 矩阵 → 更新本文件 → 英文提交推送”的闭环；收工前清理未追踪产物（至少不留 `target/` 内的试跑垃圾），保持项目干净。
 
@@ -208,8 +207,8 @@ python .\scripts\centos-reference.py `
 你接手 D:\syh_code\dsh-shell 的 wbash 项目（Rust/Win32 原生 Bash 4.4 兼容层）。开始先完整阅读根目录唯一权威交接文档 START_handoff.md，并执行 git status --short --branch、git log、git ls-remote 确认基线。
 
 基线与环境：
-- 当前为 main 单一干净基线提交，本地与 origin/main 同步；仓库只保留 main 分支，target/ 等构建/测试产物已清理，按文档重建。
-- 已实测基线：Windows release 串行 361 通过/0 失败；固定 CentOS 全量矩阵 856/857（唯一失败 acl-named，属环境 ACL 限制）；GNU Bash 4.4 默认 79 组已登记并通过 48 组；114/114 发布工具入口通过；fmt/clippy 干净。
+- 核对 main 工作区干净且与 origin/main 同步，按文档重建 target/ 中的构建和测试产物。
+- 已实测基线为 Windows release 串行 361 通过/0 失败，固定 CentOS 全量矩阵 857/858（唯一失败 acl-named，属环境 ACL 限制），GNU Bash 4.4 默认 79 组已登记并通过 49 组，114/114 发布工具入口通过，fmt/clippy 干净。
 - 环境：Windows x64、Rust 1.98.1 MSVC（x86_64-pc-windows-msvc）、Python 3.12、PowerShell；运行 wbash/驱动前设置 TEMP/TMP/TMPDIR 到 target/tmp。固定 CentOS 参考缓存/归档位置与完整命令见 START_handoff.md 第 3、4 节。
 - Linux_test.txt 若在项目外存在，是用户维护的测试环境信息，只有只读权限；严禁修改、移动、发送、复制或泄露其中凭据与禁止项。项目根目录当前没有该文件。
 
@@ -221,5 +220,5 @@ python .\scripts\centos-reference.py `
 - 沙箱当前为 danger-full-access、审批禁用；不要设置 sandbox_permissions。遇到构建/权限问题按 START_handoff.md 第 7 节常见坑处理。
 
 最终目标：
-把 wbash 推进为完整可靠的 CentOS Bash 4.4.20-2.el8 兼容 Windows 原生 Shell：从 48/79 已登记组继续推进剩余组与共享能力（选项行为引擎、动态描述符、函数规范化打印、nameref、coproc/jobs/trap 等），保持 114 个发布入口与现有验收基线不退化，同时持续完善已有命令并严格更新唯一权威文档 START_handoff.md。接手后先复现基线，再从用户指定目标或 START_handoff.md 第 6.2/6.3 节候选开始实施。
+把 wbash 推进为完整可靠的 CentOS Bash 4.4.20-2.el8 兼容 Windows 原生 Shell。从 49/79 已登记组继续推进剩余组与共享能力（选项行为引擎、动态描述符、函数规范化打印、nameref、coproc/jobs/trap 等），保持 114 个发布入口与现有验收基线，持续完善已有命令并更新唯一权威文档 START_handoff.md。接手后先复现基线，再从用户指定目标或 START_handoff.md 第 6.2/6.3 节候选开始实施。
 ```

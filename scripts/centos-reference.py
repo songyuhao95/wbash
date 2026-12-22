@@ -4148,6 +4148,7 @@ def upstream_bash_tests(archive_path):
         ],
         "ifs": ["ifs.tests", "ifs.right"],
         "input-test": ["input-line.sh", "input-line.sub", "input.right"],
+        "lastpipe": ["lastpipe.tests", "lastpipe.right", "lastpipe1.sub", "lastpipe2.sub"],
         "parser": ["parser.tests", "parser.right", "parser1.sub"],
         "printf": [
             "run-printf",
@@ -4446,6 +4447,14 @@ expr() {
     )
     windows_printf_files = dict(fixtures["printf"])
     windows_printf_files["printf3.sub"] = printf3
+    windows_lastpipe_files = dict(fixtures["lastpipe"])
+    windows_lastpipe_files["lastpipe.tests"] = fixtures["lastpipe"]["lastpipe.tests"].replace(
+        b"\tbintrue=true\n", b"\tbintrue=./lastpipe-true\n",
+    ).replace(
+        b"\tbinfalse=true\n", b"\tbinfalse=./lastpipe-false\n",
+    )
+    windows_lastpipe_files["lastpipe-true"] = b"exit 0\n"
+    windows_lastpipe_files["lastpipe-false"] = b"exit 1\n"
     fixtures["read"]["read.tests"] = fixtures["read"]["read.tests"].replace(
         b"/tmp/IN", b"./read-IN"
     )
@@ -4662,6 +4671,7 @@ zecho() {
             presence={f"{group}.output": group == "array"},
             environment={
                 "THIS_SH": "bash", "BASH_TSTOUT": f"{group}.output",
+                **({"TMPDIR": "."} if group == "lastpipe" else {}),
                 **({"BASH_ENV": "./array-helper"} if group == "array" else {}),
                 **({"BASH_ENV": "./assoc-helper"} if group == "assoc" else {}),
                 **({"BASH_ENV": "./gnu-helper"} if group in helper_groups else {}),
@@ -4689,6 +4699,7 @@ zecho() {
                 else windows_globstar_files if group == "globstar"
                 else windows_glob_test_files if group == "glob-test"
                 else windows_printf_files if group == "printf"
+                else windows_lastpipe_files if group == "lastpipe"
                 else None
             ),
             windows_environment={

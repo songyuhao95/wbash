@@ -1346,6 +1346,24 @@ impl ShellState {
         Ok(())
     }
 
+    pub(crate) fn update_pipeline_status(&mut self, statuses: impl IntoIterator<Item = i32>) {
+        let name = "PIPESTATUS";
+        let scope = self.variable_scope(name);
+        let new_binding = self.binding_at(scope, name).is_none();
+        let binding = self.binding_mut_at(scope, name);
+        if new_binding && binding.scalar.is_none() {
+            binding.indexed = Some(BTreeMap::new());
+        }
+        if let Some(values) = &mut binding.indexed {
+            *values = statuses
+                .into_iter()
+                .enumerate()
+                .map(|(index, status)| (index, status.to_string()))
+                .collect();
+            binding.array_assigned = true;
+        }
+    }
+
     pub(crate) fn assign_array(
         &mut self,
         name: &str,
@@ -3205,7 +3223,7 @@ impl ShellState {
             .is_some_and(|(_, default)| *default)
     }
 
-    fn set_option_enabled(&self, name: &str) -> bool {
+    pub(crate) fn set_option_enabled(&self, name: &str) -> bool {
         match name {
             "nounset" => return self.nounset,
             "allexport" => return self.allexport,
@@ -4885,7 +4903,7 @@ fn set(
                 if option[1..].is_empty()
                     || !option[1..]
                         .bytes()
-                        .all(|letter| matches!(letter, b'u' | b'a' | b'H' | b'f' | b'r'))
+                        .all(|letter| matches!(letter, b'u' | b'a' | b'H' | b'f' | b'r' | b'm'))
                 {
                     write_set_diagnostic(
                         errors,
@@ -4901,6 +4919,9 @@ fn set(
                         b'f' => state.noglob = true,
                         b'H' => {}
                         b'r' => enable_restricted(state),
+                        b'm' => {
+                            state.set_options.insert("monitor".to_owned(), true);
+                        }
                         _ => unreachable!(),
                     }
                 }
@@ -4921,7 +4942,7 @@ fn set(
                 if option[1..].is_empty()
                     || !option[1..]
                         .bytes()
-                        .all(|letter| matches!(letter, b'u' | b'a' | b'H' | b'f'))
+                        .all(|letter| matches!(letter, b'u' | b'a' | b'H' | b'f' | b'm'))
                 {
                     write_set_diagnostic(
                         errors,
@@ -4936,6 +4957,9 @@ fn set(
                         b'a' => state.allexport = false,
                         b'f' => state.noglob = false,
                         b'H' => {}
+                        b'm' => {
+                            state.set_options.insert("monitor".to_owned(), false);
+                        }
                         _ => unreachable!(),
                     }
                 }

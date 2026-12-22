@@ -5885,6 +5885,20 @@ true && printf 'and\n'
 echo ! true
 if ! false; then printf 'if-negated\n'; fi
 type -t : true false
+false | true; printf 'default:%s:%s\n' "$?" "${PIPESTATUS[*]}"
+set -o pipefail
+(exit 7) | (exit 3) | true; printf 'pipefail:%s:%s\n' "$?" "${PIPESTATUS[*]}"
+! false | true; printf 'negated:%s:%s\n' "$?" "${PIPESTATUS[*]}"
+shopt -s lastpipe
+set -m
+printf 'worker\n' | read value
+printf 'monitor:<%s>\n' "$value"
+set +m
+printf 'parent\n' | read value
+printf 'lastpipe:%s:%s:%s\n' "$value" "$?" "${PIPESTATUS[*]}"
+(exit 7) | set +o pipefail; printf 'disable:%s:%s\n' "$?" "${PIPESTATUS[*]}"
+(exit 5) | set -o pipefail; printf 'enable:%s:%s\n' "$?" "${PIPESTATUS[*]}"
+( (exit 9) | exit 0 ); printf 'exit:%s:%s\n' "$?" "${PIPESTATUS[*]}"
 "#,
         ])
         .output()
@@ -5892,9 +5906,28 @@ type -t : true false
     assert!(result.status.success(), "{result:?}");
     assert_eq!(
         result.stdout,
-        b"colon:0\ntrue:0\nfalse:1\nnot-true:1\nnot-false:0\nor\nand\npipeline:1\n! true\nif-negated\nbuiltin\nbuiltin\nbuiltin\n"
+        b"colon:0\ntrue:0\nfalse:1\nnot-true:1\nnot-false:0\nor\nand\npipeline:1\n\
+          ! true\nif-negated\nbuiltin\nbuiltin\nbuiltin\n\
+          default:0:1 0\npipefail:3:7 3 0\nnegated:0:1 0\nmonitor:<>\n\
+          lastpipe:parent:0:0 0\ndisable:7:7 0\nenable:0:5 0\nexit:0:0\n"
     );
     assert!(result.stderr.is_empty(), "{result:?}");
+
+    let inherited = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .env("PIPESTATUS", "inherited")
+        .args([
+            "-c",
+            r#"false | true
+printf 'scalar:%s\n' "$PIPESTATUS"
+unset PIPESTATUS
+false | true
+printf 'array:%s\n' "${PIPESTATUS[*]}""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(inherited.status.success(), "{inherited:?}");
+    assert_eq!(inherited.stdout, b"scalar:inherited\narray:1 0\n");
+    assert!(inherited.stderr.is_empty(), "{inherited:?}");
 }
 
 #[test]

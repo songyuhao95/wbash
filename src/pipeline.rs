@@ -1156,12 +1156,12 @@ fn run_sequence_at(
                 }
             }
         } else {
-            run_pipeline(stages, session, inherited)
+            run_pipeline(stages, inverted, session, inherited)
         };
         if let Some(result) = result {
             session.status = if let Some(status) = session.unbound_status {
                 status
-            } else if inverted {
+            } else if inverted && !session.exit_requested && !session.return_requested {
                 i32::from(result == 0)
             } else {
                 result
@@ -1653,6 +1653,12 @@ fn find_exec(program: &str, arguments: &[OsString]) -> bool {
 
 impl<'a> Session<'a> {
     fn new(status: i32, state: &'a mut ShellState, mode: RunMode, loop_depth: usize) -> Self {
+        if mode == RunMode::Interactive {
+            state
+                .set_options
+                .entry("monitor".to_owned())
+                .or_insert(true);
+        }
         if mode == RunMode::Interactive
             && !state.shopt.contains("expand_aliases")
             && !state.disabled_shopt.contains("expand_aliases")
@@ -2318,25 +2324,10 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
 
 fn run_pipeline(
     mut stages: Vec<Stage>,
+    inverted: bool,
     session: &mut Session,
     inherited: Option<&Streams>,
 ) -> Option<i32> {
-    if stages.len() == 1 {
-        let streams = match if session.exec_redirected {
-            session.exec_streams.try_clone()
-        } else if let Some(inherited) = inherited {
-            inherited.try_clone()
-        } else {
-            session.exec_streams.try_clone()
-        } {
-            Ok(streams) => streams,
-            Err(error) => {
-                eprintln!("wbash: cannot duplicate command streams: {error}");
-                return Some(1);
-            }
-        };
-        return start(stages.pop().unwrap(), streams, false, session).wait();
-    }
     let base = if session.exec_redirected {
         session.exec_streams.try_clone()
     } else if let Some(inherited) = inherited {
@@ -2344,15 +2335,50 @@ fn run_pipeline(
     } else {
         session.exec_streams.try_clone()
     };
+    if stages.len() == 1 {
+        let streams = match base {
+            Ok(streams) => streams,
+            Err(error) => {
+                eprintln!("wbash: cannot duplicate command streams: {error}");
+                session.state.update_pipeline_status([1]);
+                return Some(1);
+            }
+        };
+        let stage = stages.pop().unwrap();
+        let test = matches!(
+            stage.compound,
+            Some(shell::CompoundCommand::Arithmetic(_) | shell::CompoundCommand::Conditional(_))
+        );
+        let records_status = test
+            || matches!(
+                stage.compound,
+                None | Some(shell::CompoundCommand::Subshell { .. })
+            );
+        let status = start(stage, streams, false, session).wait()?;
+        if records_status {
+            session.state.update_pipeline_status([if test && inverted {
+                i32::from(status == 0)
+            } else {
+                status
+            }]);
+        }
+        return Some(status);
+    }
     let streams = match base.and_then(|base| pipe_streams(stages.len(), Some(&base))) {
         Ok(streams) => streams,
         Err(error) => {
             eprintln!("wbash: cannot create pipe: {error}");
+            session.state.update_pipeline_status([1]);
             return Some(1);
         }
     };
+    let pipefail = session.state.set_option_enabled("pipefail");
+    let lastpipe =
+        session.state.shopt_enabled("lastpipe") && !session.state.set_option_enabled("monitor");
     let mut results = Vec::with_capacity(stages.len());
-    for (mut stage, streams) in stages.into_iter().zip(streams).rev() {
+    let mut stages = stages.into_iter().zip(streams);
+    let last_stage = lastpipe.then(|| stages.next_back().unwrap());
+    for (mut stage, streams) in stages.rev() {
         if children::interrupted() {
             return None;
         }
@@ -2400,12 +2426,41 @@ fn run_pipeline(
             result
         });
     }
-    let mut results = results.into_iter().rev();
-    let last = results.next_back().unwrap();
-    for result in results {
-        result.wait()?;
+    let last = if let Some((stage, streams)) = last_stage {
+        if children::interrupted() {
+            return None;
+        }
+        let exec_redirected = std::mem::take(&mut session.exec_redirected);
+        let saved_input = session.exec_streams.input.take();
+        let result = start(stage, streams, false, session);
+        session.exec_streams.input = saved_input;
+        session.exec_redirected |= exec_redirected;
+        Some(result)
+    } else {
+        None
+    };
+    let statuses = results
+        .into_iter()
+        .rev()
+        .chain(last)
+        .map(StageResult::wait)
+        .collect::<Option<Vec<_>>>()?;
+    let last_status = *statuses.last().unwrap();
+    if session.exit_requested || session.return_requested {
+        return Some(last_status);
     }
-    last.wait()
+    let status = if pipefail {
+        statuses
+            .iter()
+            .rev()
+            .copied()
+            .find(|status| *status != 0)
+            .unwrap_or(0)
+    } else {
+        last_status
+    };
+    session.state.update_pipeline_status(statuses);
+    Some(status)
 }
 
 fn pipe_streams(count: usize, inherited: Option<&Streams>) -> io::Result<Vec<Streams>> {
