@@ -407,6 +407,8 @@ pub struct ShellState {
     #[serde(skip)]
     pub(crate) background_jobs: Vec<BackgroundJob>,
     #[serde(skip)]
+    pub(crate) descriptors: BTreeMap<u32, std::fs::File>,
+    #[serde(skip)]
     pub(crate) next_job_id: usize,
     #[serde(skip)]
     pub(crate) random_seed: Cell<i64>,

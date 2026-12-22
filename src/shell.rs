@@ -1977,11 +1977,28 @@ impl Stage {
             || self.words.iter().any(Word::needs_expansion_worker)
             || !self.array_assignments.is_empty()
             || self.redirects.iter().any(|redirect| {
-                matches!(
-                    redirect,
-                    Redirect::File(_, _, paths)
-                        if paths.iter().any(Word::needs_expansion_worker)
-                ) || matches!(redirect, Redirect::HereString(_, word) if word.needs_expansion_worker())
+                let fd = match redirect {
+                    Redirect::File(fd, _, paths) => {
+                        if paths.iter().any(Word::needs_expansion_worker) {
+                            return true;
+                        }
+                        fd
+                    }
+                    Redirect::HereString(fd, word) => {
+                        if word.needs_expansion_worker() {
+                            return true;
+                        }
+                        fd
+                    }
+                    Redirect::Duplicate(fd, _, words) => {
+                        if words.iter().any(Word::needs_expansion_worker) {
+                            return true;
+                        }
+                        fd
+                    }
+                    Redirect::HereDocument(fd, _, _) => fd,
+                };
+                matches!(fd, RedirectFd::Variable(_))
             })
         {
             self.substitution_source = Some(source.to_owned());
@@ -1991,11 +2008,16 @@ impl Stage {
 
 #[derive(Clone)]
 pub enum Redirect {
-    File(u32, RedirectFile, Vec<Word>),
-    HereDocument(u32, String, bool),
-    HereString(u32, Word),
-    Duplicate(u32, u32),
-    Close(u32),
+    File(RedirectFd, RedirectFile, Vec<Word>),
+    HereDocument(RedirectFd, String, bool),
+    HereString(RedirectFd, Word),
+    Duplicate(RedirectFd, bool, Vec<Word>),
+}
+
+#[derive(Clone)]
+pub enum RedirectFd {
+    Number(u32),
+    Variable(String),
 }
 
 #[derive(Clone, Copy)]
@@ -2023,12 +2045,11 @@ enum Token {
         start: usize,
     },
     Reserved(ReservedWord, Range<usize>),
-    File(u32, RedirectFile),
-    Duplicate(u32, u32),
-    Close(u32),
-    HereDocumentStart(u32),
-    HereStringStart(u32),
-    HereDocument(u32, String, bool),
+    File(RedirectFd, RedirectFile),
+    Duplicate(RedirectFd, bool),
+    HereDocumentStart(RedirectFd),
+    HereStringStart(RedirectFd),
+    HereDocument(RedirectFd, String, bool),
     Operator(Range<usize>, Option<Condition>),
     Negate,
     ArithmeticCommand(String),
@@ -2257,7 +2278,11 @@ pub fn substitution_commands(
         && stage.words.is_empty()
         && matches!(
             stage.redirects.as_slice(),
-            [Redirect::File(0, RedirectFile::Input, _)]
+            [Redirect::File(
+                RedirectFd::Number(0),
+                RedirectFile::Input,
+                _
+            )]
         )
     {
         stage.words.push(Word::literal("cat"));
@@ -2725,8 +2750,14 @@ fn parse_tokens(
                     .redirects
                     .push(Redirect::HereDocument(fd, body, expand));
             }
-            Token::Duplicate(fd, target) => stage.redirects.push(Redirect::Duplicate(fd, target)),
-            Token::Close(fd) => stage.redirects.push(Redirect::Close(fd)),
+            Token::Duplicate(fd, output) => match tokens.next() {
+                Some(Token::Word(target)) => {
+                    stage
+                        .redirects
+                        .push(Redirect::Duplicate(fd, output, vec![target]))
+                }
+                _ => return Err("redirection requires a file descriptor"),
+            },
             Token::Operator(operator, next) => {
                 if stage.is_empty() {
                     return Err("expected a command before the operator");
@@ -2850,7 +2881,7 @@ fn expand_brace_sequences(mut commands: Vec<Pipeline>) -> Vec<Pipeline> {
                 *position = stage.words.len();
             }
             for redirect in &mut stage.redirects {
-                if let Redirect::File(_, _, paths) = redirect {
+                if let Redirect::File(_, _, paths) | Redirect::Duplicate(_, _, paths) = redirect {
                     *paths = std::mem::take(paths)
                         .into_iter()
                         .flat_map(Word::expand_brace_sequences)
@@ -3764,29 +3795,21 @@ enum LexMode {
     Prompt,
 }
 
-fn duplicate_target<I>(characters: &mut std::iter::Peekable<I>) -> Result<Option<u32>, &'static str>
-where
-    I: Iterator<Item = (usize, char)>,
-{
-    let delimiter =
-        |next: char| matches!(next, ' ' | '\t' | '\n' | ';' | '|' | '&' | '<' | '>' | ')');
-    if characters.next_if(|(_, next)| *next == '-').is_some() {
-        if characters.peek().is_some_and(|(_, next)| !delimiter(*next)) {
-            return Err("unsupported redirection descriptor duplication");
-        }
-        return Ok(None);
+fn redirect_variable_end(source: &str) -> Option<usize> {
+    let name_start = source.strip_prefix('{')?;
+    let name_len = name_start
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        .count();
+    if !valid_variable_name(&name_start[..name_len]) {
+        return None;
     }
-    let mut digits = String::new();
-    while let Some((_, next)) = characters.next_if(|(_, next)| next.is_ascii_digit()) {
-        digits.push(next);
+    let mut end = name_len + 1;
+    if source[end..].starts_with('[') {
+        end = array_subscript_end(source, end)?;
     }
-    if digits.is_empty() || characters.peek().is_some_and(|(_, next)| !delimiter(*next)) {
-        return Err("unsupported redirection descriptor duplication");
-    }
-    digits
-        .parse::<u32>()
-        .map(Some)
-        .map_err(|_| "unsupported redirection descriptor")
+    let suffix = source[end..].strip_prefix('}')?;
+    suffix.starts_with(['<', '>']).then_some(end + 1)
 }
 
 fn tokenize_in_mode(
@@ -4043,11 +4066,13 @@ fn tokenize_in_mode(
                 matches!(character, ' ' | '\t' | '\n')
                     || matches!(character, ';' | '|' | '&' | '<' | '>' | '(' | ')')
             });
-        let numbered = active_word
+        let descriptor = active_word
             && literal_word
+            && !aliases.redirect_target
             && next.is_some_and(|(_, character)| matches!(character, '<' | '>'))
-            && word.text.bytes().all(|byte| byte.is_ascii_digit());
-        if active_word && quote == Quote::Unquoted && boundary && !numbered && !array_key {
+            && (word.text.bytes().all(|byte| byte.is_ascii_digit())
+                || command_syntax && redirect_variable_end(&source[word_start..]).is_some());
+        if active_word && quote == Quote::Unquoted && boundary && !descriptor && !array_key {
             let name = if literal_word { word.text.as_str() } else { "" };
             let reserved = if !command_syntax || !literal_word || aliases.redirect_target {
                 None
@@ -4141,6 +4166,23 @@ fn tokenize_in_mode(
         if !active_word {
             word_start = position;
             aliases.advance(position);
+        }
+        if command_syntax
+            && !active_word
+            && quote == Quote::Unquoted
+            && !aliases.redirect_target
+            && let Some(length) = redirect_variable_end(&source[position..])
+        {
+            let end = position + length;
+            word.text.push_str(&source[position..end]);
+            active_word = true;
+            while characters
+                .peek()
+                .is_some_and(|(position, _)| *position < end)
+            {
+                characters.next();
+            }
+            continue;
         }
         match (quote, character) {
             (
@@ -4267,25 +4309,28 @@ fn tokenize_in_mode(
                 }
             }
             (Quote::Unquoted, '<' | '>') => {
-                let fd = if numbered {
-                    std::mem::take(&mut word)
-                        .text
-                        .parse::<u32>()
-                        .map_err(|_| "unsupported redirection descriptor")?
-                } else if character == '>' {
-                    1
+                let fd = if descriptor {
+                    let text = std::mem::take(&mut word).text;
+                    if let Some(name) = text
+                        .strip_prefix('{')
+                        .and_then(|name| name.strip_suffix('}'))
+                    {
+                        RedirectFd::Variable(name.to_owned())
+                    } else {
+                        RedirectFd::Number(
+                            text.parse()
+                                .map_err(|_| "unsupported redirection descriptor")?,
+                        )
+                    }
                 } else {
-                    0
+                    RedirectFd::Number(u32::from(character == '>'))
                 };
                 active_word = false;
                 literal_word = true;
                 let token = match (character, characters.peek().map(|(_, next)| *next)) {
                     ('>' | '<', Some('&')) => {
                         characters.next();
-                        match duplicate_target(&mut characters)? {
-                            Some(target) => Token::Duplicate(fd, target),
-                            None => Token::Close(fd),
-                        }
+                        Token::Duplicate(fd, character == '>')
                     }
                     ('>', Some('>')) => {
                         characters.next();
@@ -4307,7 +4352,10 @@ fn tokenize_in_mode(
                 };
                 aliases.redirect_target = matches!(
                     token,
-                    Token::File(_, _) | Token::HereDocumentStart(_) | Token::HereStringStart(_)
+                    Token::File(_, _)
+                        | Token::Duplicate(_, _)
+                        | Token::HereDocumentStart(_)
+                        | Token::HereStringStart(_)
                 );
                 aliases.expand_next = false;
                 tokens.push(token);

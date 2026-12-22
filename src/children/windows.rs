@@ -1,4 +1,6 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io;
 use std::mem::{size_of, size_of_val};
@@ -10,9 +12,10 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+    INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
 use windows_sys::Win32::System::Console::{
     CTRL_BREAK_EVENT, CTRL_C_EVENT, GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
     STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
@@ -34,6 +37,46 @@ use windows_sys::Win32::System::Threading::{
 };
 
 static INTERRUPT: OnceLock<OwnedHandle> = OnceLock::new();
+const DESCRIPTORS_PREFIX: &str = "--wbash-inherited-descriptors=";
+
+pub fn take_inherited_descriptors(
+    arguments: &mut Vec<OsString>,
+) -> io::Result<BTreeMap<u32, File>> {
+    let Some(mapping) = arguments
+        .first()
+        .and_then(|argument| argument.to_str()?.strip_prefix(DESCRIPTORS_PREFIX))
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let standard = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+        .map(|id| unsafe { GetStdHandle(id) });
+    let mut handles = BTreeSet::new();
+    let mut descriptors = BTreeMap::new();
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid inherited descriptor");
+    for entry in mapping.split(',').filter(|entry| !entry.is_empty()) {
+        let (fd, handle) = entry.split_once(':').ok_or_else(invalid)?;
+        let fd = fd.parse::<u32>().map_err(|_| invalid())?;
+        let value = handle.parse::<usize>().map_err(|_| invalid())?;
+        let handle = value as HANDLE;
+        let mut flags = 0;
+        if fd < 3
+            || descriptors.contains_key(&fd)
+            || standard.contains(&handle)
+            || !handles.insert(value)
+            || unsafe { GetHandleInformation(handle, &mut flags) } == 0
+            || flags != HANDLE_FLAG_INHERIT
+            || unsafe { GetFileType(handle) } == FILE_TYPE_UNKNOWN
+        {
+            return Err(invalid());
+        }
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        descriptors.insert(fd, File::from(owned(handle)?));
+    }
+    arguments.remove(0);
+    Ok(descriptors)
+}
 
 pub fn spawn_console(executable: &Path, arguments: &[OsString]) -> io::Result<()> {
     let application: Vec<_> = executable.as_os_str().encode_wide().chain([0]).collect();
@@ -146,14 +189,37 @@ impl Group {
         arguments: &[OsString],
         streams: [Option<&File>; 3],
     ) -> io::Result<Process> {
+        self.spawn_shell(executable, arguments, streams, &[])
+    }
+
+    pub fn spawn_shell(
+        &self,
+        executable: &Path,
+        arguments: &[OsString],
+        streams: [Option<&File>; 3],
+        descriptors: &[(u32, &File)],
+    ) -> io::Result<Process> {
         let handles = [
             duplicate_stream(streams[0], STD_INPUT_HANDLE)?,
             duplicate_stream(streams[1], STD_OUTPUT_HANDLE)?,
             duplicate_stream(streams[2], STD_ERROR_HANDLE)?,
         ];
         let raw = handles.each_ref().map(AsRawHandle::as_raw_handle);
+        let mut inherited = raw.to_vec();
+        let mut extra_handles = Vec::with_capacity(descriptors.len());
+        let mut mapping = DESCRIPTORS_PREFIX.to_owned();
+        for (index, (fd, file)) in descriptors.iter().enumerate() {
+            let handle = duplicate_inheritable(file.as_raw_handle())?;
+            let value = handle.as_raw_handle();
+            if index != 0 {
+                mapping.push(',');
+            }
+            write!(mapping, "{fd}:{}", value as usize).unwrap();
+            inherited.push(value);
+            extra_handles.push(handle);
+        }
         let mut attributes = Attributes::new()?;
-        attributes.inherit(&raw)?;
+        attributes.inherit(&inherited)?;
 
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -166,7 +232,14 @@ impl Group {
         startup.lpAttributeList = attributes.raw();
 
         let application: Vec<_> = executable.as_os_str().encode_wide().chain([0]).collect();
-        let mut line = command_line(executable.as_os_str(), arguments)?;
+        let mut line = if descriptors.is_empty() {
+            command_line(executable.as_os_str(), arguments)?
+        } else {
+            let operands = std::iter::once(OsString::from(mapping))
+                .chain(arguments.iter().cloned())
+                .collect::<Vec<_>>();
+            command_line(executable.as_os_str(), &operands)?
+        };
         let mut info = PROCESS_INFORMATION::default();
         let flags = CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | EXTENDED_STARTUPINFO_PRESENT;
         if unsafe {
@@ -327,6 +400,10 @@ fn duplicate_stream(file: Option<&File>, standard: u32) -> io::Result<OwnedHandl
     } else {
         source
     };
+    duplicate_inheritable(source)
+}
+
+fn duplicate_inheritable(source: HANDLE) -> io::Result<OwnedHandle> {
     let process = unsafe { GetCurrentProcess() };
     let mut duplicate = null_mut();
     if unsafe {

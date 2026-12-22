@@ -104,6 +104,92 @@ fn redirections_replace_and_duplicate_descriptors_left_to_right() {
 }
 
 #[test]
+fn variable_descriptors_reserve_reuse_and_close_slots() {
+    let fixture = Fixture::new();
+    let result = fixture.shell(concat!(
+        "exec 10>reserved; : {fd}>output; printf '%s\n' \"$fd\"; ",
+        "printf 'first\n' >&\"$fd\"; : {fd}>&-; printf 'second\n' >&$fd; ",
+        "exec {fd}>&-; exec {reused}>>output; printf '%s\n' \"$reused\"; ",
+        "printf 'third\n' >&$reused; exec {reused}>&-; cat output"
+    ));
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(result.stdout, b"11\n11\nfirst\nsecond\nthird\n");
+
+    let result = fixture.shell("exec {fd}>closed; exec {fd}>&-; echo wrong >&$fd");
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Bad file descriptor"));
+}
+
+#[test]
+fn exec_only_preserves_explicit_descriptor_changes_and_failed_allocation_releases_slot() {
+    let fixture = Fixture::new();
+    let result = fixture.shell(concat!(
+        "readonly locked=42; exec {locked}>locked; ",
+        "exec {fd}>output; echo \"$fd\"; ",
+        "{ exec 4>&$fd; echo temporary >&3; } 3>temporary; ",
+        "echo leaked >&3; echo persistent >&4; cat temporary output"
+    ));
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"10\ntemporary\npersistent\n");
+    let errors = String::from_utf8(result.stderr).unwrap();
+    assert!(errors.contains("locked: readonly variable"), "{errors}");
+    assert!(
+        errors.contains("locked: cannot assign fd to variable"),
+        "{errors}"
+    );
+    assert!(errors.contains("3: Bad file descriptor"), "{errors}");
+}
+
+#[test]
+fn variable_descriptors_move_array_elements_and_supply_compound_input() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("input"), b"one\ntwo\n").unwrap();
+    let result = fixture.shell(concat!(
+        "open() { exec {source[0]}<input; }; open; ",
+        "read -r -u \"${source[0]}\" first; exec {moved}<&${source[0]}-; ",
+        "read -r second <&\"$moved\"; exec {moved}<&-; ",
+        "printf '%s\n' \"$first $second\"; ",
+        "while read -r -u \"$fd\" line; do echo \"$line\"; done {fd}<input"
+    ));
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(result.stdout, b"one two\none\ntwo\n");
+}
+
+#[test]
+fn variable_descriptors_follow_shell_workers_and_share_offsets() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("input"), b"one\ntwo\nthree\n").unwrap();
+    fs::write(fixture.0.join("child.sh"), b"printf 'script\n' >&\"$1\"\n").unwrap();
+    let result = fixture.shell(concat!(
+        "exec {input}<input {output}>output; ",
+        "(read -r -u \"$input\" first; echo \"$first\" >&$output); ",
+        "second=$(read -r -u \"$input\" line; echo \"$line\"); ",
+        ": | read -r -u \"$input\" || exit 1; ",
+        "if read -r -u \"$input\" rest; then exit 2; fi; ",
+        "printf '%s\n' \"$second\" >&$output | cat; ",
+        "echo background >&$output & wait $!; ",
+        "./child.sh \"$output\"; ",
+        "(echo closed >&$output) {output}>&- 2>errors; ",
+        "(echo temporary >&3) 3>temporary; ",
+        "echo parent >&$output; cat output temporary"
+    ));
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"one\ntwo\nbackground\nscript\nparent\ntemporary\n"
+    );
+    assert!(
+        fs::read_to_string(fixture.0.join("errors"))
+            .unwrap()
+            .contains("Bad file descriptor")
+    );
+}
+
+#[test]
 fn pipeline_status_cwd_and_early_read_end_are_isolated() {
     let fixture = Fixture::new();
     fs::create_dir(fixture.0.join("child")).unwrap();

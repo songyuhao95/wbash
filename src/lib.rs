@@ -86,7 +86,18 @@ fn run(test_driver: bool) -> i32 {
     let executable = env::current_exe()
         .ok()
         .or_else(|| argv_zero.as_ref().map(Into::into));
-    let arguments: Vec<_> = arguments.collect();
+    #[allow(unused_mut)]
+    let mut arguments: Vec<_> = arguments.collect();
+    #[cfg(windows)]
+    let descriptors = match children::take_inherited_descriptors(&mut arguments) {
+        Ok(descriptors) => descriptors,
+        Err(error) => {
+            eprintln!("wbash: cannot load inherited descriptors: {error}");
+            return 2;
+        }
+    };
+    #[cfg(not(windows))]
+    let descriptors = Default::default();
     if let [flag, command, operands @ ..] = arguments.as_slice()
         && flag == pipeline::BUILTIN_FLAG
     {
@@ -107,7 +118,7 @@ fn run(test_driver: bool) -> i32 {
             .to_str()
             .filter(|program| session_builtin_required(program, operands))
     {
-        return with_state(snapshot, |state| {
+        return with_state(snapshot, descriptors, |state| {
             pipeline::run_session_builtin_worker(program, operands, state)
         });
     }
@@ -127,7 +138,7 @@ fn run(test_driver: bool) -> i32 {
         let Some(loop_depth) = loop_depth.to_str().and_then(|value| value.parse().ok()) else {
             return 2;
         };
-        return with_state(snapshot, |state| {
+        return with_state(snapshot, descriptors, |state| {
             pipeline::run_source_worker(operands, status, loop_depth, expand_aliases == "1", state)
         });
     }
@@ -171,7 +182,7 @@ fn run(test_driver: bool) -> i32 {
                 _ => return 2,
             }
         };
-        return with_state(snapshot, |state| {
+        return with_state(snapshot, descriptors, |state| {
             source.to_str().map_or(2, |source| {
                 if !state.set_option_enabled("errtrace") {
                     state.traps.remove("ERR");
@@ -254,7 +265,7 @@ fn run(test_driver: bool) -> i32 {
             execute_noninteractive(source, &mut state, true, None)
         }
         InvocationMode::Script(script, parameters) => {
-            run_script(&invocation.options, script, parameters)
+            run_script(&invocation.options, script, parameters, descriptors)
         }
     }
 }
@@ -449,7 +460,12 @@ fn resolve_script_path(script: &OsStr) -> std::path::PathBuf {
     path
 }
 
-fn run_script(options: &InvocationOptions, script: &OsStr, parameters: &[OsString]) -> i32 {
+fn run_script(
+    options: &InvocationOptions,
+    script: &OsStr,
+    parameters: &[OsString],
+    descriptors: std::collections::BTreeMap<u32, std::fs::File>,
+) -> i32 {
     let path = resolve_script_path(script);
     let source = std::fs::metadata(&path).and_then(|metadata| {
         if metadata.is_dir() {
@@ -460,6 +476,7 @@ fn run_script(options: &InvocationOptions, script: &OsStr, parameters: &[OsStrin
     match source {
         Ok(source) => {
             let mut state = options.state(Invocation::new(script, parameters));
+            state.descriptors = descriptors;
             execute_noninteractive(&source, &mut state, false, Some(script))
         }
         Err(error) => {
@@ -488,9 +505,16 @@ fn execute_noninteractive(
     interactive::execute_noninteractive(source, state, command_string)
 }
 
-fn with_state(snapshot: &OsStr, run: impl FnOnce(&mut ShellState) -> i32) -> i32 {
+fn with_state(
+    snapshot: &OsStr,
+    descriptors: std::collections::BTreeMap<u32, std::fs::File>,
+    run: impl FnOnce(&mut ShellState) -> i32,
+) -> i32 {
     match ShellState::from_snapshot(snapshot) {
-        Ok(mut state) => run(&mut state),
+        Ok(mut state) => {
+            state.descriptors = descriptors;
+            run(&mut state)
+        }
         Err(error) => {
             eprintln!("wbash: cannot load shell state: {error}");
             1

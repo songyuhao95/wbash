@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
@@ -12,7 +12,7 @@ use crate::children::{self, Group, Process};
 use crate::files::windows_path;
 use crate::shell::{
     self, CaseCommand, CaseTerminator, Condition, ConditionalCommand, ConditionalToken,
-    ExpansionContext, ForCommand, IfCommand, Pipeline, Redirect, RedirectFile, Stage,
+    ExpansionContext, ForCommand, IfCommand, Pipeline, Redirect, RedirectFd, RedirectFile, Stage,
     UnboundParameter, WhileCommand, Word,
 };
 use crate::shell_state::{
@@ -45,6 +45,50 @@ struct Streams {
     output: Option<File>,
     errors: Option<File>,
     extra: BTreeMap<u32, File>,
+    closed_extra: BTreeSet<u32>,
+    changed_standard: [bool; 3],
+    changed_extra: BTreeSet<u32>,
+}
+
+fn ambiguous_redirect(fd: &RedirectFd) -> io::Error {
+    io::Error::other(match fd {
+        RedirectFd::Number(_) => "ambiguous redirect".to_owned(),
+        RedirectFd::Variable(name) => format!("{name}: ambiguous redirect"),
+    })
+}
+
+enum DescriptorVariable<'a> {
+    Scalar(&'a str),
+    Indexed(&'a str, i64),
+    Associative(&'a str, String),
+}
+
+impl DescriptorVariable<'_> {
+    fn value(&self, state: &ShellState) -> Option<OsString> {
+        match self {
+            Self::Scalar(name) => state.variable(name),
+            Self::Indexed(name, index) => state.array_element(name, *index),
+            Self::Associative(name, key) => state.associative_array_element(name, key),
+        }
+    }
+
+    fn assign(&self, state: &mut ShellState, value: &str) -> io::Result<()> {
+        match self {
+            Self::Scalar(name) => state.assign(name, value),
+            Self::Indexed(name, index) => {
+                if state.assign_array_element(name, *index, value)? {
+                    Ok(())
+                } else {
+                    Err(io::Error::other(format!(
+                        "{name}[{index}]: bad array subscript"
+                    )))
+                }
+            }
+            Self::Associative(name, key) => {
+                state.assign_associative_element(name, key, value, false)
+            }
+        }
+    }
 }
 
 impl Streams {
@@ -58,6 +102,9 @@ impl Streams {
                 .iter()
                 .map(|(fd, file)| Ok((*fd, file.try_clone()?)))
                 .collect::<io::Result<_>>()?,
+            closed_extra: self.closed_extra.clone(),
+            changed_standard: [false; 3],
+            changed_extra: BTreeSet::new(),
         })
     }
 
@@ -81,25 +128,9 @@ impl Streams {
     ) -> io::Result<()> {
         match redirect {
             Redirect::File(fd, mode, words) => {
-                let mut paths = Vec::new();
-                for word in words {
-                    let word = session.resolve_word(word, false, substitution_status, self)?;
-                    paths.extend(session.expand_pathnames(word)?);
-                }
-                let [path] = paths.as_slice() else {
-                    return Err(io::Error::other("ambiguous redirect"));
-                };
-                let path = shell_text::to_native(path);
-                if session.state.restricted && !matches!(mode, RedirectFile::Input) {
-                    return Err(io::Error::other(RestrictedRedirectError(format!(
-                        "{}: restricted: cannot redirect output",
-                        path.to_string_lossy()
-                    ))));
-                }
-                let file = open_redirect(mode, &path).map_err(|error| {
-                    io::Error::other(format!("{}: {error}", path.to_string_lossy()))
-                })?;
-                self.install(fd, file);
+                let path = self.redirect_operand(&fd, words, session, substitution_status)?;
+                let file = Self::open(mode, &path, session)?;
+                self.install_redirect(fd, file, session, substitution_status)?;
             }
             Redirect::HereDocument(fd, body, expand) => {
                 let body = if expand {
@@ -113,7 +144,7 @@ impl Streams {
                 let mut file = tempfile::tempfile()?;
                 file.write_all(&shell_text::bytes(&body))?;
                 file.seek(SeekFrom::Start(0))?;
-                self.install(fd, file);
+                self.install_redirect(fd, file, session, substitution_status)?;
             }
             Redirect::HereString(fd, word) => {
                 let body = session.resolve_word(word, true, substitution_status, self)?;
@@ -121,41 +152,151 @@ impl Streams {
                 file.write_all(&shell_text::bytes(&body.text))?;
                 file.write_all(b"\n")?;
                 file.seek(SeekFrom::Start(0))?;
-                self.install(fd, file);
+                self.install_redirect(fd, file, session, substitution_status)?;
             }
-            Redirect::Duplicate(fd, target) => {
-                let file = match target {
-                    0 => match &self.input {
-                        Some(file) => file.try_clone()?,
-                        None => clone_input()?,
-                    },
-                    1 => match &self.output {
-                        Some(file) => file.try_clone()?,
-                        None => clone_output()?,
-                    },
-                    2 => match &self.errors {
-                        Some(file) => file.try_clone()?,
-                        None => clone_errors()?,
-                    },
-                    target => self
-                        .extra
-                        .get(&target)
-                        .ok_or_else(|| io::Error::other(format!("{target}: Bad file descriptor")))?
-                        .try_clone()?,
-                };
-                self.install(fd, file);
+            Redirect::Duplicate(fd, output, words) => {
+                let label = words
+                    .first()
+                    .map(|word| word.text.clone())
+                    .unwrap_or_default();
+                let operand = self.redirect_operand(&fd, words, session, substitution_status)?;
+                if operand == "-" {
+                    let fd = match fd {
+                        RedirectFd::Number(fd) => fd,
+                        RedirectFd::Variable(name) => session
+                            .descriptor_variable(&name, self, substitution_status)?
+                            .value(session.state)
+                            .and_then(|value| value.to_str()?.parse().ok())
+                            .ok_or_else(|| {
+                                io::Error::other(format!("{name}: ambiguous redirect"))
+                            })?,
+                    };
+                    self.close(fd)?;
+                    return Ok(());
+                }
+                let operand_text = operand.to_string_lossy();
+                let moved = operand_text.ends_with('-');
+                let target = operand_text.strip_suffix('-').unwrap_or(&operand_text);
+                if !target.is_empty() && target.bytes().all(|byte| byte.is_ascii_digit()) {
+                    let target = target
+                        .parse::<u32>()
+                        .map_err(|_| io::Error::other(format!("{label}: Bad file descriptor")))?;
+                    let file = self.duplicate(target, &label, session.state)?;
+                    self.install_redirect(fd, file, session, substitution_status)?;
+                    if moved {
+                        self.close(target)?;
+                    }
+                } else if output && matches!(fd, RedirectFd::Number(1)) {
+                    let file = Self::open(RedirectFile::Output, &operand, session)?;
+                    self.install(2, file.try_clone()?);
+                    self.install(1, file);
+                } else {
+                    return Err(ambiguous_redirect(&fd));
+                }
             }
-            Redirect::Close(fd) => self.close(fd)?,
+        }
+        Ok(())
+    }
+
+    fn redirect_operand(
+        &self,
+        fd: &RedirectFd,
+        words: Vec<Word>,
+        session: &mut Session<'_>,
+        substitution_status: &mut Option<i32>,
+    ) -> io::Result<OsString> {
+        let mut paths = Vec::new();
+        for word in words {
+            let word = session.resolve_word(word, false, substitution_status, self)?;
+            paths.extend(session.expand_pathnames(word)?);
+        }
+        if paths.len() != 1 {
+            return Err(ambiguous_redirect(fd));
+        }
+        Ok(paths.pop().unwrap())
+    }
+
+    fn open(mode: RedirectFile, path: &OsStr, session: &Session<'_>) -> io::Result<File> {
+        let path = shell_text::to_native(path);
+        if session.state.restricted && !matches!(mode, RedirectFile::Input) {
+            return Err(io::Error::other(RestrictedRedirectError(format!(
+                "{}: restricted: cannot redirect output",
+                path.to_string_lossy()
+            ))));
+        }
+        open_redirect(mode, &path)
+            .map_err(|error| io::Error::other(format!("{}: {error}", path.to_string_lossy())))
+    }
+
+    fn extra_file<'a>(&'a self, fd: u32, state: &'a ShellState) -> Option<&'a File> {
+        self.extra.get(&fd).or_else(|| {
+            if self.closed_extra.contains(&fd) {
+                None
+            } else {
+                state.descriptors.get(&fd)
+            }
+        })
+    }
+
+    fn duplicate(&self, fd: u32, label: &str, state: &ShellState) -> io::Result<File> {
+        match fd {
+            0 => self
+                .input
+                .as_ref()
+                .map_or_else(clone_input, File::try_clone),
+            1 => self
+                .output
+                .as_ref()
+                .map_or_else(clone_output, File::try_clone),
+            2 => self
+                .errors
+                .as_ref()
+                .map_or_else(clone_errors, File::try_clone),
+            _ => self
+                .extra_file(fd, state)
+                .ok_or_else(|| io::Error::other(format!("{label}: Bad file descriptor")))?
+                .try_clone(),
+        }
+    }
+
+    fn install_redirect(
+        &mut self,
+        fd: RedirectFd,
+        file: File,
+        session: &mut Session<'_>,
+        substitution_status: &mut Option<i32>,
+    ) -> io::Result<()> {
+        match fd {
+            RedirectFd::Number(fd) => self.install(fd, file),
+            RedirectFd::Variable(name) => {
+                let fd = (10..=i32::MAX as u32)
+                    .find(|fd| self.extra_file(*fd, session.state).is_none())
+                    .ok_or_else(|| io::Error::other("cannot allocate file descriptor"))?;
+                let variable = session.descriptor_variable(&name, self, substitution_status)?;
+                if let Err(error) = variable.assign(session.state, &fd.to_string()) {
+                    session.runtime_diagnostic(self, &error);
+                    return Err(io::Error::other(format!(
+                        "{name}: cannot assign fd to variable"
+                    )));
+                }
+                self.closed_extra.remove(&fd);
+                session.state.descriptors.insert(fd, file);
+            }
         }
         Ok(())
     }
 
     fn install(&mut self, fd: u32, file: File) {
+        if fd < 3 {
+            self.changed_standard[fd as usize] = true;
+        }
         match fd {
             0 => self.input = Some(file),
             1 => self.output = Some(file),
             2 => self.errors = Some(file),
             _ => {
+                self.changed_extra.insert(fd);
+                self.closed_extra.remove(&fd);
                 self.extra.insert(fd, file);
             }
         }
@@ -198,7 +339,9 @@ impl Streams {
             };
             self.install(fd, open_redirect(mode, OsStr::new("/dev/null"))?);
         } else {
+            self.changed_extra.insert(fd);
             self.extra.remove(&fd);
+            self.closed_extra.insert(fd);
         }
         Ok(())
     }
@@ -229,11 +372,27 @@ impl Streams {
     }
 
     fn session_builtin(
-        self,
+        mut self,
         program: &str,
         arguments: &[OsString],
         session: &mut Session<'_>,
     ) -> i32 {
+        let closed_extra = std::mem::take(&mut self.closed_extra);
+        for (fd, file) in &session.state.descriptors {
+            if !closed_extra.contains(fd)
+                && let std::collections::btree_map::Entry::Vacant(entry) = self.extra.entry(*fd)
+            {
+                match file.try_clone() {
+                    Ok(file) => {
+                        entry.insert(file);
+                    }
+                    Err(error) => {
+                        self.error(format_args!("cannot duplicate descriptor {fd}: {error}"));
+                        return 1;
+                    }
+                }
+            }
+        }
         // The read builtin must consume exactly the bytes it needs: stdio
         // buffering would steal input from child processes that share the
         // shell's standard input (bash reads fd 0 unbuffered as well).
@@ -302,7 +461,7 @@ impl Streams {
                 session
                     .state
                     .execute(arguments, input, input_is_terminal, output, diagnostics);
-            if let Some(message) = session.update_xtrace_fd(previous, extra) {
+            if let Some(message) = session.update_xtrace_fd(previous, extra, &closed_extra) {
                 let _ = writeln!(errors, "{message}");
             }
             match result {
@@ -1728,7 +1887,7 @@ impl<'a> Session<'a> {
         let xtrace_fd = state
             .variable("BASH_XTRACEFD")
             .and_then(|value| value.to_str()?.parse::<u32>().ok())
-            .filter(|fd| *fd < 3);
+            .filter(|fd| *fd < 3 || state.descriptors.contains_key(fd));
         Self {
             group: None,
             abort_sequence: false,
@@ -1839,6 +1998,24 @@ impl<'a> Session<'a> {
             streams,
         )
         .map(|word| word.text)
+    }
+
+    fn descriptor_variable<'name>(
+        &mut self,
+        name: &'name str,
+        streams: &Streams,
+        substitution_status: &mut Option<i32>,
+    ) -> io::Result<DescriptorVariable<'name>> {
+        let Some((array, index)) = shell::array_parameter(name) else {
+            return Ok(DescriptorVariable::Scalar(name));
+        };
+        if self.state.is_associative_array(array) {
+            let key = self.resolve_associative_key(index, substitution_status, streams)?;
+            Ok(DescriptorVariable::Associative(array, key))
+        } else {
+            let index = self.resolve_assignment_index(index, substitution_status, streams)?;
+            Ok(DescriptorVariable::Indexed(array, index))
+        }
     }
 
     fn assign_associative_initializer(
@@ -2026,6 +2203,7 @@ impl<'a> Session<'a> {
         &mut self,
         previous: Option<OsString>,
         extra: &BTreeMap<u32, File>,
+        closed_extra: &BTreeSet<u32>,
     ) -> Option<String> {
         let value = self.state.variable("BASH_XTRACEFD");
         if value == previous {
@@ -2033,15 +2211,23 @@ impl<'a> Session<'a> {
         }
         let Some(value) = value.as_deref().filter(|value| !value.is_empty()) else {
             if let Some(fd) = self.xtrace_fd.take() {
-                let _ = self.exec_streams.close(fd);
-                self.exec_redirected |= fd < 3;
+                if fd < 3 {
+                    let _ = self.exec_streams.close(fd);
+                    self.exec_redirected = true;
+                } else {
+                    self.state.descriptors.remove(&fd);
+                }
             }
             return None;
         };
         if let Some(fd) = value
             .to_str()
             .and_then(|value| value.trim_start().parse::<u32>().ok())
-            .filter(|fd| *fd < 3 || extra.contains_key(fd))
+            .filter(|fd| {
+                *fd < 3
+                    || extra.contains_key(fd)
+                    || !closed_extra.contains(fd) && self.state.descriptors.contains_key(fd)
+            })
         {
             self.xtrace_fd = Some(fd);
             None
@@ -2093,7 +2279,7 @@ impl<'a> Session<'a> {
                 }
             }
             Some(fd) if fd > 2 => {
-                if let Some(mut file) = streams.extra.get(&fd) {
+                if let Some(mut file) = streams.extra_file(fd, self.state) {
                     let _ = file.write_all(&line);
                 }
             }
@@ -2256,11 +2442,34 @@ impl<'a> Session<'a> {
         Ok(path)
     }
 
-    fn group(&mut self) -> io::Result<&Group> {
-        if self.group.is_none() {
-            self.group = Some(Group::new()?);
+    fn group(slot: &mut Option<Group>) -> io::Result<&Group> {
+        if slot.is_none() {
+            *slot = Some(Group::new()?);
         }
-        Ok(self.group.as_ref().unwrap())
+        Ok(slot.as_ref().unwrap())
+    }
+
+    fn spawn_shell(
+        &mut self,
+        executable: &Path,
+        arguments: &[OsString],
+        standard: [Option<&File>; 3],
+        redirects: Option<&Streams>,
+    ) -> io::Result<Process> {
+        let mut descriptors: BTreeMap<_, _> = self
+            .state
+            .descriptors
+            .iter()
+            .map(|(fd, file)| (*fd, file))
+            .collect();
+        if let Some(streams) = redirects {
+            for fd in &streams.closed_extra {
+                descriptors.remove(fd);
+            }
+            descriptors.extend(streams.extra.iter().map(|(fd, file)| (*fd, file)));
+        }
+        let descriptors: Vec<_> = descriptors.into_iter().collect();
+        Self::group(&mut self.group)?.spawn_shell(executable, arguments, standard, &descriptors)
     }
 
     fn start_background(&mut self, source: &str, inherited: Option<&Streams>) -> io::Result<()> {
@@ -2277,7 +2486,7 @@ impl<'a> Session<'a> {
             inherited.and_then(|streams| streams.output.as_ref()),
             inherited.and_then(|streams| streams.errors.as_ref()),
         ];
-        let process = self.group()?.spawn(
+        let process = self.spawn_shell(
             &executable,
             &[
                 STAGE_FLAG.into(),
@@ -2287,6 +2496,7 @@ impl<'a> Session<'a> {
                 loop_depth.into(),
             ],
             streams,
+            inherited,
         )?;
         let pid = process.id();
         self.state.next_job_id += 1;
@@ -2328,7 +2538,7 @@ impl<'a> Session<'a> {
         let first_line = self.line;
         let (mut reader, writer) = io::pipe()?;
         let writer = file_from_pipe(writer);
-        let mut child = self.group()?.spawn(
+        let mut child = self.spawn_shell(
             &executable,
             &[
                 SUBSTITUTION_FLAG.into(),
@@ -2343,6 +2553,7 @@ impl<'a> Session<'a> {
                 Some(&writer),
                 streams.errors.as_ref(),
             ],
+            Some(streams),
         )?;
         drop(writer);
         let (send, capture) = mpsc::channel();
@@ -2636,7 +2847,7 @@ fn run_pipeline(
                 EXPANSION_STAGE_FLAG
             };
             match std::env::current_exe().and_then(|exe| Ok((exe, session.snapshot()?))) {
-                Ok((executable, snapshot)) => spawn(
+                Ok((executable, snapshot)) => spawn_shell(
                     session,
                     &mut streams,
                     OsStr::new("pipeline stage"),
@@ -2697,50 +2908,21 @@ fn run_pipeline(
 
 fn pipe_streams(count: usize, inherited: Option<&Streams>) -> io::Result<Vec<Streams>> {
     let mut streams = Vec::with_capacity(count);
-    let mut input = inherited
-        .and_then(|streams| streams.input.as_ref())
-        .map(File::try_clone)
-        .transpose()?;
+    let mut pipe_input = None;
     for index in 0..count {
-        let extra = inherited
-            .map(|streams| {
-                streams
-                    .extra
-                    .iter()
-                    .map(|(fd, file)| Ok((*fd, file.try_clone()?)))
-                    .collect::<io::Result<BTreeMap<u32, File>>>()
-            })
+        let mut stage = inherited
+            .map(Streams::try_clone)
             .transpose()?
             .unwrap_or_default();
-        let output = if index + 1 < count {
+        if index != 0 {
+            stage.input = pipe_input.take();
+        }
+        if index + 1 < count {
             let (reader, writer) = io::pipe()?;
-            let output = Some(file_from_pipe(writer));
-            streams.push(Streams {
-                input: input.take(),
-                output,
-                errors: inherited
-                    .and_then(|streams| streams.errors.as_ref())
-                    .map(File::try_clone)
-                    .transpose()?,
-                extra,
-            });
-            input = Some(file_from_pipe(reader));
-            continue;
-        } else {
-            inherited
-                .and_then(|streams| streams.output.as_ref())
-                .map(File::try_clone)
-                .transpose()?
-        };
-        streams.push(Streams {
-            input: input.take(),
-            output,
-            errors: inherited
-                .and_then(|streams| streams.errors.as_ref())
-                .map(File::try_clone)
-                .transpose()?,
-            extra,
-        });
+            stage.output = Some(file_from_pipe(writer));
+            pipe_input = Some(file_from_pipe(reader));
+        }
+        streams.push(stage);
     }
 
     Ok(streams)
@@ -3042,7 +3224,7 @@ fn start(
                 Ok(result) => result,
                 Err(error) => return launch_failed(&mut streams, OsStr::new(name), error, 126),
             };
-        return spawn(
+        return spawn_shell(
             session,
             &mut streams,
             OsStr::new(name),
@@ -3093,7 +3275,7 @@ fn start(
                             let first_line = line.saturating_sub(stage.line - first_line);
                             operands.extend([name.into(), first_line.to_string().into()]);
                         }
-                        spawn(
+                        spawn_shell(
                             session,
                             &mut streams,
                             OsStr::new("subshell"),
@@ -3391,7 +3573,8 @@ fn start(
                     return StageResult::Status(1);
                 }
                 if let Some(previous) = previous
-                    && let Some(message) = session.update_xtrace_fd(previous, &streams.extra)
+                    && let Some(message) =
+                        session.update_xtrace_fd(previous, &streams.extra, &streams.closed_extra)
                 {
                     streams.diagnostic(format_args!("{message}"));
                 }
@@ -3914,7 +4097,7 @@ fn run_mapfile(
         operand = Some(arguments[index].clone());
         index += 1;
     }
-    if fd != 0 && !streams.extra.contains_key(&fd) {
+    if fd != 0 && streams.extra_file(fd, session.state).is_none() {
         streams.diagnostic(format_args!(
             "{program}: {fd}: invalid file descriptor: Bad file descriptor"
         ));
@@ -3952,7 +4135,10 @@ fn run_mapfile(
     let input = if fd == 0 {
         streams.input.as_ref().map(File::try_clone).transpose()
     } else {
-        streams.extra.get(&fd).map(File::try_clone).transpose()
+        streams
+            .extra_file(fd, session.state)
+            .map(File::try_clone)
+            .transpose()
     };
     let mut input = match input {
         Ok(input) => input,
@@ -4100,9 +4286,28 @@ fn execute_prepared(
                 (inner, operands)
             }
         }) else {
-            if let Ok(streams) = streams.try_clone() {
-                session.exec_streams = streams;
+            let [input, output, errors] = streams.changed_standard;
+            if input {
+                session.exec_streams.input = streams.input;
+            }
+            if output {
+                session.exec_streams.output = streams.output;
+            }
+            if errors {
+                session.exec_streams.errors = streams.errors;
+            }
+            if input || output || errors {
                 session.exec_redirected = true;
+            }
+            for fd in streams.changed_extra {
+                if let Some(file) = streams.extra.remove(&fd) {
+                    session.state.descriptors.insert(fd, file);
+                } else if streams.closed_extra.contains(&fd) {
+                    session.state.descriptors.remove(&fd);
+                    if session.xtrace_fd == Some(fd) {
+                        session.xtrace_fd = None;
+                    }
+                }
             }
             return StageResult::Status(0);
         };
@@ -4329,7 +4534,7 @@ fn execute_prepared(
         let mut operands = Vec::with_capacity(arguments.len() + 3);
         operands.extend([SESSION_BUILTIN_FLAG.into(), program.clone(), snapshot]);
         operands.extend_from_slice(arguments);
-        return spawn(session, &mut streams, program, &executable, &operands);
+        return spawn_shell(session, &mut streams, program, &executable, &operands);
     }
     let program = shell_text::to_native(program);
     let native_arguments: Vec<_> = arguments
@@ -4423,7 +4628,7 @@ fn execute_prepared(
                 // through unmodified instead of the resolved absolute path.
                 operands.push(program.to_os_string());
                 operands.extend_from_slice(arguments);
-                return spawn(session, &mut streams, program, &executable, &operands);
+                return spawn_shell(session, &mut streams, program, &executable, &operands);
             }
             Err(error) => {
                 if error.kind() == io::ErrorKind::NotFound {
@@ -4507,7 +4712,7 @@ fn spawn_source(
             .into(),
     ];
     operands.extend_from_slice(arguments);
-    spawn(session, streams, program, &executable, &operands)
+    spawn_shell(session, streams, program, &executable, &operands)
 }
 
 pub fn run_source_worker(
@@ -4656,10 +4861,27 @@ fn spawn(
         streams.output.as_ref(),
         streams.errors.as_ref(),
     ];
-    match session
-        .group()
+    match Session::group(&mut session.group)
         .and_then(|group| group.spawn(executable, arguments, stream_handles))
     {
+        Ok(child) => StageResult::Child(child),
+        Err(error) => launch_failed(streams, program, error, 126),
+    }
+}
+
+fn spawn_shell(
+    session: &mut Session,
+    streams: &mut Streams,
+    program: &OsStr,
+    executable: &Path,
+    arguments: &[OsString],
+) -> StageResult {
+    let standard = [
+        streams.input.as_ref(),
+        streams.output.as_ref(),
+        streams.errors.as_ref(),
+    ];
+    match session.spawn_shell(executable, arguments, standard, Some(streams)) {
         Ok(child) => StageResult::Child(child),
         Err(error) => launch_failed(streams, program, error, 126),
     }

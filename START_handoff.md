@@ -16,12 +16,12 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 `ERR` trap、`errtrace` 和 GNU `trap2.sub` 纳入固定矩阵后的验收结果。
+本表记录动态描述符及其跨 Shell 子进程继承后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **366 通过 / 0 失败** |
+| Windows x64 release 串行测试 | **370 通过 / 0 失败** |
 | 固定 CentOS 全量差分矩阵 | **865 / 866 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **51 组已登记，全部通过，剩余 28 组** |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **118 / 118 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `e4515087c1148649b41a4306f7fca38dab2ed7d101369f129c4156aa78d189f2` |
+| 最后一次发布包 SHA-256 | `2bb68d96f8655ce412c31c97122d281f5657bef7fcb3f7965842ce6f2b16efca` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -163,7 +163,7 @@ python .\scripts\centos-reference.py `
 - 大特性（17）包括 `builtins`、`comsub-posix`、`coproc`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`jobs`、`nameref`、`new-exp`、`posixpipe`、`trap`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
-1. **非 0/1/2 描述符与动态 fd**：数字描述符 3<、3>、N>&M 已有支持且 `mapfile` 通过；`{fd}>` 动态分配、向外部子进程传递 extra fd、`exec {v}>&-` 等仍不完整，阻塞 `redir`/`vredir`/`coproc`/`new-exp`。
+1. **非 0/1/2 描述符与动态 fd**：支持数字描述符、`{fd}` 分配、复制、移动和关闭，支持数组元素及 `read -u`、`mapfile`。Shell 子进程通过显式继承的 Win32 句柄恢复描述符，覆盖子 Shell、命令替换、管道、后台任务和脚本。原生 Windows 程序没有 POSIX fd 编号映射。`varredir_close`、完整诊断及描述符上限仍待完善。GNU `vredir` 试跑尚有函数打印、行号和上限差异，未登记。
 2. **Shell 选项行为引擎**支持 `set -e`、`set -o errexit`、`wbash -ce` 和 `set -euo pipefail`。失败退出遵循 `if`/`while`/`until` 的条件、`&&`/`||` 的短路判断和 `!` 的例外规则，子 Shell 和命令替换按各自执行上下文处理。`inherit_errexit` 和 POSIX 模式可让命令替换继承 `-e`。前台管道按阶段记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，结束后恢复管道输入。`set -x`、`set -o xtrace` 和 `wbash -x` 支持输出展开后的命令、赋值、算术、条件和循环跟踪。跟踪默认写入标准错误。`PS4` 可引用 Shell 变量，命令替换与 `eval` 按嵌套层级重复前缀首字符。`BASH_XTRACEFD` 可将跟踪导向脚本中由 `exec` 持久打开的描述符，取消变量会关闭它并恢复默认跟踪目标。`shopt`、`lastpipe`、`set-e` 和 `set-x` 已纳入固定矩阵。额外描述符跨 worker 或交互输入继承、全部 `PS4` 提示符转义和完整作业控制仍待完善。
 3. **`type`/函数系统**：关键字/内建/别名/哈希查找分类已改进；完整函数规范化打印（here-document、coproc、缩进/分号格式）、here-doc 行续行解析（如 `EO\`）与 `type1-4.sub` 仍阻塞 `type`、`heredoc` 等组。
 4. **`nameref`**：已有基础引用与诊断，但整数组/元素目标、循环引用、`declare -n` 与数组组合仍大量差异，未登记。
@@ -194,7 +194,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-22，新增两项 Windows 公共入口测试，覆盖 `ERR` 执行例外、`pipefail` 失败时的 `PIPESTATUS`、继承、递归防护及处理器内关闭 `errexit`。固定 CentOS 差分使用 GNU 原始 `trap2.sub` 和 `trap2a.sub`，并为 CentOS 夹具中的辅助脚本设置执行位。完整 `run-trap` 继续列为待推进组。全量验收见第 2 节。
+- 2026-12-22，动态描述符支持跨 Shell 子进程传递。Windows 流测试覆盖共享文件偏移、临时重定向作用域及失败分配释放。固定矩阵保持 865/866，51 个 GNU 组全部通过。完整 `run-vredir` 和 `run-trap` 仍待推进。
 
 ## 9. 接手第一步
 

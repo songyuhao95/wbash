@@ -4,7 +4,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{
     Group, Process, attach_interrupt, clear_interrupt, has_console, interrupted, process_exists,
-    spawn_console, terminate_process,
+    spawn_console, take_inherited_descriptors, terminate_process,
 };
 
 #[cfg(not(windows))]
@@ -37,6 +37,16 @@ mod portable {
                 .stderr(child_stdio(errors)?)
                 .spawn()
                 .map(Process)
+        }
+
+        pub fn spawn_shell(
+            &self,
+            executable: &Path,
+            arguments: &[OsString],
+            streams: [Option<&File>; 3],
+            _descriptors: &[(u32, &File)],
+        ) -> io::Result<Process> {
+            self.spawn(executable, arguments, streams)
         }
 
         pub fn interrupt(&self) -> io::Result<()> {
