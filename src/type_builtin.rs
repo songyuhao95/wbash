@@ -243,8 +243,15 @@ impl Command<'_> {
             (Self::Keyword, _) => writeln!(output, "{name} is a shell keyword"),
             (Self::Function(_), Output::Description) => {
                 writeln!(output, "{name} is a function")?;
+                let body = self.function_body().unwrap_or_default();
+                if !body.trim_start().starts_with('(')
+                    && !body.contains("<<")
+                    && crate::shell_state::function_statements(body).is_some()
+                {
+                    return crate::shell_state::write_function_definition(name, body, output);
+                }
                 write!(output, "{name} () \n{{ \n")?;
-                write_function_body(output, self.function_body().unwrap_or_default())?;
+                write_function_body(output, body)?;
                 writeln!(output, "}}")
             }
             (Self::Function(_), Output::Path) => Ok(()),

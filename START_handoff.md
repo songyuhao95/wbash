@@ -16,12 +16,12 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录动态描述符及其跨 Shell 子进程继承后的验收结果。
+本表记录简单函数打印统一后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **370 通过 / 0 失败** |
+| Windows x64 release 串行测试 | **371 通过 / 0 失败** |
 | 固定 CentOS 全量差分矩阵 | **865 / 866 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **51 组已登记，全部通过，剩余 28 组** |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **118 / 118 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `2bb68d96f8655ce412c31c97122d281f5657bef7fcb3f7965842ce6f2b16efca` |
+| 最后一次发布包 SHA-256 | `4a427a8d9dbbc0dbe74ce2fca04bfc2e7648799022f02ef58b5193034a002782` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -175,7 +175,7 @@ python .\scripts\centos-reference.py `
 - **`printf`**：GNU `printf` 组已登记；支持标准整数/字符串/字符/`%b`/`%q`、`%f/%F/%e/%E/%g/%G`、长度修饰符、`%n`、`%(fmt)T`（TZ/DST、-1/-2、字段/嵌套括号）、主要诊断/行号/缓冲顺序。限制：`%a/%A`、更广多字节/时间长尾等仍可继续补齐。
 - **`read`**：GNU `read` 组已登记；支持 `-a/-d/-n/-N/-p/-r/-s/-t/-u`、续行/转义、IFS 多字节 C.UTF-8 数组切分、超时和位置诊断。限制：更复杂多字节 IFS 标量切分等 Bash 长尾仍可收敛。
 - **`exec`**：支持持久重定向（标准输入/输出/错误、追加、额外 fd）与命令执行后退出。限制：真正 `execve` 式进程替换、完整 `-c/-a/-l`、跨函数/管道所有持久化边界仍需核对。
-- **`type`/`command`**：关键字/内建/函数/别名分类、`expand_aliases` 开关、脚本行号诊断、hash-aware `type -p/-t/-a/描述` 与 `command -v/-V`、`command -p` 基础分派。限制：完整函数规范化打印/here-doc/coprocess、部分路径与哈希交互细节。
+- **`type`/`command`**：关键字/内建/函数/别名分类、`expand_aliases` 开关、脚本行号诊断、hash-aware `type -p/-t/-a/描述` 与 `command -v/-V`、`command -p` 基础分派。简单函数的 `type` 和 `declare -f` 共用打印逻辑。限制：完整函数规范化打印/here-doc/coprocess、部分路径与哈希交互细节。
 - **`kill`/`trap`**：`kill -l` 和 `trap -l` 共享信号表。`trap -p [signal]` 可筛选已注册处理器。`kill` 支持 `-l/-s/-n/-信号`、PID、`%job` 和 `-0`，终止状态为 `128 + signal`。`ERR` 在符合失败条件时先于 `errexit` 运行，处理器可读取失败时的 `$?`、`PIPESTATUS` 与 `BASH_COMMAND`。`set -E`、`set -o errtrace` 与启动参数 `-E` 控制向函数、子 Shell 和命令替换继承。GNU `trap2.sub` 已通过固定差分。`BASH_COMMAND` 的复合命令格式化、`DEBUG`/`RETURN`、完整信号分派和作业的停止与恢复仍待完善。
 - **`xargs`**：在 `-0/-r/-n/-I/-i/-t` 基础上新增 `-d/--delimiter`、附加式 `-nN/--max-args=N`、`-E/--eof`、`-L/--max-lines`、`-s/--max-chars`、`-x/--exit`；`-t` 在普通批量/`-L` 回显；`-L` 续行/空行规则、`-E` 标记、`-r` 空输入；限制：`-P` 并发、`-p` 交互、`--show-limits`、`-L` 与 `-n/-s/-x` 的完整组合仍未实现。
 - **`command` 哈希/缓存**：`command_cache` 分桶、hits、BASH_CMDS；`type`/`command` hash-aware；外部执行 PATH 解析与缓存已在主流程接入。
@@ -194,7 +194,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-22，动态描述符支持跨 Shell 子进程传递。Windows 流测试覆盖共享文件偏移、临时重定向作用域及失败分配释放。固定矩阵保持 865/866，51 个 GNU 组全部通过。完整 `run-vredir` 和 `run-trap` 仍待推进。
+- 2026-12-22，统一简单函数的 `type` 与 `declare -f` 打印，保留 here-string 的既有输出格式。Windows 回归测试和固定矩阵通过既定门槛。完整 `run-vredir`、`run-type` 和 `run-trap` 仍待推进。
 
 ## 9. 接手第一步
 

@@ -3394,6 +3394,24 @@ printf 'closed\n'"#,
 }
 
 #[test]
+fn type_and_declare_print_simple_functions_consistently() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "sample() { echo 'one; two';\n echo three; }; type sample; declare -f sample",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"sample is a function\nsample () \n{ \n    echo 'one; two';\n    echo three\n}\nsample () \n{ \n    echo 'one; two';\n    echo three\n}\n"
+    );
+}
+
+#[test]
 fn command_builtin_dispatches_builtins_and_function_bodies_keep_here_documents() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

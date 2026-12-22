@@ -4661,7 +4661,7 @@ fn write_declaration(output: &mut dyn Write, line: std::fmt::Arguments<'_>) -> i
     output.write_all(&shell_text::bytes(&line.to_string()))
 }
 
-fn function_statements(body: &str) -> Option<Vec<String>> {
+pub(crate) fn function_statements(body: &str) -> Option<Vec<String>> {
     let body = body.trim();
     let body = match body.strip_prefix('{') {
         Some(inner) => inner.trim_end().strip_suffix('}')?,
@@ -4748,7 +4748,11 @@ fn function_statements(body: &str) -> Option<Vec<String>> {
         .then_some(statements)
 }
 
-fn write_function_definition(name: &str, body: &str, output: &mut dyn Write) -> io::Result<()> {
+pub(crate) fn write_function_definition(
+    name: &str,
+    body: &str,
+    output: &mut dyn Write,
+) -> io::Result<()> {
     let mut text = format!("{name} () \n{{ \n");
     if let Some(statements) = function_statements(body) {
         for (position, statement) in statements.iter().enumerate() {
