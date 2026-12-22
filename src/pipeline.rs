@@ -2124,14 +2124,46 @@ impl<'a> Session<'a> {
         result
     }
 
-    fn exit_on_error(&mut self, status: i32) {
-        if status != 0
-            && !self.state.ignore_errexit
-            && self.state.set_option_enabled("errexit")
-            && !self.sequence_stopped()
+    fn handle_failure(
+        &mut self,
+        status: i32,
+        command: Option<&str>,
+        inherited: Option<&Streams>,
+    ) -> i32 {
+        if status == 0 || self.state.ignore_errexit || self.sequence_stopped() {
+            return status;
+        }
+        if self.state.err_trap_command.is_none()
+            && self.state.suppressed_err_trap != Some(self.state.err_trap_generation)
+            && let Some(action) = self
+                .state
+                .traps
+                .get("ERR")
+                .filter(|action| !action.is_empty())
         {
+            let action = action.clone();
+            let pipeline_status = self.state.save_pipeline_status();
+            let line = self.line;
+            self.status = status;
+            self.state.err_trap_command = Some(command.unwrap_or_default().trim().to_owned());
+            shell::set_parser_posix(self.state.posix);
+            match shell::script_commands_with_extglob(&action, self.state.shopt_enabled("extglob"))
+            {
+                Ok(commands) => run_sequence_at(commands, self, inherited, None),
+                Err(error) => eprintln!("wbash: trap: {error}"),
+            }
+            self.state.err_trap_command = None;
+            self.state.pop_temporary_assignment(pipeline_status);
+            self.line = line;
+            if self.sequence_stopped() {
+                return self.status;
+            }
+            self.status = status;
+        }
+        if self.state.set_option_enabled("errexit") {
             self.exit_requested = true;
         }
+        status
     }
 
     fn fail_unbound(&mut self) -> i32 {
@@ -2380,6 +2412,11 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
         if name == "LINENO" {
             return Some(OsString::from(self.session.line.to_string()));
         }
+        if name == "BASH_COMMAND"
+            && let Some(command) = &self.session.state.err_trap_command
+        {
+            return Some(command.into());
+        }
         if name == "-" {
             let options = [
                 ('a', "allexport"),
@@ -2390,6 +2427,7 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
                 ('u', "nounset"),
                 ('x', "xtrace"),
                 ('B', "braceexpand"),
+                ('E', "errtrace"),
             ];
             let flags: String = options
                 .into_iter()
@@ -2527,11 +2565,11 @@ fn run_pipeline(
             Err(error) => {
                 eprintln!("wbash: cannot duplicate command streams: {error}");
                 session.state.update_pipeline_status([1]);
-                session.exit_on_error(1);
-                return Some(1);
+                return Some(session.handle_failure(1, None, inherited));
             }
         };
-        let stage = stages.pop().unwrap();
+        let mut stage = stages.pop().unwrap();
+        let command = stage.source.take();
         let test = matches!(
             stage.compound,
             Some(shell::CompoundCommand::Arithmetic(_) | shell::CompoundCommand::Conditional(_))
@@ -2542,7 +2580,7 @@ fn run_pipeline(
                 None | Some(shell::CompoundCommand::Subshell { .. })
             );
         let result = start(stage, streams, false, session);
-        let check_errexit = !matches!(result, StageResult::CompoundStatus(_));
+        let check_failure = !matches!(result, StageResult::CompoundStatus(_));
         let status = result.wait()?;
         if records_status {
             session.state.update_pipeline_status([if test && inverted {
@@ -2551,23 +2589,24 @@ fn run_pipeline(
                 status
             }]);
         }
-        if check_errexit {
-            session.exit_on_error(status);
-        }
-        return Some(status);
+        return Some(if check_failure {
+            session.handle_failure(status, command.as_deref(), inherited)
+        } else {
+            status
+        });
     }
     let streams = match base.and_then(|base| pipe_streams(stages.len(), Some(&base))) {
         Ok(streams) => streams,
         Err(error) => {
             eprintln!("wbash: cannot create pipe: {error}");
             session.state.update_pipeline_status([1]);
-            session.exit_on_error(1);
-            return Some(1);
+            return Some(session.handle_failure(1, None, inherited));
         }
     };
     let pipefail = session.state.set_option_enabled("pipefail");
     let lastpipe =
         session.state.shopt_enabled("lastpipe") && !session.state.set_option_enabled("monitor");
+    let command = stages.last().and_then(|stage| stage.source.clone());
     let mut results = Vec::with_capacity(stages.len());
     let mut stages = stages.into_iter().zip(streams);
     let last_stage = lastpipe.then(|| stages.next_back().unwrap());
@@ -2653,8 +2692,7 @@ fn run_pipeline(
         last_status
     };
     session.state.update_pipeline_status(statuses);
-    session.exit_on_error(status);
-    Some(status)
+    Some(session.handle_failure(status, command.as_deref(), inherited))
 }
 
 fn pipe_streams(count: usize, inherited: Option<&Streams>) -> io::Result<Vec<Streams>> {
@@ -4180,6 +4218,10 @@ fn execute_prepared(
         };
         let previous_arguments =
             std::mem::replace(&mut session.state.invocation.arguments, arguments.to_vec());
+        let suppressed_err_trap = session.state.suppressed_err_trap;
+        if !session.state.set_option_enabled("errtrace") {
+            session.state.suppressed_err_trap = Some(session.state.err_trap_generation);
+        }
         session.state.enter_function();
         session.function_depth += 1;
         session.return_requested = false;
@@ -4193,6 +4235,7 @@ fn execute_prepared(
         session.return_requested = false;
         session.function_depth -= 1;
         session.state.leave_function();
+        session.state.suppressed_err_trap = suppressed_err_trap;
         session.state.invocation.arguments = previous_arguments;
         session.positionals_set = positionals_set;
         return StageResult::Status(status);

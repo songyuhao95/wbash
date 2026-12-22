@@ -4362,6 +4362,10 @@ expr() {
     )
     with tarfile.open(archive_path, "r:gz") as archive:
         fixtures = {}
+        trap_files = {}
+        for name in ("trap2.sub", "trap2a.sub"):
+            with archive.extractfile(f"bash-4.4/tests/{name}") as source:
+                trap_files[name] = source.read()
         groups = ("case", "arith-for", "invert", "strip", "alias", "braces", "array", "array2", "assoc")
         for group in (*groups, *explicit_group_files):
             if group in explicit_group_files:
@@ -4652,6 +4656,10 @@ zecho() {
         ),
         public_invocation(
             "upstream-strip-tests", "./strip.tests", files=fixtures["strip"], exact_stderr=True,
+        ),
+        Case(
+            "upstream-trap2-sub", "chmod +x trap2a.sub && bash ./trap2.sub",
+            files=trap_files, public_arguments=("./trap2.sub",), exact_stderr=True,
         ),
         public_invocation(
             "upstream-alias-tests", "./alias.tests", files=fixtures["alias"],

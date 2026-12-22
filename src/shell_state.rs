@@ -369,6 +369,12 @@ pub struct ShellState {
     #[serde(default)]
     pub(crate) traps: HashMap<String, String>,
     #[serde(default)]
+    pub(crate) err_trap_generation: usize,
+    #[serde(default)]
+    pub(crate) err_trap_command: Option<String>,
+    #[serde(default)]
+    pub(crate) suppressed_err_trap: Option<usize>,
+    #[serde(default)]
     pub(crate) shopt: BTreeSet<String>,
     #[serde(default)]
     pub(crate) disabled_shopt: BTreeSet<String>,
@@ -1368,6 +1374,17 @@ impl ShellState {
                 .map(|(index, status)| (index, status.to_string()))
                 .collect();
             binding.array_assigned = true;
+        }
+    }
+
+    pub(crate) fn save_pipeline_status(&self) -> TemporaryAssignment {
+        let name = "PIPESTATUS".to_owned();
+        let scope = self.variable_scope(&name);
+        TemporaryAssignment {
+            scope,
+            previous: self.binding_at(scope, &name).cloned(),
+            environment: std::env::var_os(&name),
+            name,
         }
     }
 
@@ -2596,6 +2613,11 @@ impl ShellState {
             }
             return 0;
         }
+        let arguments = if arguments.first().is_some_and(|argument| argument == "--") {
+            &arguments[1..]
+        } else {
+            arguments
+        };
         let [action, signals @ ..] = arguments else {
             if arguments.is_empty() {
                 for (signal, action) in &self.traps {
@@ -2621,11 +2643,15 @@ impl ShellState {
                 "6" | "ABRT" | "SIGABRT" => "ABRT",
                 "9" | "KILL" | "SIGKILL" => "KILL",
                 "15" | "TERM" | "SIGTERM" => "TERM",
+                _ if signal.eq_ignore_ascii_case("ERR") => "ERR",
                 _ => {
                     let _ = writeln!(errors, "trap: {signal}: invalid signal specification");
                     return 1;
                 }
             };
+            if signal == "ERR" {
+                self.err_trap_generation += 1;
+            }
             if action == "-" {
                 self.traps.remove(signal);
             } else {
@@ -4559,6 +4585,8 @@ impl ShellState {
             && self.bindings.global.is_empty()
             && self.bindings.locals.is_empty()
             && self.functions.is_empty()
+            && self.traps.is_empty()
+            && self.err_trap_command.is_none()
             && self.shopt.is_empty()
             && self.disabled_shopt.is_empty()
             && self.set_options.is_empty()
@@ -4891,7 +4919,7 @@ fn set(
         if !short.bytes().all(|letter| {
             matches!(
                 letter,
-                b'u' | b'a' | b'H' | b'f' | b'r' | b'm' | b'e' | b'x'
+                b'u' | b'a' | b'H' | b'f' | b'r' | b'm' | b'e' | b'x' | b'E'
             )
         }) {
             write_set_diagnostic(
@@ -4909,6 +4937,7 @@ fn set(
                 b'm' => "monitor",
                 b'e' => "errexit",
                 b'x' => "xtrace",
+                b'E' => "errtrace",
                 b'H' => continue,
                 b'r' => {
                     enable_restricted(state);

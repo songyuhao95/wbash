@@ -173,6 +173,9 @@ fn run(test_driver: bool) -> i32 {
         };
         return with_state(snapshot, |state| {
             source.to_str().map_or(2, |source| {
+                if !state.set_option_enabled("errtrace") {
+                    state.traps.remove("ERR");
+                }
                 if flag == pipeline::SUBSTITUTION_FLAG {
                     state.xtrace_depth += 1;
                     if !state.shopt_enabled("inherit_errexit") {
@@ -265,6 +268,7 @@ struct InvocationOptions {
     errexit: bool,
     pipefail: bool,
     xtrace: bool,
+    errtrace: bool,
 }
 
 impl InvocationOptions {
@@ -281,6 +285,7 @@ impl InvocationOptions {
             ("errexit", self.errexit),
             ("pipefail", self.pipefail),
             ("xtrace", self.xtrace),
+            ("errtrace", self.errtrace),
         ] {
             if enabled {
                 state.set_option(name, true);
@@ -355,8 +360,9 @@ fn parse_invocation(arguments: &[OsString]) -> Option<ParsedInvocation<'_>> {
                 'f' => options.noglob = true,
                 'e' => options.errexit = true,
                 'x' => options.xtrace = true,
-                'i' | 'l' | 'm' | 'b' | 'B' | 'C' | 'E' | 'H' | 'P' | 'T' | 'h' | 'k' | 'p'
-                | 't' | 'v' | 'n' | 'r' => {}
+                'E' => options.errtrace = true,
+                'i' | 'l' | 'm' | 'b' | 'B' | 'C' | 'H' | 'P' | 'T' | 'h' | 'k' | 'p' | 't'
+                | 'v' | 'n' | 'r' => {}
                 'o' => {
                     let name = if offset < letters.len() {
                         let name = &letters[offset..];
@@ -374,6 +380,7 @@ fn parse_invocation(arguments: &[OsString]) -> Option<ParsedInvocation<'_>> {
                         "errexit" => options.errexit = true,
                         "pipefail" => options.pipefail = true,
                         "xtrace" => options.xtrace = true,
+                        "errtrace" => options.errtrace = true,
                         "history" => {}
                         _ => return None,
                     }

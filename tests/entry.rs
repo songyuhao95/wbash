@@ -136,6 +136,69 @@ fn xtrace_uses_and_closes_the_persistent_trace_descriptor() {
 }
 
 #[test]
+fn err_trap_preserves_failure_status_and_obeys_errtrace() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"
+trap 'printf "ERR %s %s [%s]\n" "$?" "$BASH_COMMAND" "${PIPESTATUS[*]}"' ERR
+false && echo wrong
+! true
+if false; then echo wrong; fi
+false | true
+set -o pipefail
+false | true
+printf 'status %s [%s]\n' "$?" "${PIPESTATUS[*]}"
+trap 'printf "ERR %s\n" "$?"' ERR
+f() { false; echo inside; }
+f
+value=$(false; echo plain)
+printf '%s\n' "$value"
+set -E
+f
+value=$(false; echo inherited)
+printf '%s\n' "$value"
+set +E
+f
+set -e
+false
+echo wrong"#,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"ERR 1 true [1 0]\nstatus 1 [1 0]\ninside\nplain\nERR 1\ninside\nERR 1\ninherited\ninside\nERR 1\n"
+    );
+}
+
+#[test]
+fn err_trap_is_not_reentered_and_can_disable_errexit() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-cE",
+            r#"
+trap -- 'set +e; printf "outer=%s inner=%s\n" "$BASH_COMMAND" "$(printf "%s" "$BASH_COMMAND"; false)"; false' ERR
+set -e
+false
+printf 'continued %s\n' "$?"
+trap - err
+false
+echo done"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"outer=false inner=false\ncontinued 1\ndone\n"
+    );
+}
+
+#[test]
 fn public_array_pattern_replacement_keeps_nested_quotes_balanced() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

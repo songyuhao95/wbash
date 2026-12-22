@@ -16,20 +16,20 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 Shell 命令跟踪和 GNU `set-x` 纳入固定矩阵后的验收结果。
+本表记录 `ERR` trap、`errtrace` 和 GNU `trap2.sub` 纳入固定矩阵后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **364 通过 / 0 失败** |
-| 固定 CentOS 全量差分矩阵 | **864 / 865 通过** |
+| Windows x64 release 串行测试 | **366 通过 / 0 失败** |
+| 固定 CentOS 全量差分矩阵 | **865 / 866 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **51 组已登记，全部通过，剩余 28 组** |
 | 上游差分组 | **51 / 51 通过** |
 | 发布工具入口 | **118 / 118 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `7407b0fef8d6b4631b2ddc1f748fc266f149d64938b3c45da5122614661f0472` |
+| 最后一次发布包 SHA-256 | `e4515087c1148649b41a4306f7fca38dab2ed7d101369f129c4156aa78d189f2` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -115,7 +115,7 @@ python .\scripts\centos-reference.py `
 ```
 
 - 结果解析：`target\centos-reference-run\report.json`，键为用例名，含两侧状态、stdout/stderr/base64 与文件断言。`upstream-run-*` 即 GNU 组。
-- 期望为 **865** 项中通过 **864** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。
+- 期望为 **866** 项中通过 **865** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。
 - GNU 归档固定 SHA-256 由两个脚本校验；`WBASH_GUEST_TIMEOUT`（秒，默认 180）可调大慢机超时；比较阶段临时清理失败不影响结论。
 - 矩阵必须使用**最新源码重建的发布包**运行，否则测到旧二进制。
 - 试跑单个 GNU 组时，从 `bash-4.4.tar.gz` 解出完整 `tests/` 到临时目录，设 `THIS_SH`、`BASH_TSTOUT`、`TMPDIR`、`TEMP/TMP`，按组设置 `BASH_ENV` helper；`scripts/centos-reference.py::upstream_bash_tests` 是正式夹具与 helper 的唯一权威来源。临时试跑脚本和辅助文件留在构建目录。
@@ -164,7 +164,7 @@ python .\scripts\centos-reference.py `
 
 ### 6.3 共享前置能力与关键缺口
 1. **非 0/1/2 描述符与动态 fd**：数字描述符 3<、3>、N>&M 已有支持且 `mapfile` 通过；`{fd}>` 动态分配、向外部子进程传递 extra fd、`exec {v}>&-` 等仍不完整，阻塞 `redir`/`vredir`/`coproc`/`new-exp`。
-2. **Shell 选项行为引擎**支持 `set -e`、`set -o errexit`、`wbash -ce` 和 `set -euo pipefail`。失败退出遵循 `if`/`while`/`until` 的条件、`&&`/`||` 的短路判断和 `!` 的例外规则，子 Shell 和命令替换按各自执行上下文处理。`inherit_errexit` 和 POSIX 模式可让命令替换继承 `-e`。前台管道按阶段记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，结束后恢复管道输入。`set -x`、`set -o xtrace` 和 `wbash -x` 支持输出展开后的命令、赋值、算术、条件和循环跟踪。跟踪默认写入标准错误。`PS4` 可引用 Shell 变量，命令替换与 `eval` 按嵌套层级重复前缀首字符。`BASH_XTRACEFD` 可将跟踪导向脚本中由 `exec` 持久打开的描述符，取消变量会关闭它并恢复默认跟踪目标。`shopt`、`lastpipe`、`set-e` 和 `set-x` 已纳入固定矩阵。额外描述符跨 worker 或交互输入继承、全部 `PS4` 提示符转义、`ERR` trap 和完整作业控制仍待完善。
+2. **Shell 选项行为引擎**支持 `set -e`、`set -o errexit`、`wbash -ce` 和 `set -euo pipefail`。失败退出遵循 `if`/`while`/`until` 的条件、`&&`/`||` 的短路判断和 `!` 的例外规则，子 Shell 和命令替换按各自执行上下文处理。`inherit_errexit` 和 POSIX 模式可让命令替换继承 `-e`。前台管道按阶段记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，结束后恢复管道输入。`set -x`、`set -o xtrace` 和 `wbash -x` 支持输出展开后的命令、赋值、算术、条件和循环跟踪。跟踪默认写入标准错误。`PS4` 可引用 Shell 变量，命令替换与 `eval` 按嵌套层级重复前缀首字符。`BASH_XTRACEFD` 可将跟踪导向脚本中由 `exec` 持久打开的描述符，取消变量会关闭它并恢复默认跟踪目标。`shopt`、`lastpipe`、`set-e` 和 `set-x` 已纳入固定矩阵。额外描述符跨 worker 或交互输入继承、全部 `PS4` 提示符转义和完整作业控制仍待完善。
 3. **`type`/函数系统**：关键字/内建/别名/哈希查找分类已改进；完整函数规范化打印（here-document、coproc、缩进/分号格式）、here-doc 行续行解析（如 `EO\`）与 `type1-4.sub` 仍阻塞 `type`、`heredoc` 等组。
 4. **`nameref`**：已有基础引用与诊断，但整数组/元素目标、循环引用、`declare -n` 与数组组合仍大量差异，未登记。
 5. **其他大特性**：`coproc`、作业状态通知/`fg`/`bg`、历史扩展、`export -f`、完整 `trap` 语义、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
@@ -176,7 +176,7 @@ python .\scripts\centos-reference.py `
 - **`read`**：GNU `read` 组已登记；支持 `-a/-d/-n/-N/-p/-r/-s/-t/-u`、续行/转义、IFS 多字节 C.UTF-8 数组切分、超时和位置诊断。限制：更复杂多字节 IFS 标量切分等 Bash 长尾仍可收敛。
 - **`exec`**：支持持久重定向（标准输入/输出/错误、追加、额外 fd）与命令执行后退出。限制：真正 `execve` 式进程替换、完整 `-c/-a/-l`、跨函数/管道所有持久化边界仍需核对。
 - **`type`/`command`**：关键字/内建/函数/别名分类、`expand_aliases` 开关、脚本行号诊断、hash-aware `type -p/-t/-a/描述` 与 `command -v/-V`、`command -p` 基础分派。限制：完整函数规范化打印/here-doc/coprocess、部分路径与哈希交互细节。
-- **`kill`/`trap`**：`kill -l`/`trap -l` 共享信号表，`trap`/`trap -p [signal]` 显示 `SIG` 前缀并过滤；`kill` 支持 `-l/-s/-n/-信号`、PID、`%job`、`-0`、终止返回 128+signal。限制：Windows 进程终止投影，不含 Unix 进程组/STOP/CONT；trap 完整信号行为仍缺。
+- **`kill`/`trap`**：`kill -l` 和 `trap -l` 共享信号表。`trap -p [signal]` 可筛选已注册处理器。`kill` 支持 `-l/-s/-n/-信号`、PID、`%job` 和 `-0`，终止状态为 `128 + signal`。`ERR` 在符合失败条件时先于 `errexit` 运行，处理器可读取失败时的 `$?`、`PIPESTATUS` 与 `BASH_COMMAND`。`set -E`、`set -o errtrace` 与启动参数 `-E` 控制向函数、子 Shell 和命令替换继承。GNU `trap2.sub` 已通过固定差分。`BASH_COMMAND` 的复合命令格式化、`DEBUG`/`RETURN`、完整信号分派和作业的停止与恢复仍待完善。
 - **`xargs`**：在 `-0/-r/-n/-I/-i/-t` 基础上新增 `-d/--delimiter`、附加式 `-nN/--max-args=N`、`-E/--eof`、`-L/--max-lines`、`-s/--max-chars`、`-x/--exit`；`-t` 在普通批量/`-L` 回显；`-L` 续行/空行规则、`-E` 标记、`-r` 空输入；限制：`-P` 并发、`-p` 交互、`--show-limits`、`-L` 与 `-n/-s/-x` 的完整组合仍未实现。
 - **`command` 哈希/缓存**：`command_cache` 分桶、hits、BASH_CMDS；`type`/`command` hash-aware；外部执行 PATH 解析与缓存已在主流程接入。
 
@@ -194,7 +194,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-22，新增两项 Windows 公共入口测试，覆盖 `-x`、`PS4`、命令替换、`eval`、`BASH_XTRACEFD` 和取消变量后的描述符关闭。GNU `run-set-x` 在两侧使用同一夹具，将临时比较文件放进各自用例目录，并通过原始 `set-x.right` 断言。全量验收见第 2 节。
+- 2026-12-22，新增两项 Windows 公共入口测试，覆盖 `ERR` 执行例外、`pipefail` 失败时的 `PIPESTATUS`、继承、递归防护及处理器内关闭 `errexit`。固定 CentOS 差分使用 GNU 原始 `trap2.sub` 和 `trap2a.sub`，并为 CentOS 夹具中的辅助脚本设置执行位。完整 `run-trap` 继续列为待推进组。全量验收见第 2 节。
 
 ## 9. 接手第一步
 
