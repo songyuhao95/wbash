@@ -147,27 +147,7 @@ fn shell_quote(value: &[u8]) -> Vec<u8> {
         .iter()
         .any(|&byte| byte < b' ' || byte == b'\x7f' || byte >= 0x80)
     {
-        let mut quoted = b"$'".to_vec();
-        for &byte in value {
-            match byte {
-                7 => quoted.extend_from_slice(b"\\a"),
-                8 => quoted.extend_from_slice(b"\\b"),
-                9 => quoted.extend_from_slice(b"\\t"),
-                10 => quoted.extend_from_slice(b"\\n"),
-                11 => quoted.extend_from_slice(b"\\v"),
-                12 => quoted.extend_from_slice(b"\\f"),
-                13 => quoted.extend_from_slice(b"\\r"),
-                27 => quoted.extend_from_slice(b"\\E"),
-                b'\\' => quoted.extend_from_slice(b"\\\\"),
-                b'\'' => quoted.extend_from_slice(b"\\'"),
-                byte if byte < b' ' || byte == b'\x7f' || byte >= 0x80 => {
-                    quoted.extend_from_slice(format!("\\{byte:03o}").as_bytes());
-                }
-                byte => quoted.push(byte),
-            }
-        }
-        quoted.push(b'\'');
-        return quoted;
+        return ansi_c_quote(value).into_bytes();
     }
     let mut quoted = Vec::with_capacity(value.len() + 8);
     for (index, &byte) in value.iter().enumerate() {
@@ -183,6 +163,28 @@ fn shell_quote(value: &[u8]) -> Vec<u8> {
         }
         quoted.push(byte);
     }
+    quoted
+}
+
+pub(crate) fn ansi_c_quote(value: &[u8]) -> String {
+    let mut quoted = String::from("$'");
+    for &byte in value {
+        match byte {
+            7 => quoted.push_str("\\a"),
+            8 => quoted.push_str("\\b"),
+            9 => quoted.push_str("\\t"),
+            10 => quoted.push_str("\\n"),
+            11 => quoted.push_str("\\v"),
+            12 => quoted.push_str("\\f"),
+            13 => quoted.push_str("\\r"),
+            27 => quoted.push_str("\\E"),
+            b'\\' => quoted.push_str("\\\\"),
+            b'\'' => quoted.push_str("\\'"),
+            b' '..=b'~' => quoted.push(char::from(byte)),
+            _ => quoted.push_str(&format!("\\{byte:03o}")),
+        }
+    }
+    quoted.push('\'');
     quoted
 }
 

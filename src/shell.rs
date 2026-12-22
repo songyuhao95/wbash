@@ -1898,6 +1898,7 @@ pub struct IfCommand {
 pub struct ForCommand {
     pub variable: String,
     pub words: Option<Vec<Word>>,
+    pub trace_words: String,
     pub body: Vec<Pipeline>,
 }
 
@@ -1920,6 +1921,7 @@ pub struct WhileCommand {
 #[derive(Clone)]
 pub struct CaseCommand {
     pub subject: Word,
+    pub subject_source: String,
     pub clauses: Vec<CaseClause>,
 }
 
@@ -2688,12 +2690,13 @@ fn parse_tokens(
                     extglob,
                 )?);
             }
-            Token::Reserved(ReservedWord::Case, _) => {
+            Token::Reserved(ReservedWord::Case, start) => {
                 if !stage.is_empty() {
                     return Err(INVALID_CASE);
                 }
                 stage.compound = Some(CompoundCommand::Case(parse_case(
                     source,
+                    start.end,
                     &mut tokens,
                     allow_newlines,
                     aliases,
@@ -3153,6 +3156,7 @@ fn contains_word(source: &str, word: &str) -> bool {
 
 fn parse_case(
     source: &str,
+    subject_start: usize,
     tokens: &mut impl Iterator<Item = Token>,
     allow_newlines: bool,
     aliases: &Aliases,
@@ -3163,17 +3167,18 @@ fn parse_case(
         return Err(INVALID_CASE);
     };
     skip_line_breaks(&mut tokens);
-    match tokens.next() {
-        Some(Token::Reserved(ReservedWord::CaseIn, _)) => {}
+    let subject_end = match tokens.next() {
+        Some(Token::Reserved(ReservedWord::CaseIn, range)) => range.start,
         Some(_) => return Err(INVALID_CASE),
         None => return Err(INCOMPLETE_CASE),
-    }
+    };
+    let subject_source = source[subject_start..subject_end].trim().to_owned();
     let mut clauses = Vec::new();
     loop {
         skip_line_breaks(&mut tokens);
         if matches!(tokens.peek(), Some(Token::Reserved(ReservedWord::Esac, _))) {
             tokens.next();
-            return Ok(CaseCommand { subject, clauses });
+            break;
         }
         if tokens.peek().is_none() {
             return Err(INCOMPLETE_CASE);
@@ -3222,9 +3227,14 @@ fn parse_case(
             terminator,
         });
         if closed {
-            return Ok(CaseCommand { subject, clauses });
+            break;
         }
     }
+    Ok(CaseCommand {
+        subject,
+        subject_source,
+        clauses,
+    })
 }
 
 fn skip_line_breaks(tokens: &mut Peekable<impl Iterator<Item = Token>>) {
@@ -3436,9 +3446,20 @@ fn parse_for(
         return Err("invalid loop variable name");
     };
     let variable = variable.to_owned();
+    let mut trace_words = "\"$@\"".to_owned();
     let words = match header.get(1) {
-        Some(Token::Reserved(ReservedWord::In, _)) => {
+        Some(Token::Reserved(ReservedWord::In, range)) => {
             let mut list = &header[2..header.len() - 1];
+            let words_end = match list.last().or_else(|| header.last()) {
+                Some(Token::Operator(range, _))
+                | Some(Token::Reserved(ReservedWord::Do, range)) => range.start,
+                Some(Token::LineBreak(position)) => *position,
+                _ => match header.last() {
+                    Some(Token::Reserved(ReservedWord::Do, range)) => range.start,
+                    _ => range.end,
+                },
+            };
+            trace_words = source[range.end..words_end].trim().to_owned();
             if list.last().is_some_and(|token| {
                 matches!(
                     token,
@@ -3472,6 +3493,7 @@ fn parse_for(
     Ok(CompoundCommand::For(ForCommand {
         variable,
         words,
+        trace_words,
         body,
     }))
 }
@@ -3739,6 +3761,7 @@ enum LexMode {
     ArrayKey,
     Parameter,
     QuotedParameter,
+    Prompt,
 }
 
 fn duplicate_target<I>(characters: &mut std::iter::Peekable<I>) -> Result<Option<u32>, &'static str>
@@ -3777,13 +3800,14 @@ fn tokenize_in_mode(
     let array_elements = mode == LexMode::ArrayElements;
     let array_key = mode == LexMode::ArrayKey;
     let quoted_parameter = mode == LexMode::QuotedParameter;
+    let prompt = mode == LexMode::Prompt;
     let mut tokens = Vec::new();
     let mut word = Word::default();
     let mut active_word = false;
     let mut literal_word = true;
     let mut word_start = 0;
     let mut characters = indexed(source, 0).peekable();
-    let mut quote = if arithmetic || quoted_parameter {
+    let mut quote = if arithmetic || quoted_parameter || prompt {
         Quote::Double
     } else {
         Quote::Unquoted
@@ -4127,6 +4151,10 @@ fn tokenize_in_mode(
                 active_word = true;
             }
             (Quote::Double, '"') if arithmetic => {}
+            (Quote::Double, '"') if prompt => {
+                word.push_pattern_character(character, true);
+                active_word = true;
+            }
             (Quote::Double, '"') if quoted_parameter => {
                 embedded_double_quotes = !embedded_double_quotes;
             }
@@ -4776,7 +4804,7 @@ fn tokenize_in_mode(
     if array_key && quote != Quote::Unquoted {
         return Err("unterminated quote");
     }
-    if arithmetic || quoted_parameter || array_key {
+    if arithmetic || quoted_parameter || array_key || prompt {
         tokens.push(Token::Word(word));
     } else if quote != Quote::Unquoted {
         return Err("unterminated quote");
@@ -5400,6 +5428,20 @@ pub(crate) fn arithmetic_word(source: &str) -> io::Result<Word> {
     }
 }
 
+pub(crate) fn prompt_word(source: &str) -> io::Result<Word> {
+    let mut tokens = tokenize_in_mode(
+        &mut source.to_owned(),
+        &Aliases::default(),
+        false,
+        LexMode::Prompt,
+    )
+    .map_err(io::Error::other)?;
+    match tokens.pop() {
+        Some(Token::Word(word)) if tokens.is_empty() => Ok(word),
+        _ => Err(io::Error::other("invalid prompt expansion")),
+    }
+}
+
 pub(crate) fn array_subscript_word(source: &str) -> io::Result<Word> {
     let mut input = source.to_owned();
     let mut tokens = tokenize_in_mode(
@@ -5559,7 +5601,7 @@ fn arithmetic_for_header(source: &str, start: usize) -> Result<(usize, [String; 
             '(' => depth += 1,
             ')' if depth > 0 => depth -= 1,
             ';' if depth == 0 && expressions.len() < 2 => {
-                expressions.push(source[expression_start..position].trim().to_owned());
+                expressions.push(source[expression_start..position].trim_start().to_owned());
                 expression_start = position + 1;
             }
             ';' if depth == 0 => {
@@ -5569,7 +5611,7 @@ fn arithmetic_for_header(source: &str, start: usize) -> Result<(usize, [String; 
                 if expressions.len() != 2 {
                     return Err("arithmetic for loop requires three expressions");
                 }
-                expressions.push(source[expression_start..position].trim().to_owned());
+                expressions.push(source[expression_start..position].trim_start().to_owned());
                 return Ok((position, expressions.try_into().unwrap()));
             }
             _ => {}
@@ -7347,7 +7389,7 @@ fn positional_values(
     range.filter_map(|index| invocation.positional(index).map(|value| (index, value)))
 }
 
-fn quote_reusable(value: &str) -> String {
+pub(crate) fn quote_reusable(value: &str) -> String {
     let mut quoted = String::with_capacity(value.len() + 2);
     quoted.push('\'');
     for character in value.chars() {

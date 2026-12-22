@@ -145,26 +145,7 @@ impl Streams {
                 };
                 self.install(fd, file);
             }
-            Redirect::Close(fd) => match fd {
-                0 => {
-                    self.input = Some(open_redirect(RedirectFile::Input, OsStr::new("/dev/null"))?)
-                }
-                1 => {
-                    self.output = Some(open_redirect(
-                        RedirectFile::Output,
-                        OsStr::new("/dev/null"),
-                    )?)
-                }
-                2 => {
-                    self.errors = Some(open_redirect(
-                        RedirectFile::Output,
-                        OsStr::new("/dev/null"),
-                    )?)
-                }
-                _ => {
-                    self.extra.remove(&fd);
-                }
-            },
+            Redirect::Close(fd) => self.close(fd)?,
         }
         Ok(())
     }
@@ -206,6 +187,20 @@ impl Streams {
                 let _ = writeln!(io::stderr().lock(), "{message}");
             }
         }
+    }
+
+    fn close(&mut self, fd: u32) -> io::Result<()> {
+        if fd < 3 {
+            let mode = if fd == 0 {
+                RedirectFile::Input
+            } else {
+                RedirectFile::Output
+            };
+            self.install(fd, open_redirect(mode, OsStr::new("/dev/null"))?);
+        } else {
+            self.extra.remove(&fd);
+        }
+        Ok(())
     }
 
     fn utility(
@@ -293,6 +288,7 @@ impl Streams {
                     .map(|(name, line)| (name.to_owned(), line))
             })
             .flatten();
+            let previous = session.state.variable("BASH_XTRACEFD");
             let diagnostics = BuiltinDiagnostics {
                 program,
                 location: location
@@ -306,6 +302,9 @@ impl Streams {
                 session
                     .state
                     .execute(arguments, input, input_is_terminal, output, diagnostics);
+            if let Some(message) = session.update_xtrace_fd(previous, extra) {
+                let _ = writeln!(errors, "{message}");
+            }
             match result {
                 Ok(status) => status,
                 Err(error) => {
@@ -492,6 +491,7 @@ struct Session<'a> {
     snapshots: Vec<NamedTempFile>,
     exec_streams: Streams,
     exec_redirected: bool,
+    xtrace_fd: Option<u32>,
 }
 
 struct LoopJump {
@@ -1333,6 +1333,7 @@ fn evaluate_conditional_term(
         start += 1;
     }
     let operands = &tokens[start..];
+    let inversion = if negate { "! " } else { "" };
     if let [ConditionalToken::Group(tokens)] = operands {
         return Ok(evaluate_conditional_or(tokens, streams, session)? ^ negate);
     }
@@ -1346,6 +1347,13 @@ fn evaluate_conditional_term(
         let parameter = session
             .resolve_word(parameter.clone(), false, &mut substitution_status, streams)?
             .join_conditional_fields();
+        session.trace(
+            streams,
+            format_args!(
+                "[[ {inversion}-v {} ]]",
+                conditional_trace_operand(&parameter.text)
+            ),
+        );
         let matched = conditional_parameter_is_set(session, &parameter.text);
         return Ok(matched ^ negate);
     }
@@ -1369,6 +1377,25 @@ fn evaluate_conditional_term(
             ConditionalToken::Greater => ">",
             _ => return Err(io::Error::other("conditional expression expected")),
         };
+        if session.state.set_option_enabled("xtrace") {
+            let mut pattern = String::new();
+            for (position, character) in right_pattern.text.char_indices() {
+                if matches!(operator, "=" | "==" | "!=" | "=~")
+                    && right_pattern.pattern_literals.contains(&position)
+                {
+                    pattern.push('\\');
+                }
+                pattern.push(character);
+            }
+            session.trace(
+                streams,
+                format_args!(
+                    "[[ {inversion}{} {operator} {} ]]",
+                    conditional_trace_operand(&left.text),
+                    conditional_trace_operand(&pattern)
+                ),
+            );
+        }
         if matches!(operator, "=" | "==") {
             let matched = glob::matches_word(
                 &right_pattern,
@@ -1422,6 +1449,15 @@ fn evaluate_conditional_term(
                 _ => return Err(io::Error::other("conditional expression expected")),
             }
         }
+        if session.state.set_option_enabled("xtrace") {
+            let operands = resolved
+                .iter()
+                .map(|operand| conditional_trace_operand(operand.to_str().unwrap_or_default()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let unary = if resolved.len() == 1 { "-n " } else { "" };
+            session.trace(streams, format_args!("[[ {inversion}{unary}{operands} ]]"));
+        }
         resolved
     };
     let resolved = resolved
@@ -1431,6 +1467,10 @@ fn evaluate_conditional_term(
     let matched =
         crate::shell_builtins::evaluate_conditional_test(&resolved).map_err(io::Error::other)?;
     Ok(matched ^ negate)
+}
+
+fn conditional_trace_operand(operand: &str) -> &str {
+    if operand.is_empty() { "''" } else { operand }
 }
 
 fn conditional_parameter_is_set(session: &Session<'_>, parameter: &str) -> bool {
@@ -1447,6 +1487,7 @@ fn conditional_parameter_is_set(session: &Session<'_>, parameter: &str) -> bool 
 
 fn run_case(compound: CaseCommand, streams: &mut Streams, session: &mut Session<'_>) -> i32 {
     let result = (|| -> io::Result<i32> {
+        session.trace(streams, format_args!("case {} in", compound.subject_source));
         let subject = session.resolve_case_word(compound.subject, streams)?;
         let mut fall_through = false;
         let mut status = 0;
@@ -1543,6 +1584,10 @@ fn run_for(compound: ForCommand, streams: &mut Streams, session: &mut Session<'_
 
     let mut status = 0;
     for value in values {
+        session.trace(
+            streams,
+            format_args!("for {} in {}", compound.variable, compound.trace_words),
+        );
         let Some(value) = value.to_str() else {
             streams.error(format_args!(
                 "for: positional word for '{}' is not valid Unicode",
@@ -1631,7 +1676,10 @@ fn evaluate_arithmetic_for(
 ) -> Result<i64, i32> {
     let result = crate::shell::arithmetic_word(expression)
         .and_then(|word| session.resolve_word(word, true, &mut None, streams))
-        .and_then(|word| crate::shell_arithmetic::evaluate(&word.text, session.state));
+        .and_then(|word| {
+            session.trace(streams, format_args!("(( {} ))", word.text));
+            crate::shell_arithmetic::evaluate(&word.text, session.state)
+        });
     match result {
         Ok(value) => Ok(value),
         Err(error) if is_readonly_error(&error) => {
@@ -1677,6 +1725,10 @@ impl<'a> Session<'a> {
         {
             state.shopt.insert("expand_aliases".to_owned());
         }
+        let xtrace_fd = state
+            .variable("BASH_XTRACEFD")
+            .and_then(|value| value.to_str()?.parse::<u32>().ok())
+            .filter(|fd| *fd < 3);
         Self {
             group: None,
             abort_sequence: false,
@@ -1699,6 +1751,7 @@ impl<'a> Session<'a> {
             snapshots: Vec::new(),
             exec_streams: Streams::default(),
             exec_redirected: false,
+            xtrace_fd,
         }
     }
 
@@ -1967,6 +2020,91 @@ impl<'a> Session<'a> {
                 streams,
             },
         )
+    }
+
+    fn update_xtrace_fd(
+        &mut self,
+        previous: Option<OsString>,
+        extra: &BTreeMap<u32, File>,
+    ) -> Option<String> {
+        let value = self.state.variable("BASH_XTRACEFD");
+        if value == previous {
+            return None;
+        }
+        let Some(value) = value.as_deref().filter(|value| !value.is_empty()) else {
+            if let Some(fd) = self.xtrace_fd.take() {
+                let _ = self.exec_streams.close(fd);
+                self.exec_redirected |= fd < 3;
+            }
+            return None;
+        };
+        if let Some(fd) = value
+            .to_str()
+            .and_then(|value| value.trim_start().parse::<u32>().ok())
+            .filter(|fd| *fd < 3 || extra.contains_key(fd))
+        {
+            self.xtrace_fd = Some(fd);
+            None
+        } else {
+            Some(self.runtime_diagnostic_message(&format_args!(
+                "BASH_XTRACEFD: {}: invalid value for trace file descriptor",
+                value.to_string_lossy()
+            )))
+        }
+    }
+
+    fn trace(&mut self, streams: &Streams, command: std::fmt::Arguments<'_>) {
+        if !self.state.set_option_enabled("xtrace") {
+            return;
+        }
+        let prompt = self.state.variable("PS4").unwrap_or_default();
+        let mut prefix = prompt.to_string_lossy().into_owned();
+        if !prefix.is_empty() {
+            if (self.state.posix || self.state.shopt_enabled("promptvars"))
+                && let Ok(word) = shell::prompt_word(&prefix)
+            {
+                let abort_sequence = self.abort_sequence;
+                self.state.set_option("xtrace", false);
+                let resolved = self.resolve_word(word, true, &mut None, streams);
+                self.state.set_option("xtrace", true);
+                self.abort_sequence = abort_sequence;
+                if let Ok(word) = resolved {
+                    prefix = word.text;
+                }
+            }
+            if let Some(first) = prefix.chars().next() {
+                prefix.insert_str(0, &first.to_string().repeat(self.state.xtrace_depth));
+            }
+        }
+        let mut line = format!("{prefix}{command}");
+        line.push('\n');
+        let line = shell_text::bytes(&line);
+        match self.xtrace_fd {
+            Some(0) => {
+                if let Some(mut file) = streams.input.as_ref() {
+                    let _ = file.write_all(&line);
+                }
+            }
+            Some(1) => {
+                if let Some(mut file) = streams.output.as_ref() {
+                    let _ = file.write_all(&line);
+                } else {
+                    let _ = io::stdout().lock().write_all(&line);
+                }
+            }
+            Some(fd) if fd > 2 => {
+                if let Some(mut file) = streams.extra.get(&fd) {
+                    let _ = file.write_all(&line);
+                }
+            }
+            _ => {
+                if let Some(mut file) = streams.errors.as_ref() {
+                    let _ = file.write_all(&line);
+                } else {
+                    let _ = io::stderr().lock().write_all(&line);
+                }
+            }
+        }
     }
 
     fn sequence_stopped(&self) -> bool {
@@ -2250,6 +2388,7 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
                 ('h', "hashall"),
                 ('m', "monitor"),
                 ('u', "nounset"),
+                ('x', "xtrace"),
                 ('B', "braceexpand"),
             ];
             let flags: String = options
@@ -2713,6 +2852,41 @@ fn assign_parsed_array(
     }
 }
 
+fn trace_word(value: &str) -> String {
+    let contains_metacharacters = value.starts_with(['#', '~'])
+        || value.contains([
+            ' ', '\t', '\n', '\'', '"', '\\', '|', '&', ';', '(', ')', '<', '>', '!', '{', '}',
+            '*', '[', '?', ']', '^', '$', '`',
+        ])
+        || value.contains("=~")
+        || value.contains(":~");
+    if contains_metacharacters || value.is_empty() {
+        shell::quote_reusable(value)
+    } else if value.contains(char::is_control) {
+        crate::printf::ansi_c_quote(&shell_text::bytes(value))
+    } else {
+        value.to_owned()
+    }
+}
+
+fn trace_assignment(
+    session: &mut Session<'_>,
+    streams: &Streams,
+    name: &str,
+    value: &str,
+    append: bool,
+) {
+    let operator = if append { "+=" } else { "=" };
+    if value.is_empty() {
+        session.trace(streams, format_args!("{name}{operator}"));
+    } else {
+        session.trace(
+            streams,
+            format_args!("{name}{operator}{}", trace_word(value)),
+        );
+    }
+}
+
 fn start(
     mut stage: Stage,
     mut streams: Streams,
@@ -2901,7 +3075,10 @@ fn start(
                     .and_then(|word| {
                         session.resolve_word(word, true, &mut substitution_status, &streams)
                     })
-                    .and_then(|word| crate::shell_arithmetic::evaluate(&word.text, session.state));
+                    .and_then(|word| {
+                        session.trace(&streams, format_args!("(( {} ))", word.text));
+                        crate::shell_arithmetic::evaluate(&word.text, session.state)
+                    });
                 match value {
                     Ok(value) => i32::from(value == 0),
                     Err(error) if is_readonly_error(&error) => {
@@ -3054,6 +3231,37 @@ fn start(
             }
         }
     }
+    if session.state.set_option_enabled("xtrace") {
+        if assignment_only {
+            for word in &words {
+                let word = word.to_string_lossy();
+                if let Some((name, value, append)) = shell::scalar_assignment(&word) {
+                    trace_assignment(session, &streams, name, value, append);
+                } else if let Some((name, index, value, append)) = shell::indexed_assignment(&word)
+                {
+                    trace_assignment(
+                        session,
+                        &streams,
+                        &format!("{name}[{index}]"),
+                        value,
+                        append,
+                    );
+                }
+            }
+        } else {
+            for (name, value, append) in &stage.prefix_assignments {
+                trace_assignment(session, &streams, name, value, *append);
+            }
+            if !words.is_empty() {
+                let command = words
+                    .iter()
+                    .map(|word| trace_word(&word.to_string_lossy()))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                session.trace(&streams, format_args!("{command}"));
+            }
+        }
+    }
     for redirect in stage.redirects {
         if let Err(error) = streams.redirect(redirect, session, &mut substitution_status) {
             return expansion_failed(&mut streams, error, session);
@@ -3131,6 +3339,7 @@ fn start(
             } else if let Some((name, value, append)) =
                 word.to_str().and_then(shell::scalar_assignment)
             {
+                let previous = (name == "BASH_XTRACEFD").then(|| session.state.variable(name));
                 let result = if in_pipeline {
                     session.state.check_writable(name).map_err(io::Error::other)
                 } else {
@@ -3142,6 +3351,11 @@ fn start(
                         session.discard_input = true;
                     }
                     return StageResult::Status(1);
+                }
+                if let Some(previous) = previous
+                    && let Some(message) = session.update_xtrace_fd(previous, &streams.extra)
+                {
+                    streams.diagnostic(format_args!("{message}"));
                 }
             }
         }
@@ -3906,7 +4120,9 @@ fn execute_prepared(
         if commands.is_empty() {
             session.status = 0;
         } else {
+            session.state.xtrace_depth += 1;
             run_sequence(commands, session, Some(&streams));
+            session.state.xtrace_depth -= 1;
         }
         return StageResult::Status(session.status);
     }

@@ -77,6 +77,65 @@ fn public_exit_trap_runs_before_the_shell_returns() {
 }
 
 #[test]
+fn xtrace_reports_expanded_words_and_nested_commands_to_stderr() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .env_remove("PS4")
+        .args([
+            "-xc",
+            r#"PS4='[${label}] '; label=trace
+f() { printf '%s\n' "$1"; }
+value=$(printf 'two words')
+f "$value"
+[[ -n "$value" ]]
+: "$-"
+eval ': evaluated'
+set +x
+printf done"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"two words\ndone");
+    assert_eq!(
+        result.stderr,
+        b"+ PS4='[${label}] '\n[] label=trace\n[[trace] printf 'two words'\n[trace] value='two words'\n[trace] f 'two words'\n[trace] printf '%s\\n' 'two words'\n[trace] [[ -n two words ]]\n[trace] : hxB\n[trace] eval ': evaluated'\n[[trace] : evaluated\n[trace] set +x\n"
+    );
+}
+
+#[test]
+fn xtrace_uses_and_closes_the_persistent_trace_descriptor() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .env_remove("BASH_XTRACEFD")
+        .env_remove("PS4")
+        .args([
+            "-c",
+            "exec 4>trace; BASH_XTRACEFD=4; set -o xtrace; echo body; unset BASH_XTRACEFD; echo restored; set +o xtrace; echo silent",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"body\nrestored\nsilent\n");
+    assert_eq!(result.stderr, b"+ echo restored\n+ set +o xtrace\n");
+    assert_eq!(
+        fs::read(directory.path().join("trace")).unwrap(),
+        b"+ echo body\n+ unset BASH_XTRACEFD\n"
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            "exec 4>closed; BASH_XTRACEFD=4; unset BASH_XTRACEFD; echo error >&4",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("4: Bad file descriptor"));
+}
+
+#[test]
 fn public_array_pattern_replacement_keeps_nested_quotes_balanced() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

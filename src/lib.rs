@@ -174,6 +174,7 @@ fn run(test_driver: bool) -> i32 {
         return with_state(snapshot, |state| {
             source.to_str().map_or(2, |source| {
                 if flag == pipeline::SUBSTITUTION_FLAG {
+                    state.xtrace_depth += 1;
                     if !state.shopt_enabled("inherit_errexit") {
                         state.set_option("errexit", false);
                     }
@@ -263,6 +264,7 @@ struct InvocationOptions {
     posix: bool,
     errexit: bool,
     pipefail: bool,
+    xtrace: bool,
 }
 
 impl InvocationOptions {
@@ -275,7 +277,11 @@ impl InvocationOptions {
             ..ShellState::default()
         };
         state.set_option("posix", self.posix);
-        for (name, enabled) in [("errexit", self.errexit), ("pipefail", self.pipefail)] {
+        for (name, enabled) in [
+            ("errexit", self.errexit),
+            ("pipefail", self.pipefail),
+            ("xtrace", self.xtrace),
+        ] {
             if enabled {
                 state.set_option(name, true);
             }
@@ -348,8 +354,9 @@ fn parse_invocation(arguments: &[OsString]) -> Option<ParsedInvocation<'_>> {
                 'a' => options.allexport = true,
                 'f' => options.noglob = true,
                 'e' => options.errexit = true,
+                'x' => options.xtrace = true,
                 'i' | 'l' | 'm' | 'b' | 'B' | 'C' | 'E' | 'H' | 'P' | 'T' | 'h' | 'k' | 'p'
-                | 't' | 'v' | 'x' | 'n' | 'r' => {}
+                | 't' | 'v' | 'n' | 'r' => {}
                 'o' => {
                     let name = if offset < letters.len() {
                         let name = &letters[offset..];
@@ -366,6 +373,7 @@ fn parse_invocation(arguments: &[OsString]) -> Option<ParsedInvocation<'_>> {
                         "posix" => options.posix = true,
                         "errexit" => options.errexit = true,
                         "pipefail" => options.pipefail = true,
+                        "xtrace" => options.xtrace = true,
                         "history" => {}
                         _ => return None,
                     }

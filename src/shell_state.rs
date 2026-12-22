@@ -377,6 +377,8 @@ pub struct ShellState {
     #[serde(default)]
     pub(crate) ignore_errexit: bool,
     #[serde(default)]
+    pub(crate) xtrace_depth: usize,
+    #[serde(default)]
     pub(crate) nounset: bool,
     #[serde(default)]
     pub(crate) allexport: bool,
@@ -977,6 +979,9 @@ impl ShellState {
         self.binding_mut_at(VariableScope::GLOBAL, "IFS").scalar = Some(DEFAULT_IFS.to_owned());
         self.sync_environment("IFS");
         self.binding_mut_at(VariableScope::GLOBAL, "OPTIND").scalar = Some("1".to_owned());
+        if inherited_environment("PS4").is_none() {
+            self.binding_mut_at(VariableScope::GLOBAL, "PS4").scalar = Some("+ ".to_owned());
+        }
         let aliases = AssociativeArray::from_aliases(&self.aliases);
         let binding = self.binding_mut_at(VariableScope::GLOBAL, "BASH_ALIASES");
         binding.scalar = None;
@@ -4883,10 +4888,12 @@ fn set(
             );
             return 2;
         }
-        if !short
-            .bytes()
-            .all(|letter| matches!(letter, b'u' | b'a' | b'H' | b'f' | b'r' | b'm' | b'e'))
-        {
+        if !short.bytes().all(|letter| {
+            matches!(
+                letter,
+                b'u' | b'a' | b'H' | b'f' | b'r' | b'm' | b'e' | b'x'
+            )
+        }) {
             write_set_diagnostic(
                 errors,
                 location,
@@ -4901,6 +4908,7 @@ fn set(
                 b'f' => "noglob",
                 b'm' => "monitor",
                 b'e' => "errexit",
+                b'x' => "xtrace",
                 b'H' => continue,
                 b'r' => {
                     enable_restricted(state);

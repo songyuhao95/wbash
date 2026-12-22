@@ -4156,6 +4156,7 @@ def upstream_bash_tests(archive_path):
         "input-test": ["input-line.sh", "input-line.sub", "input.right"],
         "lastpipe": ["lastpipe.tests", "lastpipe.right", "lastpipe1.sub", "lastpipe2.sub"],
         "set-e": ["set-e.tests", "set-e.right", "set-e1.sub", "set-e2.sub", "set-e3.sub", "set-e3a.sub"],
+        "set-x": ["set-x.tests", "set-x.right", "set-x1.sub"],
         "parser": ["parser.tests", "parser.right", "parser1.sub"],
         "printf": [
             "run-printf",
@@ -4411,6 +4412,9 @@ expr() {
                 fixtures[group]["more-exp-helper"] = more_exp_helper
             if group == "read":
                 fixtures[group]["read-helper"] = read_helper
+    fixtures["set-x"]["run-set-x"] = fixtures["set-x"]["run-set-x"].replace(
+        b'"/tmp/${TEST_NAME}.check"', b'"${TMPDIR}/${TEST_NAME}.check"'
+    )
     printf3 = fixtures["printf"]["printf3.sub"]
     old_time_setup = (
         b"SHELLSTART=$(date +%s)\n"
@@ -4678,7 +4682,7 @@ zecho() {
             presence={f"{group}.output": group == "array"},
             environment={
                 "THIS_SH": "bash", "BASH_TSTOUT": f"{group}.output",
-                **({"TMPDIR": "."} if group in ("lastpipe", "set-e") else {}),
+                **({"TMPDIR": "."} if group in ("lastpipe", "set-e", "set-x") else {}),
                 **({"BASH_ENV": "./array-helper"} if group == "array" else {}),
                 **({"BASH_ENV": "./assoc-helper"} if group == "assoc" else {}),
                 **({"BASH_ENV": "./gnu-helper"} if group in helper_groups else {}),
