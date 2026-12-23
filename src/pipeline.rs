@@ -1901,8 +1901,8 @@ fn evaluate_conditional_term(
         .iter()
         .map(|argument| shell_text::to_native(argument).into_owned())
         .collect::<Vec<_>>();
-    let matched =
-        crate::shell_builtins::evaluate_conditional_test(&resolved).map_err(io::Error::other)?;
+    let matched = crate::shell_builtins::evaluate_conditional_test(&resolved, session.state)
+        .map_err(io::Error::other)?;
     Ok(matched ^ negate)
 }
 
@@ -3053,6 +3053,18 @@ impl<'a> Session<'a> {
         streams: &Streams,
         previous_status: i32,
     ) -> io::Result<(String, i32)> {
+        let snapshot_count = self.snapshots.len();
+        let result = self.substitute_inner(source, streams, previous_status);
+        self.snapshots.truncate(snapshot_count);
+        result
+    }
+
+    fn substitute_inner(
+        &mut self,
+        source: &str,
+        streams: &Streams,
+        previous_status: i32,
+    ) -> io::Result<(String, i32)> {
         crate::shell::set_parser_posix(self.state.posix);
         match crate::shell::substitution_commands(
             source,
@@ -3292,6 +3304,18 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
 }
 
 fn run_pipeline(
+    stages: Vec<Stage>,
+    inverted: bool,
+    session: &mut Session,
+    inherited: Option<&Streams>,
+) -> Option<i32> {
+    let snapshot_count = session.snapshots.len();
+    let result = run_pipeline_inner(stages, inverted, session, inherited);
+    session.snapshots.truncate(snapshot_count);
+    result
+}
+
+fn run_pipeline_inner(
     mut stages: Vec<Stage>,
     inverted: bool,
     session: &mut Session,
@@ -5151,10 +5175,7 @@ fn execute_prepared(
         return StageResult::Status(streams.grep(name, arguments));
     }
     if program.to_str() == Some("printf") {
-        if in_pipeline
-            || find_exec("printf", arguments)
-            || session.mode == RunMode::Interactive && children::has_console()
-        {
+        if in_pipeline || find_exec("printf", arguments) {
             return start_builtin(session, &mut streams, "printf", arguments);
         }
         let location = session
@@ -5169,14 +5190,16 @@ fn execute_prepared(
                 let mut assign = |name: &str, count: usize| {
                     let _ = session.state.assign(name, &count.to_string());
                 };
-                crate::printf::printf_with_location_and_assignment(
+                let status = crate::printf::printf_with_location_and_assignment(
                     &printf_arguments,
                     input,
                     output,
                     errors,
                     location,
                     &mut assign,
-                )
+                );
+                let _ = output.flush();
+                status
             },
             &[],
         ));

@@ -1915,6 +1915,68 @@ fn unquoted_positional_expansions_follow_ifs_and_keep_nonwhitespace_empty_fields
 }
 
 #[test]
+fn ifs_whitespace_and_nonwhitespace_delimiters_preserve_empty_fields() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"show() { printf '%s:' "$#"; for field in "$@"; do printf '<%s>' "$field"; done; printf '\n'; }
+IFS=': '
+for value in ' :' ': :' 'a :' 'a: :b' ' :x' 'x: ' 'x::' '  ' 'a  b' ': : ' 'a : b'; do show $value; done
+set -- ' :' ': :' 'a: :b'; show $@; show "$@"
+values=(' :' ': :' 'a: :b'); show ${values[@]}; show "${values[@]}""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"1:<>\n2:<><>\n1:<a>\n3:<a><><b>\n2:<><x>\n1:<x>\n2:<x><>\n0:\n2:<a><b>\n2:<><>\n2:<a><b>\n7:<><><><><a><><b>\n3:< :><: :><a: :b>\n7:<><><><><a><><b>\n3:< :><: :><a: :b>\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn repeated_command_substitutions_release_worker_snapshots() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"for index in {1..125}; do value=$(printf '%s' "$index"); [ "$value" = "$index" ] || exit 1; done; printf 'done\n'"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"done\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn read_mixed_ifs_keeps_the_last_variable_remainder() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"for value in '  :: ' ' : ' 'a : b : c :' 'a :' 'a: ' ': :' 'a b c' '  a : : b  '; do
+IFS=': ' read -r first rest <<< "$value"
+printf '<%s>|<%s>\n' "$first" "$rest"
+done
+for value in 'a:' ': :' 'a : b : c :' '  :: '; do
+IFS=': ' read -r only <<< "$value"
+printf 'one:<%s>\n' "$only"
+done
+value=' a  b\ '
+read first rest <<< "$value"; printf 'two:<%s>|<%s>\n' "$first" "$rest"
+read only <<< "$value"; printf 'single:<%s>\n' "$only""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"<>|<>\n<>|<>\n<a>|<b : c :>\n<a>|<>\n<a>|<>\n<>|<>\n<a>|<b c>\n<a>|<: b>\none:<a>\none:<: :>\none:<a : b : c :>\none:<::>\ntwo:<a>|<b >\nsingle:<a  b>\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn public_script_keeps_its_name_arguments_stdin_and_last_status() {
     let directory = TestDirectory::new();
     let script = "示例 script.sh";
@@ -6864,6 +6926,20 @@ printf 'other:%s\n' "$?"
     assert!(result.status.success(), "{result:?}");
     assert_eq!(result.stdout, b"terminated:143\nchild:1\nother:9\n");
     assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn test_and_bracket_read_current_shell_options_and_variables() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"set +o allexport; test -o allexport; printf '%s\n' "$?"; set -o allexport; [ -o allexport ]; printf '%s\n' "$?"; unset absent; test -v absent; printf '%s\n' "$?"; present=; [ -v present ]; printf '%s\n' "$?"; values[3]=item; test -v 'values[3]'; printf '%s\n' "$?"; test -v 'values[2]'; printf '%s\n' "$?"; declare -n reference=present; test -R reference; printf '%s\n' "$?"; [[ -o allexport ]]; printf '%s\n' "$?""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"1\n0\n1\n0\n0\n1\n0\n0\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
 }
 
 #[test]

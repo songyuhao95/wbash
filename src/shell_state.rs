@@ -833,6 +833,8 @@ pub fn has_session_builtin(program: &str) -> bool {
             | "fg"
             | "bg"
             | "wait"
+            | "test"
+            | "["
             | "typeset"
     )
 }
@@ -1963,6 +1965,9 @@ impl ShellState {
         let location = diagnostics.location;
         let errors = &mut *diagnostics.errors;
         Ok(match program {
+            "test" | "[" => {
+                crate::shell_builtins::test_in_session(self, program, arguments, location, errors)
+            }
             "cd" => crate::shell_builtins::cd_in_session(self, arguments, output, errors, location),
             "declare" | "local" | "typeset" => self.declare(arguments, output, &mut diagnostics),
             "read" => {
@@ -3180,38 +3185,37 @@ impl ShellState {
             }
             position
         };
+        let next_field = |start: usize| {
+            let mut end = start;
+            while end < marked.len() && (marked[end].1 || !is_ifs(marked[end].0)) {
+                end += 1;
+            }
+            let mut next = end;
+            if next < marked.len() {
+                let whitespace = is_ifs_ws(marked[next].0);
+                next = skip_whitespace(next + 1);
+                if whitespace
+                    && next < marked.len()
+                    && !marked[next].1
+                    && is_ifs(marked[next].0)
+                    && !is_ifs_ws(marked[next].0)
+                {
+                    next = skip_whitespace(next + 1);
+                }
+            }
+            (end, next)
+        };
         let mut fields: Vec<String> = Vec::new();
         if ifs_bytes.is_empty() {
             fields.push(line.clone());
         } else {
             let mut position = skip_whitespace(0);
-            loop {
-                if position >= marked.len() {
-                    break;
-                }
-                let start = position;
-                while position < marked.len() && (marked[position].1 || !is_ifs(marked[position].0))
-                {
-                    position += 1;
-                }
+            while position < marked.len() {
+                let (end, next) = next_field(position);
                 fields.push(
-                    shell_text::from_bytes(&marked_bytes(&marked[start..position])).into_owned(),
+                    shell_text::from_bytes(&marked_bytes(&marked[position..end])).into_owned(),
                 );
-                if position >= marked.len() {
-                    break;
-                }
-                if !marked[position].1 && is_ifs(marked[position].0) {
-                    let whitespace = is_ifs_ws(marked[position].0);
-                    position += 1;
-                    if whitespace || position < marked.len() {
-                        position = skip_whitespace(position);
-                    }
-                    if position >= marked.len() {
-                        break;
-                    }
-                } else {
-                    break;
-                }
+                position = next;
             }
         }
         if array && self.pattern_locale() != PatternLocale::C && !value.is_ascii() {
@@ -3245,66 +3249,26 @@ impl ShellState {
         }
         let mut scalar_values: Vec<String> = Vec::new();
         if !array && !names.is_empty() {
-            if names.len() == 1 {
-                let mut start = skip_whitespace(0);
-                let mut end = marked.len();
-                while end > start && is_ifs_ws(marked[end - 1].0) {
-                    end -= 1;
-                }
-                if start > end {
-                    start = end;
-                }
-                scalar_values
-                    .push(shell_text::from_bytes(&marked_bytes(&marked[start..end])).into_owned());
-            } else {
-                let mut position = skip_whitespace(0);
-                for _ in 0..names.len() - 1 {
-                    let start = position;
-                    if position < marked.len()
-                        && !(marked[position].1 || !is_ifs(marked[position].0))
-                    {
-                        position += 1;
-                        position = skip_whitespace(position);
-                        scalar_values.push(String::new());
-                        let _ = start;
-                        continue;
-                    }
-                    while position < marked.len()
-                        && (marked[position].1 || !is_ifs(marked[position].0))
-                    {
-                        position += 1;
-                    }
-                    scalar_values.push(
-                        shell_text::from_bytes(&marked_bytes(&marked[start..position]))
-                            .into_owned(),
-                    );
-                    if position < marked.len() && !marked[position].1 && is_ifs(marked[position].0)
-                    {
-                        let whitespace = is_ifs_ws(marked[position].0);
-                        position += 1;
-                        if whitespace || position < marked.len() {
-                            position = skip_whitespace(position);
-                        }
-                    }
-                }
-                let start = position;
-                let mut end = marked.len();
-                while end > start && !marked[end - 1].1 && is_ifs_ws(marked[end - 1].0) {
-                    end -= 1;
-                }
-                if end > start
-                    && !marked[end - 1].1
-                    && is_ifs(marked[end - 1].0)
-                    && !is_ifs_ws(marked[end - 1].0)
-                {
-                    end -= 1;
-                    while end > start && !marked[end - 1].1 && is_ifs_ws(marked[end - 1].0) {
-                        end -= 1;
-                    }
-                }
-                scalar_values
-                    .push(shell_text::from_bytes(&marked_bytes(&marked[start..end])).into_owned());
+            let mut position = skip_whitespace(0);
+            for _ in 0..names.len() - 1 {
+                let (end, next) = next_field(position);
+                scalar_values.push(
+                    shell_text::from_bytes(&marked_bytes(&marked[position..end])).into_owned(),
+                );
+                position = next;
             }
+            let (field_end, next) = next_field(position);
+            let end = if next == marked.len() {
+                field_end
+            } else {
+                let mut end = marked.len();
+                while end > position && is_ifs_ws(marked[end - 1].0) {
+                    end -= 1;
+                }
+                end
+            };
+            scalar_values
+                .push(shell_text::from_bytes(&marked_bytes(&marked[position..end])).into_owned());
         }
 
         if array {

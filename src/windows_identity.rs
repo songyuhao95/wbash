@@ -2,13 +2,15 @@ use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::mem::{offset_of, size_of};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Security::{
-    EqualSid, GetTokenInformation, LookupAccountNameW, PSID, SID_AND_ATTRIBUTES, SidTypeUser,
-    TOKEN_GROUPS, TOKEN_PRIMARY_GROUP, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenPrimaryGroup,
-    TokenUser,
+    EqualSid, GROUP_SECURITY_INFORMATION, GetTokenInformation, LookupAccountNameW,
+    OWNER_SECURITY_INFORMATION, PSID, SID_AND_ATTRIBUTES, SidTypeUser, TOKEN_GROUPS,
+    TOKEN_PRIMARY_GROUP, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenPrimaryGroup, TokenUser,
 };
+use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 use windows_sys::Win32::System::SystemServices::{SE_GROUP_ENABLED, SE_GROUP_LOGON_ID};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -28,6 +30,39 @@ struct Options {
 struct TokenBuffer {
     words: Vec<usize>,
     length: usize,
+}
+
+pub(crate) fn file_matches_current_identity(path: &Path, group: bool) -> bool {
+    let matches = || -> io::Result<bool> {
+        let file = crate::windows_permissions::open_security(path, READ_CONTROL, true)?;
+        let descriptor = crate::windows_permissions::Descriptor::read(
+            &file,
+            if group {
+                GROUP_SECURITY_INFORMATION
+            } else {
+                OWNER_SECURITY_INFORMATION
+            },
+        )?;
+        let mut token = null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        let identity =
+            TokenBuffer::read(&token, if group { TokenPrimaryGroup } else { TokenUser })?;
+        let current = if group {
+            unsafe { (*identity.pointer::<TOKEN_PRIMARY_GROUP>()).PrimaryGroup }
+        } else {
+            unsafe { (*identity.pointer::<TOKEN_USER>()).User.Sid }
+        };
+        let owner = if group {
+            descriptor.group
+        } else {
+            descriptor.owner
+        };
+        Ok(!owner.is_null() && unsafe { EqualSid(owner, current) } != 0)
+    };
+    matches().unwrap_or(false)
 }
 
 impl TokenBuffer {

@@ -247,7 +247,13 @@ impl Word {
             let mut part = word.slice(start, *boundary);
             part.drop_if_empty = word.drop_if_empty;
             part.preserve_empty = *preserve_empty;
+            let previous_count = fields.len();
             fields.extend(part.split_fields());
+            if *preserve_empty && fields.len() == previous_count {
+                let mut empty = word.slice(*boundary, *boundary);
+                empty.preserve_empty = true;
+                fields.push(empty);
+            }
             start = *boundary;
         }
         let mut part = word.slice(start, word.text.len());
@@ -7895,15 +7901,20 @@ fn append_positional_at<'value>(
             let preserve_empty = !split_fields || (value.is_empty() && ifs.has_nonwhitespace());
             word.field_boundaries
                 .push((word.text.len(), preserve_empty));
-            // A non-whitespace separator at the end of a list element leaves a
-            // null field after it, and the next element starts a fresh field.
             let bytes = shell_text::bytes(value);
-            let trailing_separator = split_fields
+            let separators = ifs.ranges(&bytes);
+            if split_fields
                 && ifs.has_nonwhitespace()
-                && ifs.ranges(&bytes).last().is_some_and(|range| {
-                    range.end == bytes.len() && !matches!(bytes[range.start], b' ' | b'\t' | b'\n')
-                });
-            if trailing_separator {
+                && let Some(separator) = separators.last()
+                && !matches!(bytes[separator.start], b' ' | b'\t' | b'\n')
+                && bytes[separator.end..]
+                    .iter()
+                    .all(|byte| matches!(byte, b' ' | b'\t' | b'\n'))
+                && (separator.start == 0
+                    || !bytes[..separator.start]
+                        .iter()
+                        .all(|byte| matches!(byte, b' ' | b'\t' | b'\n')))
+            {
                 word.field_boundaries.push((word.text.len(), true));
             }
         } else if split_fields && value.is_empty() && ifs.has_nonwhitespace() {

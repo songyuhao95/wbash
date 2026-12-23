@@ -16,20 +16,20 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 `[[ ... ]]` 条件表达式与正则捕获修复后的验收结果。
+本表记录 IFS、`read` 与 `test` 状态检查修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **410 通过 / 0 失败**，1 项测试忽略 |
-| 固定 CentOS 全量差分矩阵 | **868 / 869 通过** |
+| Windows x64 release 串行测试 | **414 通过 / 0 失败**，1 项测试忽略 |
+| 固定 CentOS 全量差分矩阵 | **869 / 870 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **54 组已登记，全部通过，剩余 25 组** |
-| 上游差分组 | **54 / 54 通过** |
+| GNU Bash 4.4 默认 79 组 | **55 组已登记，全部通过，剩余 24 组** |
+| 上游差分组 | **55 / 55 通过** |
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `6733cd2b8e7c6a31187512afdfc2c8237fe1669a61faa6d4020147f3266cd563` |
+| 最后一次发布包 SHA-256 | `f3dd7bd6bb3184e5ba4e7a02d6c18505b84926cf2643e81881f36feb45327b07` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -115,7 +115,7 @@ python .\scripts\centos-reference.py `
 ```
 
 - 结果解析：`target\centos-reference-run\report.json`，键为用例名，含两侧状态、stdout/stderr/base64 与文件断言。`upstream-run-*` 即 GNU 组。
-- 期望为 **868** 项中通过 **867** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。
+- 期望为 **870** 项中通过 **869** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。
 - GNU 归档固定 SHA-256 由两个脚本校验；`WBASH_GUEST_TIMEOUT`（秒，默认 180）可调大慢机超时；比较阶段临时清理失败不影响结论。
 - 矩阵必须使用**最新源码重建的发布包**运行，否则测到旧二进制。
 - 试跑单个 GNU 组时，从 `bash-4.4.tar.gz` 解出完整 `tests/` 到临时目录，设 `THIS_SH`、`BASH_TSTOUT`、`TMPDIR`、`TEMP/TMP`，按组设置 `BASH_ENV` helper；`scripts/centos-reference.py::upstream_bash_tests` 是正式夹具与 helper 的唯一权威来源。临时试跑脚本和辅助文件留在构建目录。
@@ -157,18 +157,19 @@ python .\scripts\centos-reference.py `
 - Windows 重定向 `/dev/null` 映射 `NUL`；`stat` 投影文件 ID/SID；`chmod`/`getfacl`/`setfacl`/`getfattr`/`setfattr` 映射到 Windows ACL、属性或命名数据流。
 - `Session` 的 `exec_streams`/`exec_redirected` 保存 `exec >file`/`2>file`/`<file`/`3>file`/`>>file` 的持久流；`exec command` 执行后退出当前 Shell；未真正替换进程映像，`-c/-a/-l` 仅部分解析/行为。
 - `read` 用带转义标记的输入队列做反斜杠/续行、`-r`、IFS 空白/非空白切分、数组尾部空字段、标量首尾规则；`-u` 通过 `BuiltinDiagnostics.extra` 的 fd 表；`-t` 通过 Windows `PeekNamedPipe` 轮询与 `Job`/控制流集成（超时返回 142，`-t 0` 仅轮询）。
-- `printf` 直接路径由 `pipeline.rs` 在非交互脚本中注入脚本位置和 `%n` 赋值回调；交互控制台仍走 `start_builtin` 以保留控制台渲染；`session_builtin_required` 只对 `printf -v` 返回 true，避免破坏交互。
+- 普通 `printf` 在当前 Shell 中同步执行，注入脚本位置和 `%n` 赋值回调，并在返回前刷新输出，避免交互行编辑擦除序列与输出交错。管道和 `find -exec` 仍走工作进程路径。
 - `command -v/-V` 与 `type` 使用命令缓存快照/可变缓存；ShellState 中 `type` 命中会递增 hits；外部工具入口 `ps` 通过 `src/lib.rs` 注册并打包为 `ps.exe`。
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 54 组
+### 6.1 GNU 已登记并全部通过的 55 组
 `cond` 组已通过。
 `coproc` 组已通过。
+`ifs-posix` 组已通过。
 `alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`tilde`、`tilde2`、`type`。
 
-### 6.2 剩余 25 组
-- 小修复/中等（9）：`cprint`、`exp-tests`、`func`、`heredoc`、`ifs-posix`、`intl`、`redir`、`test`、`vredir`。
+### 6.2 剩余 24 组
+- 小修复/中等（8）：`cprint`、`exp-tests`、`func`、`heredoc`、`intl`、`redir`、`test`、`vredir`。
 - 大特性（16）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`jobs`、`nameref`、`new-exp`、`posixpipe`、`trap`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
@@ -179,6 +180,10 @@ python .\scripts\centos-reference.py `
 5. **其他大特性**：作业状态通知/`fg`/`bg`、历史扩展、`export -f`、完整 `trap` 语义、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
 
 ### 6.4 已实现命令的深水区现状（本次周期新增/完善）
+
+- **IFS 与 `read`** 保留混合空白和非空白分隔符产生的空字段，处理位置参数及数组展开。`read` 的最后一个变量保留应有的剩余分隔符和转义空白。GNU `ifs-posix` 与 `read` 组均通过。
+- **`test`、`[`** 在 Shell 中读取当前选项、变量与 nameref 状态，支持 `-o/-v/-R`。`-O/-G` 通过 Windows 文件安全描述符与当前令牌比较所有者和主组。
+- **工作进程快照** 在命令替换和管道完成后释放对应快照，避免长脚本持续累积。
 
 - **条件表达式**支持 `[[ ... ]]` 的算术比较、短路求值、扩展模式与 `nocasematch`。正则匹配更新 `BASH_REMATCH`，保留引用与字符类语义，非法正则返回 2。已通过 GNU `cond` 组。正则实现仍受底层引擎和 Windows locale 支持范围限制。
 
@@ -219,12 +224,12 @@ python .\scripts\centos-reference.py `
 5. **禁止修改用户环境文件**：`Linux_test.txt`（若存在）只读、用户所有；不得修改、移动、发送或泄露。
 6. **沙箱/工作规则**：当前会话文件策略为 `danger-full-access`，审批默认禁用；不设置 `sandbox_permissions`。AI 代理若用保留 mtime 的编辑方式，构建前需 `touch` 源文件；普通 apply_patch 不需要。运行 wbash/驱动前设置 `TEMP/TMP/TMPDIR`。打包前停止残留 `wbash` 进程；若发布目录被占用则清理后重打。QEMU 慢机可设 `WBASH_GUEST_TIMEOUT`。`git push` 认证失败可执行一次 `gh auth setup-git`。
 7. **测试夹具补充**：向 GNU 组登记需在 `scripts/centos-reference.py` 的 `explicit_group_files` 添加组文件、在 `helper_groups`/专用 helper/BASH_ENV 接线；`.right` 二进制比对可能含控制字节。`printf` 的 Windows 适配仅替换外部时间来源（固定时间戳）并使用 `C.UTF-8`；`read` 适配 `/tmp/IN`→相对文件、`delay` helper（Linux `sleep` / Windows PowerShell `Start-Sleep`）、`cat`、超时示例初值；两端 helper 与超时预算必须都评估。
-8. **Windows 交互注意**：`printf` 非交互脚本需注入脚本位置和 `%n` 赋值回调，但交互控制台仍走既有 `start_builtin` 路径；不要粗暴让所有 `printf` 都进 `session_builtin_required`，否则会破坏 ConPTY 测试。
+8. **Windows 交互注意**：普通 `printf` 同步输出并刷新，保留脚本位置与 `%n` 回调。修改后需重复运行 ConPTY 函数测试，检查输出与行编辑控制序列是否交错。
 9. **未追踪产物**：`.gitignore` 已忽略 `/target/`、`__pycache__/`；交接前仍需删除以保持项目干净。
 
 ## 8. 最近验证记录
 
-- 2026-12-23，条件表达式修复后，Windows 串行测试 410 通过、1 忽略，发布入口 133/133，固定矩阵 868/869，GNU 54/54 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
+- 2026-12-23，IFS、`read`、`test` 与交互输出修复后，Windows 串行测试 414 通过、1 忽略，发布入口 133/133，固定矩阵 869/870，GNU 55/55 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。ConPTY 函数测试连续 15 次通过。
 
 ## 9. 接手第一步
 

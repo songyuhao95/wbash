@@ -307,7 +307,7 @@ pub fn test(
     _output: &mut dyn Write,
     errors: &mut dyn Write,
 ) -> i32 {
-    test_expression("test", arguments, errors)
+    test_expression("test", arguments, errors, None, None)
 }
 
 pub fn bracket(
@@ -324,21 +324,70 @@ pub fn bracket(
         let _ = writeln!(errors, "[: missing `]'");
         return 2;
     }
-    test_expression("[", expression, errors)
+    test_expression("[", expression, errors, None, None)
 }
 
-fn test_expression(name: &str, arguments: &[OsString], errors: &mut dyn Write) -> i32 {
-    match evaluate_test(arguments) {
+pub(crate) fn test_in_session(
+    state: &ShellState,
+    name: &str,
+    arguments: &[OsString],
+    location: Option<(&OsStr, usize)>,
+    errors: &mut dyn Write,
+) -> i32 {
+    let arguments = if name == "[" {
+        let Some((closing, expression)) = arguments.split_last() else {
+            write_test_error(name, &"missing `]'", location, errors);
+            return 2;
+        };
+        if closing != "]" {
+            write_test_error(name, &"missing `]'", location, errors);
+            return 2;
+        }
+        expression
+    } else {
+        arguments
+    };
+    test_expression(name, arguments, errors, Some(state), location)
+}
+
+fn write_test_error(
+    name: &str,
+    error: &dyn fmt::Display,
+    location: Option<(&OsStr, usize)>,
+    errors: &mut dyn Write,
+) {
+    if let Some((file, line)) = location {
+        let _ = writeln!(
+            errors,
+            "{}: line {line}: {name}: {error}",
+            file.to_string_lossy()
+        );
+    } else {
+        let _ = writeln!(errors, "{name}: {error}");
+    }
+}
+
+fn test_expression(
+    name: &str,
+    arguments: &[OsString],
+    errors: &mut dyn Write,
+    state: Option<&ShellState>,
+    location: Option<(&OsStr, usize)>,
+) -> i32 {
+    match evaluate_test(arguments, state) {
         Ok(value) => i32::from(!value),
         Err(error) => {
-            let _ = writeln!(errors, "{name}: {error}");
+            write_test_error(name, &error, location, errors);
             2
         }
     }
 }
 
-pub(crate) fn evaluate_conditional_test(arguments: &[OsString]) -> Result<bool, String> {
-    evaluate_test(arguments).map_err(|error| error.to_string())
+pub(crate) fn evaluate_conditional_test(
+    arguments: &[OsString],
+    state: &ShellState,
+) -> Result<bool, String> {
+    evaluate_test(arguments, Some(state)).map_err(|error| error.to_string())
 }
 
 enum TestError<'a> {
@@ -389,18 +438,18 @@ impl fmt::Display for TestError<'_> {
 
 type TestResult<'a> = Result<bool, TestError<'a>>;
 
-fn evaluate_test(operands: &[OsString]) -> TestResult<'_> {
+fn evaluate_test<'a>(operands: &'a [OsString], state: Option<&ShellState>) -> TestResult<'a> {
     match operands {
         [] => Ok(false),
         [value] => Ok(!value.is_empty()),
-        [operator, value] => two_argument_test(operator, value),
+        [operator, value] => two_argument_test(operator, value, state),
         [left, operator, right] => {
             let operator_text = operator.to_str().unwrap_or_default();
             match operator_text {
                 "-a" => Ok(!left.is_empty() && !right.is_empty()),
                 "-o" => Ok(!left.is_empty() || !right.is_empty()),
                 operator if is_binary_test(operator) => binary_test(left, operator, right),
-                _ if left == "!" => two_argument_test(operator, right).map(|value| !value),
+                _ if left == "!" => two_argument_test(operator, right, state).map(|value| !value),
                 _ if left.as_encoded_bytes().starts_with(b"(")
                     && right.as_encoded_bytes().starts_with(b")") =>
                 {
@@ -410,13 +459,13 @@ fn evaluate_test(operands: &[OsString]) -> TestResult<'_> {
             }
         }
         [negation, rest @ ..] if operands.len() == 4 && negation == "!" => {
-            evaluate_test(rest).map(|value| !value)
+            evaluate_test(rest, state).map(|value| !value)
         }
         [open, operator, value, close] if open == "(" && close == ")" => {
-            two_argument_test(operator, value)
+            two_argument_test(operator, value, state)
         }
         _ => {
-            let mut parser = TestParser(operands);
+            let mut parser = TestParser(operands, state);
             let result = parser.parse_or()?;
             if parser.0.is_empty() {
                 Ok(result)
@@ -427,9 +476,9 @@ fn evaluate_test(operands: &[OsString]) -> TestResult<'_> {
     }
 }
 
-struct TestParser<'a>(&'a [OsString]);
+struct TestParser<'a, 'state>(&'a [OsString], Option<&'state ShellState>);
 
-impl<'a> TestParser<'a> {
+impl<'a> TestParser<'a, '_> {
     fn parse_or(&mut self) -> TestResult<'a> {
         let mut result = self.parse_and()?;
         while self.consume("-o") {
@@ -485,7 +534,7 @@ impl<'a> TestParser<'a> {
                 return Err(TestError::ArgumentExpected);
             };
             self.0 = rest;
-            return two_argument_test(left, right);
+            return two_argument_test(left, right, self.1);
         }
         self.0 = remaining;
         Ok(!left.is_empty())
@@ -506,18 +555,34 @@ impl<'a> TestParser<'a> {
 fn is_file_test(operator: &str) -> bool {
     matches!(
         operator,
-        "-e" | "-a" | "-f" | "-d" | "-s" | "-r" | "-w" | "-x" | "-t" | "-L" | "-h"
+        "-e" | "-a" | "-f" | "-d" | "-s" | "-r" | "-w" | "-x" | "-t" | "-L" | "-h" | "-O" | "-G"
     )
 }
 
 fn is_unary_test(operator: &str) -> bool {
-    matches!(operator, "-n" | "-z") || is_file_test(operator)
+    matches!(operator, "-n" | "-z" | "-o" | "-v" | "-R") || is_file_test(operator)
 }
 
-fn two_argument_test<'a>(operator: &'a OsStr, value: &OsStr) -> TestResult<'a> {
+fn two_argument_test<'a>(
+    operator: &'a OsStr,
+    value: &OsStr,
+    state: Option<&ShellState>,
+) -> TestResult<'a> {
     match operator.to_str() {
         Some("!" | "-z") => Ok(value.is_empty()),
         Some("-n") => Ok(!value.is_empty()),
+        Some("-o") => Ok(value
+            .to_str()
+            .is_some_and(|option| state.is_some_and(|state| state.set_option_enabled(option)))),
+        Some("-v") => Ok(value.to_str().is_some_and(|name| {
+            state.map_or_else(
+                || std::env::var_os(name).is_some(),
+                |state| state.variable_is_set(name),
+            )
+        })),
+        Some("-R") => Ok(value
+            .to_str()
+            .is_some_and(|name| state.is_some_and(|state| state.nameref_target(name).is_some()))),
         Some(operator) if is_file_test(operator) => Ok(file_test(operator, value)),
         _ => Err(TestError::UnaryOperator(operator)),
     }
@@ -577,6 +642,9 @@ fn file_test(operator: &str, value: &OsStr) -> bool {
         },
         "-L" | "-h" => {
             std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+        }
+        "-O" | "-G" => {
+            crate::windows_identity::file_matches_current_identity(&path, operator == "-G")
         }
         _ => false,
     }

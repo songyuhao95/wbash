@@ -4124,6 +4124,7 @@ def upstream_bash_tests(archive_path):
     if digest != "d86b3392c1202e8ff5a423b302e6284db7f8f435ea9f39b5b1b20fd3ac36dfcb":
         raise ValueError(f"Expected the GNU Bash 4.4 release archive, got SHA-256 {digest}")
     explicit_group_files = {
+        "ifs-posix": ["ifs-posix.tests", "ifs-posix.right"],
         "cond": ["cond.tests", "cond.right", *(f"cond-regexp{index}.sub" for index in range(1, 4))],
         "coproc": ["coproc.tests", "coproc.right"],
         "type": ["type.tests", "type.right", *(f"type{index}.sub" for index in range(1, 5))],
@@ -4746,7 +4747,7 @@ zecho() {
     ] + [
         public_invocation(
             f"upstream-run-{group}", f"./run-{group}", files=files, exact_stderr=True,
-            timeout=60 if group == "dollars" else 30,
+            timeout=1800 if group == "ifs-posix" else 60 if group == "dollars" else 30,
             status=1 if group == "array" else 0,
             presence={f"{group}.output": group == "array"},
             environment={
