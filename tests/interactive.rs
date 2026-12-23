@@ -157,6 +157,7 @@ impl Shell {
         self.input.write_all(source.as_bytes()).unwrap();
     }
 
+    #[track_caller]
     fn expect(&mut self, text: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -251,6 +252,53 @@ impl Drop for Shell {
     fn drop(&mut self) {
         unsafe { TerminateProcess(self.process.as_raw_handle(), 1) };
     }
+}
+
+#[test]
+fn line_editor_completes_unicode_paths_commands_and_variables() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("日志 文件.txt"), b"").unwrap();
+    fs::create_dir(directory.path().join("中文目录")).unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("prntf\u{01}\u{0b}printf\t '<%s>\\n' 日志\t\r");
+    shell.expect("<日志 文件.txt>");
+    shell.expect("wbash$");
+    shell.send("printf '<%s>\\n' 中文\t\r");
+    shell.expect("<中文目录/>");
+    shell.expect("wbash$");
+    shell.send("WBASH_COMPLETION_VAR=value\r");
+    shell.expect("wbash$");
+    shell.send("printf '<%s>\\n' $WBASH_COMPLETION_V\t\r");
+    shell.expect("<value>");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn line_editor_searches_history_and_edits_with_shortcuts() {
+    let directory = tempfile::tempdir().unwrap();
+    let history = directory.path().join("history");
+    fs::write(&history, "printf selected > result\r\n").unwrap();
+    let mut shell = Shell::with_history(directory.path(), history.as_os_str());
+    shell.expect("wbash$");
+    shell.send("\u{12}");
+    shell.expect("reverse-i-search");
+    shell.send("selected\r");
+    shell.expect("wbash$");
+    assert_eq!(
+        fs::read(directory.path().join("result")).unwrap(),
+        b"selected"
+    );
+    shell.send("printf 'wrong'\u{05}\u{15}printf 'edited' > shortcut\r");
+    shell.expect("wbash$");
+    assert_eq!(
+        fs::read(directory.path().join("shortcut")).unwrap(),
+        b"edited"
+    );
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
 }
 
 #[test]

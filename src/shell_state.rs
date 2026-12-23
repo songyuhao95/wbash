@@ -814,6 +814,25 @@ pub fn session_builtin_required(program: &str, arguments: &[OsString]) -> bool {
 }
 
 impl ShellState {
+    #[cfg(windows)]
+    pub(crate) fn completion_names(&self) -> (Vec<String>, Vec<String>) {
+        let mut commands: Vec<_> = include_str!("commands.txt")
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        commands.extend("alias unalias declare export let read readonly set shift unset hash history getopts mapfile readarray local type trap kill shopt jobs wait typeset builtin break command continue eval exit exec return source test true false".split_whitespace().map(str::to_owned));
+        commands.extend(self.aliases.newest_first().map(|(name, _)| name.to_owned()));
+        commands.extend(self.functions.keys().cloned());
+        let variables = self
+            .bindings
+            .global
+            .keys()
+            .chain(self.bindings.locals.iter().flat_map(|scope| scope.keys()))
+            .cloned()
+            .collect();
+        (commands, variables)
+    }
+
     fn scope_bindings(&self, scope: VariableScope) -> &HashMap<String, VariableBinding> {
         match scope {
             VariableScope::GLOBAL => &self.bindings.global,

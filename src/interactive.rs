@@ -72,12 +72,25 @@ pub fn console_session() -> i32 {
 
 fn read_commands(state: &mut ShellState) -> i32 {
     let mut status = 0;
+    #[cfg(windows)]
+    let mut editor = match crate::line_editor::LineEditor::new() {
+        Ok(editor) => editor,
+        Err(error) => {
+            eprintln!("wbash: cannot initialize line editor: {error}");
+            return 1;
+        }
+    };
     loop {
+        #[cfg(not(windows))]
         if let Err(error) = write!(io::stderr().lock(), "wbash$ ") {
             eprintln!("wbash: cannot write prompt: {error}");
             return 1;
         }
-        let source = match read_line() {
+        #[cfg(windows)]
+        let input = editor.read(state);
+        #[cfg(not(windows))]
+        let input = read_line();
+        let source = match input {
             Ok(Some(source)) => source,
             Ok(None) => return status,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {

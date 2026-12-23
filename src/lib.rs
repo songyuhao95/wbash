@@ -23,6 +23,8 @@ mod install;
 mod interactive;
 mod jq;
 mod less;
+#[cfg(windows)]
+mod line_editor;
 mod line_endings;
 mod locate;
 #[cfg(windows)]

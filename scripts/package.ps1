@@ -17,24 +17,7 @@ if ($LASTEXITCODE -ne 0) {
 
 $executable = Join-Path $targetDirectory "$architecture/release/wbash.exe"
 [IO.Directory]::CreateDirectory($outputDirectory) | Out-Null
-$commands = 'cat', 'head', 'tail', 'grep', 'sed', 'awk',
-            'cd', 'pwd', 'echo', 'printf', 'cut', 'sort', 'uniq',
-            'wc', 'tr', 'tee', 'find', 'xargs', 'expr', 'seq', 'sleep', 'yes', 'date', 'env', 'uname', 'timeout', 'id', 'clear', 'pgrep', 'pkill', 'ssh', 'scp', 'watch', 'nohup', 'top', 'bc', 'jq',
-            'ls', 'ps', 'touch', 'mkdir', 'rmdir', 'cp', 'mv', 'rm',
-            'du', 'df', 'diff', 'sdiff', 'diff3', 'patch',
-            'base32', 'base64', 'basename', 'cksum', 'comm', 'csplit',
-            'dd', 'dirname', 'egrep', 'expand', 'fgrep', 'fmt', 'fold',
-            'join', 'less', 'll', 'md5sum', 'mktemp', 'more', 'nl', 'od', 'paste', 'pr',
-            'readlink', 'realpath', 'sha1sum', 'sha224sum', 'sha256sum',
-            'sha384sum', 'sha512sum', 'shuf', 'split', 'sum', 'tac',
-            'truncate', 'unexpand', 'cmp', 'rev',
-            'gzip', 'gunzip', 'zcat', 'zgrep', 'tar', 'rename', 'which',
-            'dos2unix', 'unix2dos', 'iconv', 'tree', 'stat', 'file',
-            'zip', 'unzip', 'hexdump', 'strings', 'xxd', 'ln', 'install',
-            'locate', 'updatedb', 'whereis',
-            'bzip2', 'bunzip2', 'bzcat', 'xz', 'unxz', 'xzcat', 'zless', 'zmore', 'zipinfo', 'cpio',
-            'chmod', 'chown', 'chgrp', 'chattr', 'lsattr', 'getfacl', 'setfacl',
-            'getfattr', 'setfattr', 'shred', 'sync'
+$commands = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../src/commands.txt') -Raw).Trim() -split '\s+'
 if ($usingDefaultDirectory) {
     foreach ($entry in $commands) {
         Remove-Item -LiteralPath (Join-Path $OutputDirectory "w$entry.exe") -Force -ErrorAction SilentlyContinue

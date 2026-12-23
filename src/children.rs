@@ -4,7 +4,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{
     Group, Process, attach_interrupt, clear_interrupt, has_console, interrupted, process_exists,
-    spawn_console, take_inherited_descriptors, terminate_process,
+    spawn_console, take_inherited_descriptors, terminate_process, wait_console_input,
 };
 
 #[cfg(not(windows))]

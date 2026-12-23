@@ -31,6 +31,11 @@ struct Entry {
 }
 
 impl History {
+    #[cfg(windows)]
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|entry| entry.command.as_str())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.display_base == 0 && self.file_positions.is_empty()
     }

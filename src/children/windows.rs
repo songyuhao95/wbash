@@ -138,6 +138,18 @@ unsafe extern "system" fn on_control_event(event: u32) -> i32 {
     0
 }
 
+pub fn wait_console_input(input: HANDLE) -> io::Result<bool> {
+    let interrupt = INTERRUPT
+        .get()
+        .ok_or_else(|| io::Error::other("interrupt handler not initialized"))?;
+    let handles = [interrupt.as_raw_handle(), input];
+    match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } {
+        WAIT_OBJECT_0 => Ok(false),
+        result if result == WAIT_OBJECT_0 + 1 => Ok(true),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 pub fn interrupted() -> bool {
     INTERRUPT.get().is_some_and(|interrupt| unsafe {
         WaitForSingleObject(interrupt.as_raw_handle(), 0) == WAIT_OBJECT_0
