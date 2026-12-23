@@ -233,6 +233,13 @@ fn run(test_driver: bool) -> i32 {
             return source.to_str().map_or(2, interactive::execute_session);
         }
     }
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "--help")
+    {
+        print_wbash_help();
+        return 0;
+    }
     let Some(invocation) = parse_invocation(&arguments) else {
         eprintln!(
             "usage: wbash [-c command [name [argument ...]] | -s [argument ...] | [--] script [argument ...]]"
@@ -268,6 +275,37 @@ fn run(test_driver: bool) -> i32 {
             run_script(&invocation.options, script, parameters, descriptors)
         }
     }
+}
+
+fn print_wbash_help() {
+    println!(
+        r#"wbash - Windows native Bash-compatible shell
+
+Usage:
+  wbash                          Open an interactive terminal
+  wbash -c command [name [arg...]]
+  wbash -s [arg...]               Read a script from standard input
+  wbash [--] script [arg...]      Run a script file
+
+Options:
+  -c command  Execute command text. The optional name becomes $0.
+  -s          Read commands from standard input.
+  -e          Exit after an unhandled command failure.
+  -u          Report expansion of unset variables as an error.
+  -x          Trace commands to standard error.
+  -E          Inherit ERR traps in functions and subshells.
+  -a          Mark assigned variables for export.
+  -f          Disable pathname expansion.
+  -o name     Enable a named option, such as pipefail.
+  --posix     Enable POSIX shell behavior.
+  --          End option processing.
+  --help      Display this help and exit.
+
+Examples:
+  wbash -c 'printf "%s\n" hello'
+  wbash -e -- script.sh first
+  wbash -o pipefail -c 'false | true'"#
+    );
 }
 
 #[derive(Default)]

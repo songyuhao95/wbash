@@ -42,6 +42,29 @@ impl Drop for TestDirectory {
 }
 
 #[test]
+fn public_help_describes_startup_without_executing_a_script() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args(["--help", "missing.sh"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    let help = String::from_utf8(result.stdout).unwrap();
+    for expected in [
+        "Usage:",
+        "-c command",
+        "-s",
+        "-o name",
+        "--posix",
+        "Examples:",
+    ] {
+        assert!(help.contains(expected), "missing {expected}: {help}");
+    }
+}
+
+#[test]
 fn public_command_string_keeps_stdin_and_returns_the_command_status() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args(["-c", "cat; exit 23"])
