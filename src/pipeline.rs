@@ -2609,6 +2609,8 @@ impl<'a> Session<'a> {
                 group,
                 status: None,
                 notified: false,
+                suspension: None,
+                stop_signal: None,
             });
         Ok(())
     }

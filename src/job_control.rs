@@ -58,14 +58,26 @@ pub(crate) enum JobSpecError {
 }
 
 pub(crate) fn job_markers(jobs: &[BackgroundJob]) -> (Option<usize>, Option<usize>) {
-    let mut visible = jobs
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, job)| job.status.is_none() || !job.notified)
-        .map(|(index, _)| index);
-    let current = visible.next();
-    let previous = visible.next().or(current);
+    let select = |excluded| {
+        jobs.iter()
+            .enumerate()
+            .filter(|(index, job)| {
+                Some(*index) != excluded && (job.status.is_none() || !job.notified)
+            })
+            .max_by_key(|(index, job)| {
+                let priority = if job.suspension.is_some() {
+                    2
+                } else if job.status.is_none() {
+                    1
+                } else {
+                    0
+                };
+                (priority, *index)
+            })
+            .map(|(index, _)| index)
+    };
+    let current = select(None);
+    let previous = select(current).or(current);
     (current, previous)
 }
 
@@ -73,9 +85,10 @@ pub(crate) fn resolve_job(
     jobs: &[BackgroundJob],
     specification: &str,
 ) -> Result<usize, JobSpecError> {
-    let Some(name) = specification.strip_prefix('%') else {
+    let name = specification.strip_prefix('%').unwrap_or(specification);
+    if specification.is_empty() {
         return Err(JobSpecError::NotFound);
-    };
+    }
     let (current, previous) = job_markers(jobs);
     let selected = match name {
         "" | "%" | "+" => current,

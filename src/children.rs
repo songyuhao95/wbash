@@ -1,10 +1,14 @@
 #[cfg(windows)]
 mod signals;
 #[cfg(windows)]
+mod suspension;
+#[cfg(windows)]
 mod windows;
 
 #[cfg(windows)]
 pub use signals::{send_signal, subscribe_signal, take_pending_signals, unsubscribe_signal};
+#[cfg(windows)]
+pub use suspension::Suspension;
 #[cfg(windows)]
 pub use windows::{
     Group, Process, attach_interrupt, clear_interrupt, has_console, ignore_console_interrupts,
@@ -145,17 +149,89 @@ pub struct BackgroundJob {
     pub group: Group,
     pub status: Option<i32>,
     pub notified: bool,
+    pub suspension: Option<Suspension>,
+    pub stop_signal: Option<i32>,
 }
 
 impl BackgroundJob {
+    pub fn signal(&mut self, signal: i32) -> std::io::Result<()> {
+        match signal {
+            0 => Ok(()),
+            19 => self.stop(signal),
+            20..=22 => {
+                if send_signal(self.pid, signal)? {
+                    Ok(())
+                } else {
+                    self.stop(signal)
+                }
+            }
+            18 => {
+                self.resume()?;
+                let _ = send_signal(self.pid, signal)?;
+                Ok(())
+            }
+            17 | 23 | 28 => {
+                let _ = send_signal(self.pid, signal)?;
+                Ok(())
+            }
+            32.. => Err(std::io::ErrorKind::Unsupported.into()),
+            _ => {
+                if signal != 9 && send_signal(self.pid, signal)? {
+                    return Ok(());
+                }
+                self.terminate(128 + signal as u32)
+            }
+        }
+    }
+
     pub fn terminate(&mut self, exit_code: u32) -> std::io::Result<()> {
         #[cfg(windows)]
+        let result = self.group.terminate(exit_code);
+        #[cfg(not(windows))]
+        let result = self.process.terminate(exit_code);
+        if result.is_ok() {
+            self.suspension = None;
+            self.stop_signal = None;
+            self.notified = false;
+        }
+        result
+    }
+
+    pub fn stop(&mut self, signal: i32) -> std::io::Result<()> {
+        if self.suspension.is_some() {
+            return Ok(());
+        }
+        #[cfg(windows)]
         {
-            self.group.terminate(exit_code)
+            self.suspension = Some(suspension::suspend(&self.group)?);
+            self.stop_signal = Some(signal);
+            self.notified = false;
+            Ok(())
         }
         #[cfg(not(windows))]
         {
-            self.process.terminate(exit_code)
+            let _ = signal;
+            Err(std::io::ErrorKind::Unsupported.into())
         }
+    }
+
+    pub fn resume(&mut self) -> std::io::Result<()> {
+        if let Some(suspension) = &mut self.suspension {
+            suspension.resume()?;
+        }
+        self.suspension = None;
+        self.stop_signal = None;
+        self.notified = false;
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+pub struct Suspension;
+
+#[cfg(not(windows))]
+impl Suspension {
+    pub fn resume(&mut self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 }

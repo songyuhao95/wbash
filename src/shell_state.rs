@@ -821,6 +821,8 @@ pub fn has_session_builtin(program: &str) -> bool {
             | "kill"
             | "shopt"
             | "jobs"
+            | "fg"
+            | "bg"
             | "wait"
             | "typeset"
     )
@@ -843,7 +845,7 @@ impl ShellState {
             .split_whitespace()
             .map(str::to_owned)
             .collect();
-        commands.extend("alias unalias declare export let read readonly set shift unset hash history getopts mapfile readarray local type trap kill shopt jobs wait typeset builtin break command continue eval exit exec return source test true false".split_whitespace().map(str::to_owned));
+        commands.extend("alias unalias declare export let read readonly set shift unset hash history getopts mapfile readarray local type trap kill shopt jobs fg bg wait typeset builtin break command continue eval exit exec return source test true false".split_whitespace().map(str::to_owned));
         commands.extend(self.aliases.newest_first().map(|(name, _)| name.to_owned()));
         commands.extend(self.functions.keys().cloned());
         let variables = self
@@ -1907,6 +1909,7 @@ impl ShellState {
             "kill" => self.kill_builtin(arguments, output, errors),
             "shopt" => self.shopt(arguments, output, errors, location),
             "jobs" => self.jobs(arguments, output, errors),
+            "fg" | "bg" => self.foreground_background(program == "fg", arguments, output, errors),
             "wait" => self.wait(arguments, output, errors),
             "set" => set(self, arguments, output, errors, location),
             "shift" => shift_positional(&mut self.invocation, arguments, errors),
@@ -2582,28 +2585,7 @@ impl ShellState {
                     status = 1;
                     continue;
                 }
-                if signal != 0 && signal != 9 {
-                    match crate::children::send_signal(job.pid, signal) {
-                        Ok(true) => continue,
-                        Ok(false) => {}
-                        Err(error) => {
-                            let _ = writeln!(errors, "kill: {target}: {error}");
-                            status = 1;
-                            continue;
-                        }
-                    }
-                }
-                if matches!(signal, 17..=23 | 28 | 32..) {
-                    let _ = writeln!(
-                        errors,
-                        "kill: {target}: signal is not supported for Windows jobs"
-                    );
-                    status = 1;
-                    continue;
-                }
-                if signal != 0
-                    && let Err(error) = job.terminate(exit_code)
-                {
+                if let Err(error) = job.signal(signal) {
                     let _ = writeln!(errors, "kill: {target}: {error}");
                     status = 1;
                 }
@@ -2629,6 +2611,13 @@ impl ShellState {
             if signal == 0 {
                 if !crate::children::process_exists(pid) {
                     let _ = writeln!(errors, "kill: ({pid}) - No such process");
+                    status = 1;
+                }
+                continue;
+            }
+            if let Some(job) = self.background_jobs.iter_mut().find(|job| job.pid == pid) {
+                if let Err(error) = job.signal(signal) {
+                    let _ = writeln!(errors, "kill: ({pid}) - {error}");
                     status = 1;
                 }
                 continue;
@@ -3288,6 +3277,7 @@ impl ShellState {
                 }
                 for job in &mut self.background_jobs {
                     if job.status.is_none()
+                        && job.suspension.is_none()
                         && let Ok(Some(status)) = job.process.try_wait()
                     {
                         job.status = Some(status);
@@ -3301,7 +3291,11 @@ impl ShellState {
                 {
                     return self.wait_job(index, errors);
                 }
-                if !self.background_jobs.iter().any(|job| job.status.is_none()) {
+                if !self
+                    .background_jobs
+                    .iter()
+                    .any(|job| job.status.is_none() && job.suspension.is_none())
+                {
                     return 127;
                 }
                 if crate::children::interrupted() {
@@ -3311,8 +3305,12 @@ impl ShellState {
             }
         }
         if first == arguments.len() {
-            while !self.background_jobs.is_empty() {
-                let status = self.wait_job(0, errors);
+            while let Some(index) = self
+                .background_jobs
+                .iter()
+                .position(|job| job.suspension.is_none())
+            {
+                let status = self.wait_job(index, errors);
                 if !self.pending_signals.is_empty() || crate::children::interrupted() {
                     return status;
                 }
@@ -3362,6 +3360,9 @@ impl ShellState {
     }
 
     fn wait_job(&mut self, index: usize, errors: &mut dyn Write) -> i32 {
+        if let Some(signal) = self.background_jobs[index].stop_signal {
+            return 128 + signal;
+        }
         let status = loop {
             self.pending_signals
                 .extend(crate::children::take_pending_signals());
@@ -3388,6 +3389,88 @@ impl ShellState {
             }
         };
         self.background_jobs.remove(index);
+        status
+    }
+
+    fn foreground_background(
+        &mut self,
+        foreground: bool,
+        arguments: &[OsString],
+        output: &mut dyn Write,
+        errors: &mut dyn Write,
+    ) -> i32 {
+        let name = if foreground { "fg" } else { "bg" };
+        let arguments = arguments
+            .strip_prefix(&[OsString::from("--")])
+            .unwrap_or(arguments);
+        if let Some(option) = arguments.first().and_then(|argument| argument.to_str())
+            && option.starts_with('-')
+            && option != "-"
+        {
+            let _ = writeln!(errors, "{name}: {option}: invalid option");
+            return 2;
+        }
+        if foreground && arguments.len() > 1 {
+            let _ = writeln!(errors, "fg: too many arguments");
+            return 1;
+        }
+        let default = OsString::from("%+");
+        let arguments = if arguments.is_empty() {
+            std::slice::from_ref(&default)
+        } else {
+            arguments
+        };
+        let mut status = 0;
+        for argument in arguments {
+            let specification = argument.to_string_lossy();
+            let index = match job_control::resolve_job(&self.background_jobs, &specification) {
+                Ok(index) => index,
+                Err(error) => {
+                    write_job_error(errors, name, &specification, error);
+                    status = 1;
+                    continue;
+                }
+            };
+            let (current, previous) = job_control::job_markers(&self.background_jobs);
+            let job = &mut self.background_jobs[index];
+            if job.status.is_none() {
+                job.status = job.process.try_wait().ok().flatten();
+            }
+            if job.status.is_some() {
+                let _ = writeln!(errors, "{name}: job {} has terminated", job.id);
+                status = 1;
+                continue;
+            }
+            if !foreground && job.suspension.is_none() {
+                let _ = writeln!(errors, "bg: job {} already in background", job.id);
+                continue;
+            }
+            if let Err(error) = job.resume() {
+                let _ = writeln!(errors, "{name}: {specification}: {error}");
+                status = 1;
+                continue;
+            }
+            if foreground {
+                let _ = writeln!(output, "{}", job.command);
+                status = self.wait_job(index, errors);
+                if crate::children::interrupted() {
+                    let _ = self
+                        .background_jobs
+                        .get_mut(index)
+                        .map(|job| job.terminate(130));
+                }
+                return status;
+            }
+            let marker = if Some(index) == current {
+                '+'
+            } else if Some(index) == previous {
+                '-'
+            } else {
+                ' '
+            };
+            let _ = writeln!(output, "[{}]{marker} {} &", job.id, job.command);
+            self.last_background_pid = Some(job.pid);
+        }
         status
     }
 
@@ -3446,8 +3529,8 @@ impl ShellState {
         for index in selected {
             let job = &mut self.background_jobs[index];
             if (job.status.is_some() && job.notified)
-                || (state == 'r' && job.status.is_some())
-                || state == 's'
+                || (state == 'r' && (job.status.is_some() || job.suspension.is_some()))
+                || (state == 's' && job.suspension.is_none())
                 || (form == 'n' && job.notified)
             {
                 continue;
@@ -3462,10 +3545,11 @@ impl ShellState {
             let result = if form == 'p' {
                 writeln!(output, "{}", job.pid)
             } else {
-                let label = match job.status {
-                    None => "Running".to_owned(),
-                    Some(0) => "Done".to_owned(),
-                    Some(status) => format!("Exit {status}"),
+                let label = match (job.suspension.is_some(), job.status) {
+                    (true, _) => "Stopped".to_owned(),
+                    (false, None) => "Running".to_owned(),
+                    (false, Some(0)) => "Done".to_owned(),
+                    (false, Some(status)) => format!("Exit {status}"),
                 };
                 if form == 'l' {
                     writeln!(

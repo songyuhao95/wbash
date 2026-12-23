@@ -6533,17 +6533,84 @@ fn self_signals_run_traps_and_preserve_the_previous_status() {
 }
 
 #[test]
-fn unsupported_stop_and_continue_signals_do_not_terminate_jobs() {
+fn stopped_jobs_can_be_listed_resumed_and_foregrounded() {
+    let directory = TestDirectory::new();
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
         .args([
             "-c",
-            "(sleep 0.2; exit 7) &\nkill -STOP %1 2>/dev/null\nprintf 'stop:%s\\n' \"$?\"\nkill -CONT %1 2>/dev/null\nprintf 'continue:%s\\n' \"$?\"\nwait %1\nprintf 'job:%s\\n' \"$?\"\nkill -STOP $$ 2>/dev/null\nprintf 'self:%s\\n' \"$?\"",
+            r#"
+{ sleep 0.3; printf completed >finished; exit 7; } &
+kill -STOP %1 || exit 90
+jobs -s >stopped
+jobs -r >running
+wait %1
+printf 'stopped:%s\n' "$?"
+sleep 0.5
+[[ ! -f finished ]] || exit 91
+bg %1 >resumed || exit 92
+kill -STOP %1 || exit 93
+kill -CONT %1 || exit 94
+fg %1 >foreground
+printf 'foreground:%s\n' "$?"
+kill -STOP $$ 2>/dev/null
+printf 'self:%s\n' "$?"
+"#,
         ])
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"stop:1\ncontinue:1\njob:7\nself:1\n");
+    assert_eq!(result.stdout, b"stopped:147\nforeground:7\nself:1\n");
     assert!(result.stderr.is_empty(), "{result:?}");
+    let stopped = fs::read_to_string(directory.path().join("stopped")).unwrap();
+    assert!(stopped.contains("Stopped"), "{stopped:?}");
+    assert!(
+        fs::read(directory.path().join("running"))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        fs::read_to_string(directory.path().join("resumed"))
+            .unwrap()
+            .contains('&')
+    );
+    assert_eq!(
+        fs::read(directory.path().join("finished")).unwrap(),
+        b"completed"
+    );
+}
+
+#[test]
+fn foregrounding_and_terminating_stopped_jobs_preserves_wait_status() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            r#"
+(sleep 0.1; exit 4) &
+kill -STOP %1 || exit 90
+wait
+printf 'all:%s\n' "$?"
+fg >foreground
+printf 'fg:%s\n' "$?"
+(sleep 3; exit 5) &
+kill -STOP %1 || exit 91
+kill -KILL %1 || exit 92
+wait %1
+printf 'killed:%s\n' "$?"
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"all:0\nfg:4\nkilled:137\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert!(
+        fs::read_to_string(directory.path().join("foreground"))
+            .unwrap()
+            .contains("sleep")
+    );
 }
 
 #[test]
