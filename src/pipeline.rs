@@ -2834,6 +2834,52 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    fn start_coprocess(&mut self, name: &str, source: &str, inherited: &Streams) -> io::Result<()> {
+        let (child_input, parent_output) = io::pipe()?;
+        let (parent_input, child_output) = io::pipe()?;
+        let mut streams = inherited.try_clone()?;
+        streams.input = Some(file_from_pipe(child_input));
+        streams.output = Some(file_from_pipe(child_output));
+        let parent_input = file_from_pipe(parent_input);
+        let parent_output = file_from_pipe(parent_output);
+        let mut available =
+            (10..=i32::MAX as u32).filter(|fd| streams.extra_file(*fd, self.state).is_none());
+        let read_fd = available
+            .next()
+            .ok_or_else(|| io::Error::other("cannot allocate file descriptor"))?;
+        let write_fd = available
+            .next()
+            .ok_or_else(|| io::Error::other("cannot allocate file descriptor"))?;
+        drop(available);
+        self.start_background(source, Some(&streams))?;
+        let pid = self.state.last_background_pid.unwrap();
+        let assigned = self
+            .state
+            .assign_array(
+                name,
+                BTreeMap::from([(0, read_fd.to_string()), (1, write_fd.to_string())]),
+            )
+            .and_then(|()| self.state.assign(&format!("{name}_PID"), &pid.to_string()));
+        if let Err(error) = assigned {
+            if let Some(index) = self
+                .state
+                .background_jobs
+                .iter()
+                .position(|job| job.pid == pid)
+            {
+                let _ = self.state.background_jobs[index].terminate(1);
+                self.state.background_jobs.remove(index);
+            }
+            return Err(error);
+        }
+        self.state.descriptors.insert(read_fd, parent_input);
+        self.state.descriptors.insert(write_fd, parent_output);
+        self.state
+            .coprocesses
+            .insert(pid, (name.to_owned(), read_fd, write_fd));
+        Ok(())
+    }
+
     fn substitute(
         &mut self,
         source: &str,
@@ -3649,6 +3695,15 @@ fn start(
                     .insert(name.clone(), session.line);
                 session.state.functions.insert(name, body);
                 0
+            }
+            crate::shell::CompoundCommand::Coproc { name, source } => {
+                match session.start_coprocess(&name, &source, &streams) {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        streams.error(format_args!("coproc: {error}"));
+                        1
+                    }
+                }
             }
             crate::shell::CompoundCommand::Group(commands) => {
                 run_sequence(commands, session, Some(&streams));

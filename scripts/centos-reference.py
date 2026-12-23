@@ -4003,6 +4003,11 @@ def compare(guest, shell_driver, package, output):
                 if contents is None:
                     path.mkdir(parents=True, exist_ok=True)
                 else:
+                    if case.name == "upstream-run-type" and file == "type.right":
+                        contents = (contents
+                            .replace(b"/bin/sh", os.fsencode(str(package / "wbash.exe")))
+                            .replace(b"/tmp/bash", b"/tmp/wbash")
+                            .replace(b"bash is hashed", b"wbash is hashed"))
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(contents)
             environment = dict(os.environ, PATH=str(package) + os.pathsep + os.environ["PATH"])
@@ -4010,7 +4015,7 @@ def compare(guest, shell_driver, package, output):
             environment.update({
                 name: value.replace("{cwd}", str(directory)).replace(
                     "{cwd_posix}", directory.as_posix()
-                )
+                ).replace("{package}/wbash.exe", str(package / "wbash.exe"))
                 for name, value in case.windows_environment.items()
             })
             if case.name == "stat-time":
@@ -4119,6 +4124,7 @@ def upstream_bash_tests(archive_path):
     if digest != "d86b3392c1202e8ff5a423b302e6284db7f8f435ea9f39b5b1b20fd3ac36dfcb":
         raise ValueError(f"Expected the GNU Bash 4.4 release archive, got SHA-256 {digest}")
     explicit_group_files = {
+        "type": ["type.tests", "type.right", *(f"type{index}.sub" for index in range(1, 5))],
         "appendop": ["appendop.tests", "appendop.right", "appendop1.sub", "appendop2.sub"],
         "arith": [
             "arith.tests",
@@ -4420,6 +4426,20 @@ expr() {
         b'"/tmp/${TEST_NAME}.check"', b'"${TMPDIR}/${TEST_NAME}.check"'
     )
     printf3 = fixtures["printf"]["printf3.sub"]
+    time_checks = (
+        b"printf -v v1 \"%(%e-%b-%Y %T)T\\n\" $( $DATESECS && date +%s || perl -e 'print time')\n"
+        b'printf -v v2 "%(%e-%b-%Y %T)T\\n" -1\n',
+        b'v1=$(date +%s)\n'
+        b'printf -v v2 "%(%s)T" -1\n',
+    )
+    for sample in time_checks:
+        assert sample in printf3
+        printf3 = printf3.replace(
+            sample,
+            b"for time_attempt in 1 2 3; do\n" + sample
+            + b'[[ $v1 == "$v2" ]] && break\ndone\n',
+        )
+    fixtures["printf"]["printf3.sub"] = printf3
     old_time_setup = (
         b"SHELLSTART=$(date +%s)\n"
         b"SECS=1275250155\n"
@@ -4443,15 +4463,6 @@ expr() {
     assert old_time_setup in printf3
     printf3 = printf3.replace(old_time_setup, new_time_setup)
     printf3 = printf3.replace(
-        b"$( $DATESECS && date +%s || perl -e 'print time')", b"1275250155"
-    ).replace(
-        b'printf -v v2 "%(%e-%b-%Y %T)T\\n" -1',
-        b'printf -v v2 "%(%e-%b-%Y %T)T\\n" 1275250155',
-    ).replace(
-        b"v1=$(date +%s)\n", b"v1=1275250155\n"
-    ).replace(
-        b'printf -v v2 "%(%s)T" -1', b'printf -v v2 "%(%s)T" 1275250155'
-    ).replace(
         b'printf -v v2 "%(%F %r)T\\n" -2',
         b'printf -v v2 "%(%F %r)T\\n" 1275250155',
     )
@@ -4632,6 +4643,13 @@ zecho() {
     )
     windows_array_files["array-tmp"] = None
     fixtures["array"]["array-helper"] = array_helper
+    fixtures["type"]["type.tests"] = fixtures["type"]["type.tests"].replace(
+        b"${THIS_SH} type", b'"$WBASH_TYPE_EXEC" type'
+    )
+    windows_type_files = dict(fixtures["type"])
+    windows_type_files["type.tests"] = windows_type_files["type.tests"].replace(
+        b"/bin/sh", b'"$WBASH_TYPE_SHELL"'
+    )
     windows_assoc_files = dict(fixtures["assoc"])
     windows_assoc_files["assoc-helper"] = array_helper
     windows_assoc_files["assoc.tests"] = windows_assoc_files["assoc.tests"].replace(
@@ -4690,6 +4708,7 @@ zecho() {
             presence={f"{group}.output": group == "array"},
             environment={
                 "THIS_SH": "bash", "BASH_TSTOUT": f"{group}.output",
+                **({"WBASH_TYPE_EXEC": "/bin/bash"} if group == "type" else {}),
                 **({"TMPDIR": "."} if group in ("lastpipe", "set-e", "set-x") else {}),
                 **({"BASH_ENV": "./array-helper"} if group == "array" else {}),
                 **({"BASH_ENV": "./assoc-helper"} if group == "assoc" else {}),
@@ -4718,6 +4737,7 @@ zecho() {
                 else windows_globstar_files if group == "globstar"
                 else windows_glob_test_files if group == "glob-test"
                 else windows_printf_files if group == "printf"
+                else windows_type_files if group == "type"
                 else windows_lastpipe_files if group == "lastpipe"
                 else None
             ),
@@ -4746,6 +4766,10 @@ zecho() {
                 **({"TMPDIR": "{cwd_posix}"} if group == "posix2" else {}),
                 **({"TMPDIR": "{cwd_posix}"} if group == "globstar" else {}),
                 **({"TMPDIR": "{cwd_posix}"} if group == "glob-test" else {}),
+                **({
+                    "WBASH_TYPE_EXEC": "{package}/wbash.exe",
+                    "WBASH_TYPE_SHELL": "{package}/wbash.exe"
+                } if group == "type" else {}),
             },
         )
         for group, files in fixtures.items()

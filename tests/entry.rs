@@ -4099,6 +4099,66 @@ fn type_and_declare_print_simple_functions_consistently() {
 }
 
 #[test]
+fn function_heredocs_keep_braces_and_round_trip_through_declare() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"sample() {
+    cat <<'END'
+}
+  literal $value
+END
+}
+definition=$(declare -f sample)
+unset -f sample
+eval "$definition"
+sample
+type sample
+declare -f sample"#,
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    let definition = "sample () \n{ \n    cat  <<'END'\n}\n  literal $value\nEND\n\n}\n";
+    assert_eq!(
+        result.stdout,
+        format!("}}\n  literal $value\nsample is a function\n{definition}{definition}").as_bytes()
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn nested_compounds_preserve_here_documents() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "for item in one two; do\n ( cat <<END\n$item\nEND\n )\ndone\n{ cat <<'END'\n} literal\nEND\n}\n",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"one\ntwo\n} literal\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn coprocess_exchanges_lines_and_waits() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "coproc worker { read -r line; printf 'reply:%s\\n' \"$line\"; }\nprintf 'hello\\n' >&\"${worker[1]}\"\nread -r -u \"${worker[0]}\" reply\nprintf '%s\\n' \"$reply\"\nwait \"$worker_PID\"",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"reply:hello\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn command_builtin_dispatches_builtins_and_function_bodies_keep_here_documents() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

@@ -244,15 +244,7 @@ impl Command<'_> {
             (Self::Function(_), Output::Description) => {
                 writeln!(output, "{name} is a function")?;
                 let body = self.function_body().unwrap_or_default();
-                if !body.trim_start().starts_with('(')
-                    && !body.contains("<<")
-                    && crate::shell_state::function_statements(body).is_some()
-                {
-                    return crate::shell_state::write_function_definition(name, body, output);
-                }
-                write!(output, "{name} () \n{{ \n")?;
-                write_function_body(output, body)?;
-                writeln!(output, "}}")
+                crate::shell_state::write_function_definition(name, body, output)
             }
             (Self::Function(_), Output::Path) => Ok(()),
             (Self::Builtin, _) => writeln!(output, "{name} is a shell builtin"),
@@ -276,36 +268,124 @@ impl Command<'_> {
     }
 }
 
-fn write_function_body(output: &mut dyn Write, body: &str) -> io::Result<()> {
-    let lines: Vec<_> = body
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
+pub(crate) fn write_function_body(output: &mut dyn Write, body: &str) -> io::Result<()> {
+    let mut source_lines = body.lines();
+    let mut lines = Vec::new();
+    while let Some(line) = source_lines.next() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (header, delimiters) = function_heredocs(line);
+        let mut documents = String::new();
+        for (delimiter, strip_tabs) in delimiters {
+            for source_line in source_lines.by_ref() {
+                let source_line = if strip_tabs {
+                    source_line.trim_start_matches('\t')
+                } else {
+                    source_line
+                };
+                documents.push_str(source_line);
+                documents.push('\n');
+                if source_line == delimiter {
+                    documents.push('\n');
+                    break;
+                }
+            }
+        }
+        lines.push((header, documents));
+    }
+    let mut normalized = Vec::new();
+    for (line, documents) in lines {
+        if (line.starts_with("for ") || line.starts_with("while ") || line.starts_with("until "))
+            && let Some((header, rest)) = line.split_once("; do")
+            && rest.is_empty()
+        {
+            normalized.push((format!("{header};"), String::new()));
+            normalized.push(("do".to_owned(), documents));
+        } else if line.starts_with("coproc ")
+            && let Some((header, rest)) = line.split_once("{ ")
+            && !rest.is_empty()
+        {
+            normalized.push((format!("{header}{{ "), String::new()));
+            normalized.push((rest.to_owned(), documents));
+        } else if let Some(rest) = line.strip_prefix("coproc (") {
+            normalized.push((format!("coproc COPROC ({}", rest), documents));
+        } else {
+            normalized.push((line, documents));
+        }
+    }
+    let mut position = 0;
+    while position + 1 < normalized.len() {
+        if normalized[position].0 == "(" && !normalized[position + 1].1.is_empty() {
+            normalized.remove(position);
+            normalized[position].0.insert_str(0, "( ");
+        }
+        position += 1;
+    }
+    let lines = normalized;
     let mut depth = 1usize;
     let mut blocks = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if *line == "do" {
+    for (index, (line, documents)) in lines.iter().enumerate() {
+        let line = normalize_function_words(line);
+        let line = line.as_str();
+        if !documents.is_empty() {
+            for block in &mut blocks {
+                if let Block::Loop(_, has_document) = block {
+                    *has_document = true;
+                }
+            }
+            write_indented(output, depth, line)?;
+            let documents = if lines.get(index + 1).is_some_and(|(next, _)| next == ")") {
+                documents.strip_suffix('\n').unwrap_or(documents)
+            } else {
+                documents
+            };
+            output.write_all(&crate::shell_text::bytes(documents))?;
+            continue;
+        }
+        if line.starts_with("coproc ") && line.ends_with("{ ") {
+            write_indented(output, depth, line)?;
+            blocks.push(Block::Brace(depth));
+            depth += 1;
+            continue;
+        }
+        if line == "}" {
+            if let Some(Block::Brace(base)) = blocks.pop() {
+                depth = base;
+            }
+            write_indented(output, depth, "}")?;
+            continue;
+        }
+        if line == ")" {
+            writeln!(output, " )")?;
+            continue;
+        }
+        if line == "do" {
             if let Some(Block::PendingLoop(base)) = blocks.last().copied() {
                 blocks.pop();
-                blocks.push(Block::Loop(base));
+                blocks.push(Block::Loop(base, false));
                 depth = base;
             }
             write_indented(output, depth, "do")?;
             depth += 1;
             continue;
         }
-        if *line == "done" {
-            let base = match blocks.pop() {
-                Some(Block::Loop(base)) => base,
-                _ => depth.saturating_sub(1),
+        if line == "done" {
+            let (base, has_document) = match blocks.pop() {
+                Some(Block::Loop(base, has_document)) => (base, has_document),
+                _ => (depth.saturating_sub(1), false),
             };
             depth = base;
-            let suffix = if index + 1 < lines.len() { ";" } else { "" };
+            let suffix = if index + 1 < lines.len() && !has_document {
+                ";"
+            } else {
+                ""
+            };
             write_indented(output, depth, &format!("done{suffix}"))?;
             continue;
         }
-        if *line == "fi" {
+        if line == "fi" {
             let base = match blocks.pop() {
                 Some(Block::If(base)) => base,
                 _ => depth.saturating_sub(1),
@@ -315,9 +395,14 @@ fn write_function_body(output: &mut dyn Write, body: &str) -> io::Result<()> {
             write_indented(output, depth, &format!("fi{suffix}"))?;
             continue;
         }
-        if line.starts_with("for ((") {
+        if line.starts_with("for ") || line.starts_with("while ") || line.starts_with("until ") {
             let formatted = format_arithmetic_for(line);
-            write_indented(output, depth, &formatted)?;
+            let suffix = if formatted.ends_with(';') || line.starts_with("for ((") {
+                ""
+            } else {
+                ";"
+            };
+            write_indented(output, depth, &format!("{formatted}{suffix}"))?;
             blocks.push(Block::PendingLoop(depth));
             continue;
         }
@@ -335,11 +420,97 @@ fn write_function_body(output: &mut dyn Write, body: &str) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn normalize_function_words(source: &str) -> String {
+    let mut result = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut index = 0;
+    while index < source.len() {
+        let character = source[index..].chars().next().unwrap();
+        if !escaped
+            && quote.is_none()
+            && source[index..].starts_with("$'")
+            && let Some((value, consumed)) = crate::shell::decode_ansi_c_quote(&source[index + 2..])
+        {
+            result.push_str(&crate::shell::quote_reusable(&value));
+            index += 2 + consumed;
+            continue;
+        }
+        if escaped {
+            escaped = false;
+        } else if character == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if quote == Some(character) {
+            quote = None;
+        } else if quote.is_none() && matches!(character, '\'' | '"') {
+            quote = Some(character);
+        }
+        result.push(character);
+        index += character.len_utf8();
+    }
+    result
+}
+
+fn function_heredocs(line: &str) -> (String, Vec<(String, bool)>) {
+    let mut delimiters = Vec::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut first = None;
+    let mut index = 0;
+    while index < line.len() {
+        let character = line[index..].chars().next().unwrap();
+        if escaped {
+            escaped = false;
+        } else if character == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if quote == Some(character) {
+            quote = None;
+        } else if quote.is_none() && matches!(character, '\'' | '"') {
+            quote = Some(character);
+        } else if quote.is_none() && line[index..].starts_with("<<<") {
+            index += 3;
+            continue;
+        } else if quote.is_none() && line[index..].starts_with("<<") {
+            first.get_or_insert(index);
+            let (delimiter, strip_tabs, end) = crate::shell::heredoc_delimiter(line, index + 2);
+            if !delimiter.is_empty() {
+                delimiters.push((delimiter, strip_tabs));
+                index = end;
+                continue;
+            }
+        }
+        index += character.len_utf8();
+    }
+    let Some(first) = first else {
+        return (line.to_owned(), delimiters);
+    };
+    let prefix = line[..first].trim_end();
+    let redirect = &line[first..];
+    let (_, _, end) = crate::shell::heredoc_delimiter(line, first + 2);
+    let trailing = line[end..].trim_start();
+    if delimiters.len() == 1 && trailing.starts_with(">>") {
+        return (
+            format!(
+                "{prefix}  {trailing} {}",
+                line[first..end].replace("<< ", "<<").replace("<<- ", "<<-")
+            ),
+            delimiters,
+        );
+    }
+    let redirect = if let Some(rest) = redirect.strip_prefix("<<-") {
+        format!("<<-{}", rest.trim_start())
+    } else {
+        format!("<<{}", redirect[2..].trim_start())
+    };
+    (format!("{prefix}  {redirect}"), delimiters)
+}
+
 #[derive(Clone, Copy)]
 enum Block {
     PendingLoop(usize),
-    Loop(usize),
+    Loop(usize, bool),
     If(usize),
+    Brace(usize),
 }
 
 fn format_arithmetic_for(line: &str) -> String {

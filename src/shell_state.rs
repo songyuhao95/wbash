@@ -432,6 +432,8 @@ pub struct ShellState {
     #[serde(skip)]
     pub(crate) background_jobs: Vec<BackgroundJob>,
     #[serde(skip)]
+    pub(crate) coprocesses: BTreeMap<u32, (String, u32, u32)>,
+    #[serde(skip)]
     pub(crate) descriptors: BTreeMap<u32, std::fs::File>,
     #[serde(skip)]
     pub(crate) completed_jobs: BTreeMap<u32, i32>,
@@ -846,6 +848,14 @@ pub fn session_builtin_required(program: &str, arguments: &[OsString]) -> bool {
 }
 
 impl ShellState {
+    pub(crate) fn close_coprocess(&mut self, pid: u32) {
+        if let Some((name, read_fd, write_fd)) = self.coprocesses.remove(&pid) {
+            self.descriptors.remove(&read_fd);
+            self.descriptors.remove(&write_fd);
+            self.unset_variable(&format!("{name}_PID"));
+        }
+    }
+
     pub(crate) fn completion_names(&self) -> (Vec<String>, Vec<String>) {
         let mut commands: Vec<_> = include_str!("commands.txt")
             .split_whitespace()
@@ -3460,7 +3470,9 @@ impl ShellState {
                 .map_or_else(|| job.process.try_wait(), |status| Ok(Some(status)))
             {
                 Ok(Some(status)) => {
+                    let pid = job.pid;
                     self.completed_jobs.insert(job.pid, status);
+                    self.close_coprocess(pid);
                     break status;
                 }
                 Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
@@ -5162,11 +5174,20 @@ pub(crate) fn write_function_definition(
     body: &str,
     output: &mut dyn Write,
 ) -> io::Result<()> {
+    if body.contains("<<") || function_statements(body).is_none() {
+        writeln!(output, "{name} () ")?;
+        if crate::shell::is_complete_subshell(body) {
+            return writeln!(output, "{body}");
+        }
+        writeln!(output, "{{ ")?;
+        crate::type_builtin::write_function_body(output, body)?;
+        return writeln!(output, "}}");
+    }
     let mut text = format!("{name} () \n{{ \n");
     if let Some(statements) = function_statements(body) {
         for (position, statement) in statements.iter().enumerate() {
             text.push_str("    ");
-            text.push_str(statement);
+            text.push_str(&crate::type_builtin::normalize_function_words(statement));
             if position + 1 != statements.len() {
                 text.push(';');
             }

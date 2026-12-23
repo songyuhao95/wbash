@@ -1869,6 +1869,7 @@ pub enum CompoundCommand {
     Arithmetic(String),
     ArithmeticFor(ArithmeticForCommand),
     FunctionDefinition { name: String, body: String },
+    Coproc { name: String, source: String },
     Group(Vec<Pipeline>),
     Conditional(ConditionalCommand),
     Subshell { body: String, first_line: usize },
@@ -2038,8 +2039,19 @@ enum Token {
         start: usize,
         end: usize,
     },
+    Coproc {
+        name: String,
+        source: String,
+        start: usize,
+        end: usize,
+        body_start: usize,
+    },
     Conditional(ConditionalCommand),
-    BraceGroup(String),
+    BraceGroup {
+        body: String,
+        start: usize,
+        end: usize,
+    },
     Subshell {
         body: String,
         start: usize,
@@ -2139,20 +2151,20 @@ pub fn next_script_input(
     for line in remaining.split_inclusive('\n') {
         end += line.len();
         let mut source = remaining[..end].to_owned();
-        let original = source.clone();
+        let mut original = source.clone();
         let mut complete_line = false;
         let mut truncated = false;
         let commands = prepare_here_documents(&mut source)
             .and_then(|prepared| {
                 truncated = prepared.truncated;
-                tokenize(&mut source, aliases, false, extglob)
+                tokenize_with_original(&mut source, &mut original, aliases, extglob)
                     .map(|tokens| (tokens, prepared.documents))
             })
             .and_then(|(tokens, documents)| {
                 let tokens = attach_here_documents(tokens, documents)?;
-                let tokens = restore_function_bodies(tokens, &original, aliases, extglob)?;
+                let tokens = restore_compound_bodies(tokens, &original, aliases, extglob)?;
                 complete_line = matches!(tokens.last(), Some(Token::LineBreak(position)) if position + 1 == source.len());
-                parse_tokens(&source, tokens, true, aliases, extglob)
+                parse_tokens(&original, tokens, true, aliases, extglob)
             });
         if end < remaining.len()
             && (truncated
@@ -2196,20 +2208,20 @@ pub fn next_script_input_incremental(
     for line in remaining.split_inclusive('\n') {
         end += line.len();
         let mut source = remaining[..end].to_owned();
-        let original = source.clone();
+        let mut original = source.clone();
         let mut complete_line = false;
         let mut truncated = false;
         let commands = prepare_here_documents(&mut source)
             .and_then(|prepared| {
                 truncated = prepared.truncated;
-                tokenize(&mut source, aliases, false, extglob)
+                tokenize_with_original(&mut source, &mut original, aliases, extglob)
                     .map(|tokens| (tokens, prepared.documents))
             })
             .and_then(|(tokens, documents)| {
                 let tokens = attach_here_documents(tokens, documents)?;
-                let tokens = restore_function_bodies(tokens, &original, aliases, extglob)?;
+                let tokens = restore_compound_bodies(tokens, &original, aliases, extglob)?;
                 complete_line = matches!(tokens.last(), Some(Token::LineBreak(position)) if position + 1 == source.len());
-                parse_tokens(&source, tokens, true, aliases, extglob)
+                parse_tokens(&original, tokens, true, aliases, extglob)
             });
         let at_end = end >= remaining.len();
         if !at_end
@@ -2296,7 +2308,7 @@ fn parse(
     aliases: &Aliases,
     extglob: bool,
 ) -> Result<Vec<Pipeline>, &'static str> {
-    let original = source.to_owned();
+    let mut original = source.to_owned();
     let mut source = original.clone();
     let prepared = prepare_here_documents(&mut source)?;
     if prepared.truncated {
@@ -2304,14 +2316,14 @@ fn parse(
     }
     let allow_newlines = allow_newlines || !prepared.documents.is_empty();
     let tokens = attach_here_documents(
-        tokenize(&mut source, aliases, false, extglob)?,
+        tokenize_with_original(&mut source, &mut original, aliases, extglob)?,
         prepared.documents,
     )?;
-    let tokens = restore_function_bodies(tokens, &original, aliases, extglob)?;
-    parse_tokens(&source, tokens, allow_newlines, aliases, extglob).map_err(script_error)
+    let tokens = restore_compound_bodies(tokens, &original, aliases, extglob)?;
+    parse_tokens(&original, tokens, allow_newlines, aliases, extglob).map_err(script_error)
 }
 
-fn restore_function_bodies(
+fn restore_compound_bodies(
     tokens: Vec<Token>,
     original: &str,
     aliases: &Aliases,
@@ -2326,14 +2338,71 @@ fn restore_function_bodies(
                 start,
                 end,
             } => {
-                let (_, _, body) = function_definition_at(original, start, extglob)?
+                let definition = original
+                    .get(start..end)
                     .ok_or("invalid function definition")?;
+                let definition = definition.trim_start();
+                let definition = definition
+                    .strip_prefix("function ")
+                    .or_else(|| definition.strip_prefix("function\t"))
+                    .unwrap_or(definition)
+                    .trim_start();
+                let definition = definition
+                    .strip_prefix(&name)
+                    .ok_or("invalid function definition")?
+                    .trim_start();
+                let definition = definition
+                    .strip_prefix("()")
+                    .unwrap_or(definition)
+                    .trim_start();
+                let body = match definition.strip_prefix('{') {
+                    Some(body) => body
+                        .strip_suffix('}')
+                        .ok_or("invalid function definition")?
+                        .trim(),
+                    None => definition,
+                }
+                .to_owned();
                 parse(&body, true, aliases, extglob)?;
                 Ok(Token::FunctionDefinition {
                     name,
                     body,
                     start,
                     end,
+                })
+            }
+            Token::Subshell { body, start } => {
+                let body = original
+                    .get(start + 1..start + 1 + body.len())
+                    .ok_or("invalid subshell command")?
+                    .to_owned();
+                Ok(Token::Subshell { body, start })
+            }
+            Token::BraceGroup { start, end, .. } => {
+                let body = original
+                    .get(start + 1..end - 1)
+                    .ok_or("invalid brace group")?
+                    .trim()
+                    .to_owned();
+                Ok(Token::BraceGroup { body, start, end })
+            }
+            Token::Coproc {
+                name,
+                start,
+                end,
+                body_start,
+                ..
+            } => {
+                let source = original
+                    .get(body_start..end)
+                    .ok_or("invalid coprocess command")?
+                    .to_owned();
+                Ok(Token::Coproc {
+                    name,
+                    source,
+                    start,
+                    end,
+                    body_start,
                 })
             }
             token => Ok(token),
@@ -2579,15 +2648,18 @@ fn attach_here_documents(
     tokens: Vec<Token>,
     documents: Vec<(String, bool, usize)>,
 ) -> Result<Vec<Token>, &'static str> {
-    let function_ranges = tokens
+    let compound_ranges = tokens
         .iter()
         .filter_map(|token| match token {
             Token::FunctionDefinition { start, end, .. } => Some((*start, *end)),
+            Token::BraceGroup { start, end, .. } => Some((*start, *end)),
+            Token::Coproc { start, end, .. } => Some((*start, *end)),
+            Token::Subshell { body, start } => Some((*start, start + body.len() + 2)),
             _ => None,
         })
         .collect::<Vec<_>>();
     let mut documents = documents.into_iter().filter(|(_, _, position)| {
-        !function_ranges
+        !compound_ranges
             .iter()
             .any(|(start, end)| *position >= *start && *position < *end)
     });
@@ -2638,19 +2710,23 @@ fn parse_tokens(
                 stage.compound = Some(CompoundCommand::FunctionDefinition { name, body });
             }
             Token::FunctionDefinition { .. } => return Err("unexpected function definition"),
+            Token::Coproc { name, source, .. } if stage.is_empty() => {
+                stage.compound = Some(CompoundCommand::Coproc { name, source });
+            }
+            Token::Coproc { .. } => return Err("unexpected coprocess command"),
             Token::Conditional(compound) if stage.is_empty() => {
                 stage.compound = Some(CompoundCommand::Conditional(compound));
             }
             Token::Conditional(_) => return Err("unexpected conditional expression"),
-            Token::BraceGroup(source) if stage.is_empty() => {
+            Token::BraceGroup { body, .. } if stage.is_empty() => {
                 stage.compound = Some(CompoundCommand::Group(parse(
-                    &source,
+                    &body,
                     allow_newlines,
                     aliases,
                     extglob,
                 )?));
             }
-            Token::BraceGroup(_) => return Err("unexpected brace group"),
+            Token::BraceGroup { .. } => return Err("unexpected brace group"),
             Token::Subshell { body, start } if stage.is_empty() => {
                 stage.compound = Some(CompoundCommand::Subshell {
                     body,
@@ -2925,6 +3001,7 @@ fn expand_brace_sequences(mut commands: Vec<Pipeline>) -> Vec<Pipeline> {
                 Some(
                     CompoundCommand::Arithmetic(_)
                     | CompoundCommand::ArithmeticFor(_)
+                    | CompoundCommand::Coproc { .. }
                     | CompoundCommand::FunctionDefinition { .. }
                     | CompoundCommand::Subshell { .. },
                 )
@@ -3397,8 +3474,8 @@ fn parse_for(
     let mut in_body = false;
     let closing = loop {
         match tokens.next() {
-            Some(Token::BraceGroup(source)) if !in_body => {
-                brace_body = Some(source);
+            Some(Token::BraceGroup { body, .. }) if !in_body => {
+                brace_body = Some(body);
                 break Range { start: 0, end: 0 };
             }
             Some(
@@ -3445,16 +3522,15 @@ fn parse_for(
         let body = parse(body_source, allow_newlines, aliases, extglob)?;
         (&header[..header.len() - 1], body)
     };
-    let header_tokens = if header_tokens.last().is_some_and(|token| {
+    let mut header_tokens = header_tokens;
+    while header_tokens.last().is_some_and(|token| {
         matches!(
             token,
             Token::Operator(_, Some(Condition::Always)) | Token::LineBreak(_)
         )
     }) {
-        &header_tokens[..header_tokens.len() - 1]
-    } else {
-        header_tokens
-    };
+        header_tokens = &header_tokens[..header_tokens.len() - 1];
+    }
     if let [
         Token::ArithmeticFor {
             initializer,
@@ -3478,27 +3554,20 @@ fn parse_for(
     };
     let variable = variable.to_owned();
     let mut trace_words = "\"$@\"".to_owned();
-    let words = match header.get(1) {
+    let words = match header_tokens.get(1) {
         Some(Token::Reserved(ReservedWord::In, range)) => {
-            let mut list = &header[2..header.len() - 1];
-            let words_end = match list.last().or_else(|| header.last()) {
-                Some(Token::Operator(range, _))
-                | Some(Token::Reserved(ReservedWord::Do, range)) => range.start,
-                Some(Token::LineBreak(position)) => *position,
-                _ => match header.last() {
-                    Some(Token::Reserved(ReservedWord::Do, range)) => range.start,
-                    _ => range.end,
-                },
-            };
+            let list = &header_tokens[2..];
+            let words_end = header[2..]
+                .iter()
+                .find_map(|token| match token {
+                    Token::Operator(range, _) | Token::Reserved(ReservedWord::Do, range) => {
+                        Some(range.start)
+                    }
+                    Token::LineBreak(position) => Some(*position),
+                    _ => None,
+                })
+                .unwrap_or(range.end);
             trace_words = source[range.end..words_end].trim().to_owned();
-            if list.last().is_some_and(|token| {
-                matches!(
-                    token,
-                    Token::Operator(_, Some(Condition::Always)) | Token::LineBreak(_)
-                )
-            }) {
-                list = &list[..list.len() - 1];
-            }
             if list.iter().any(|token| !matches!(token, Token::Word(_))) {
                 return Err("invalid word list in 'for' command");
             }
@@ -3783,6 +3852,21 @@ fn tokenize(
     tokenize_in_mode(source, aliases, extglob_enabled, mode)
 }
 
+fn tokenize_with_original(
+    source: &mut String,
+    original: &mut String,
+    aliases: &Aliases,
+    extglob_enabled: bool,
+) -> Result<Vec<Token>, &'static str> {
+    tokenize_in_mode_with_original(
+        source,
+        aliases,
+        extglob_enabled,
+        LexMode::Command,
+        Some(original),
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LexMode {
     Command,
@@ -3817,6 +3901,16 @@ fn tokenize_in_mode(
     aliases: &Aliases,
     extglob_enabled: bool,
     mode: LexMode,
+) -> Result<Vec<Token>, &'static str> {
+    tokenize_in_mode_with_original(source, aliases, extglob_enabled, mode, None)
+}
+
+fn tokenize_in_mode_with_original(
+    source: &mut String,
+    aliases: &Aliases,
+    extglob_enabled: bool,
+    mode: LexMode,
+    mut original: Option<&mut String>,
 ) -> Result<Vec<Token>, &'static str> {
     let arithmetic = matches!(mode, LexMode::Arithmetic | LexMode::ArraySubscript);
     let array_subscript = mode == LexMode::ArraySubscript;
@@ -3855,6 +3949,25 @@ fn tokenize_in_mode(
     loop {
         let next = characters.peek().copied();
         let position = next.map_or(source.len(), |(position, _)| position);
+        if command_syntax
+            && !active_word
+            && quote == Quote::Unquoted
+            && aliases.command_position
+            && let Some((end, name, body_start)) = coproc_compound_at(source, position)?
+        {
+            tokens.push(Token::Coproc {
+                name,
+                source: source[body_start..end].to_owned(),
+                start: position,
+                end,
+                body_start,
+            });
+            aliases.operator();
+            while characters.peek().is_some_and(|(index, _)| *index < end) {
+                characters.next();
+            }
+            continue;
+        }
         if command_syntax
             && !active_word
             && quote == Quote::Unquoted
@@ -3959,7 +4072,11 @@ fn tokenize_in_mode(
             let (end, body) = brace_group_at(source, position)?;
             for_header = None;
             aliases.operator();
-            tokens.push(Token::BraceGroup(body));
+            tokens.push(Token::BraceGroup {
+                body,
+                start: position,
+                end,
+            });
             while characters
                 .peek()
                 .is_some_and(|(character_position, _)| *character_position < end)
@@ -3980,7 +4097,11 @@ fn tokenize_in_mode(
         {
             let (end, body) = brace_group_at(source, position)?;
             aliases.operator();
-            tokens.push(Token::BraceGroup(body));
+            tokens.push(Token::BraceGroup {
+                body,
+                start: position,
+                end,
+            });
             while characters
                 .peek()
                 .is_some_and(|(character_position, _)| *character_position < end)
@@ -4141,6 +4262,9 @@ fn tokenize_in_mode(
                     && let Some(value) = aliases.word(name, word_start..position, assignment_prefix)
                 {
                     drop(characters);
+                    if let Some(original) = original.as_deref_mut() {
+                        original.replace_range(word_start..position, value);
+                    }
                     source.replace_range(word_start..position, value);
                     characters = indexed(source, word_start).peekable();
                     word = Word::default();
@@ -4972,6 +5096,51 @@ fn conditional_tokens(
     Ok(converted)
 }
 
+fn coproc_compound_at(
+    source: &str,
+    start: usize,
+) -> Result<Option<(usize, String, usize)>, &'static str> {
+    let Some(rest) = source[start..].strip_prefix("coproc") else {
+        return Ok(None);
+    };
+    if !rest.starts_with([' ', '\t']) {
+        return Ok(None);
+    }
+    let mut cursor = start + "coproc".len();
+    while source[cursor..].starts_with([' ', '\t']) {
+        cursor += 1;
+    }
+    let mut name = "COPROC".to_owned();
+    if !source[cursor..].starts_with(['{', '(']) {
+        let name_start = cursor;
+        while source[cursor..]
+            .chars()
+            .next()
+            .is_some_and(|character| character == '_' || character.is_ascii_alphanumeric())
+        {
+            cursor += 1;
+        }
+        if !valid_variable_name(&source[name_start..cursor]) {
+            return Ok(None);
+        }
+        name = source[name_start..cursor].to_owned();
+        if !source[cursor..].starts_with([' ', '\t']) {
+            return Ok(None);
+        }
+        while source[cursor..].starts_with([' ', '\t']) {
+            cursor += 1;
+        }
+    }
+    let end = if source[cursor..].starts_with('{') {
+        brace_group_at(source, cursor)?.0
+    } else if source[cursor..].starts_with('(') {
+        parenthesized_group_at(source, cursor)?.0
+    } else {
+        return Ok(None);
+    };
+    Ok(Some((end, name, cursor)))
+}
+
 fn function_definition_at(
     source: &str,
     start: usize,
@@ -5234,6 +5403,13 @@ fn parenthesized_group_at(source: &str, start: usize) -> Result<(usize, String),
     Ok((end, body.to_owned()))
 }
 
+pub(crate) fn is_complete_subshell(source: &str) -> bool {
+    let mut source = source.trim().to_owned();
+    source.starts_with('(')
+        && prepare_here_documents(&mut source).is_ok()
+        && parenthesized_body(&source, 0, false).is_ok_and(|(end, _)| end == source.len())
+}
+
 fn parenthesized_body(
     source: &str,
     start: usize,
@@ -5319,6 +5495,14 @@ fn array_operator_error(source: &str) -> &'static str {
 
 fn escapes(quote: Quote, character: char) -> bool {
     quote == Quote::Unquoted || matches!(character, '$' | '`' | '"' | '\\' | '\n')
+}
+
+pub(crate) fn decode_ansi_c_quote(source: &str) -> Option<(String, usize)> {
+    let mut characters = source.char_indices().peekable();
+    let mut word = Word::default();
+    ansi_c_quoted_characters(&mut characters, &mut word).ok()?;
+    let consumed = characters.peek().map_or(source.len(), |(index, _)| *index);
+    Some((word.text, consumed))
 }
 
 fn ansi_c_quoted_characters(
@@ -6086,7 +6270,7 @@ fn heredoc_warning(at_line: usize, delimiter: &str) -> String {
     )
 }
 
-fn heredoc_delimiter(source: &str, start: usize) -> (String, bool, usize) {
+pub(crate) fn heredoc_delimiter(source: &str, start: usize) -> (String, bool, usize) {
     let mut index = start;
     let strip_tabs = source[index..].starts_with('-');
     if strip_tabs {
