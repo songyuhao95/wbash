@@ -34,6 +34,8 @@ mod ps;
 mod regex_tools;
 mod rename;
 mod rev;
+#[cfg(windows)]
+mod scp_local;
 mod search;
 mod sed;
 mod shell;
@@ -61,6 +63,8 @@ mod windows_attributes;
 mod windows_identity;
 #[cfg(windows)]
 mod windows_metadata;
+#[cfg(windows)]
+mod windows_openssh;
 #[cfg(windows)]
 mod windows_permissions;
 #[cfg(windows)]
@@ -701,6 +705,10 @@ fn builtin(command: &str) -> Option<Utility> {
         "pgrep" => Some(process_search::pgrep),
         #[cfg(windows)]
         "pkill" => Some(process_search::pkill),
+        #[cfg(windows)]
+        "ssh" => Some(windows_openssh::ssh),
+        #[cfg(windows)]
+        "scp" => Some(windows_openssh::scp),
         #[cfg(windows)]
         "ps" => Some(ps::ps),
         "printenv" => Some(|args, _, output, _| shell_builtins::printenv(args, output)),

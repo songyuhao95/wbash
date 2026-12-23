@@ -10,26 +10,26 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 - 兼容基准：CentOS Linux 8.5.2111 x86_64 的 **GNU Bash 4.4.20-2.el8**。
 - 不仅要覆盖脚本语法，还要覆盖启动/调用方式、展开、内建命令、管道/重定向、Shell 状态、作业控制、交互控制台与 Windows 语义投影。
-- 同一可执行文件以自身文件名分派为 `cat.exe`、`grep.exe`、`sed.exe` 等 **118 个发布工具入口**，同时支持作为 Shell 子进程、`find -exec`、`xargs` 与 Shell 内建调用。
+- 同一可执行文件以自身文件名分派为 `cat.exe`、`grep.exe`、`sed.exe` 等 **128 个发布工具入口**，同时支持作为 Shell 子进程、`find -exec`、`xargs` 与 Shell 内建调用。
 - 长期质量目标：持续登记并跑通 GNU Bash 4.4 默认 **79 个测试组**，保持固定 CentOS 全量差分矩阵不新增失败、Windows 原生串行测试通过、发布入口校验通过、fmt/clippy 干净。
 - 当前目标覆盖 Bash 作业控制、进程信号、P0～P2 Shell 能力、Windows 交互、全命令 `--help` 和第 11 节列出的新工具。用户已授权为这批工具增加发布入口。功能交付后编写面向用户的 Markdown 使用指南。
 
 ## 2. 当前验收快照
 
-本表记录 `pgrep`、`pkill` 接入后的验收结果。
+本表记录 `ssh`、`scp` 接入后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **377 通过 / 0 失败** |
+| Windows x64 release 串行测试 | **378 通过 / 0 失败**，1 项原有测试忽略 |
 | 固定 CentOS 全量差分矩阵 | **865 / 866 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **51 组已登记，全部通过，剩余 28 组** |
 | 上游差分组 | **51 / 51 通过** |
-| 发布工具入口 | **126 / 126 通过**（`scripts/verify-package.py`） |
+| 发布工具入口 | **128 / 128 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `79fe9cb2e75b3b6fee897602018b735762ff18d55b83a773e7985ae1963aea12` |
+| 最后一次发布包 SHA-256 | `491099d10a28c4129da7e75df73df5f12901b34ae6608670d00185faceaea00` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -138,6 +138,7 @@ python .\scripts\centos-reference.py `
 | `src/printf.rs` | 格式解析、整数/浮点/字符串/`%b`/`%q`/`%n`、长度修饰符、诊断与输出缓冲；`printf_with_location_and_assignment` 供 ShellState 注入位置与 `%n` 赋值回调。 |
 | `src/printf_time.rs` | `%(fmt)T` 的 strftime 常用指令、POSIX TZ/US DST、ISO/UTC 时间、Shell 启动时间记录。 |
 | `src/ps.rs` | 原生 `ps`：Tool Help 进程快照、`OpenProcess`、映像路径、CPU/创建时间、会话 ID、内存计数、过滤/字段选择/排序；仅 Windows 语义子集。 |
+| `src/windows_openssh.rs`、`src/scp_local.rs` | 调用系统 OpenSSH 并防止递归。`scp` 对本地路径提供 Unicode 复制、递归和时间/权限保留。 |
 | `src/children.rs`、`src/children/windows.rs`、`src/external.rs` | Win32 进程/句柄继承/Job Object/Ctrl+C；`Process::terminate`、`terminate_process`、`process_exists`；外部 `.exe` PATH 解析与文本脚本回退。 |
 | `src/command_cache.rs`、`src/aliases.rs`、`src/history.rs` | 外部命令哈希表（bucket/entries/hits/搜索递增）、别名表、历史。 |
 | `src/upstream.rs`、`Cargo.toml`、`Cargo.lock` | 工具注册与锁定依赖（uutils Coreutils、`awk-rs` 等）；`sed`、`grep`、`regex_tools` 有独立模块。 |
@@ -170,6 +171,7 @@ python .\scripts\centos-reference.py `
 5. **其他大特性**：`coproc`、作业状态通知/`fg`/`bg`、历史扩展、`export -f`、完整 `trap` 语义、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
 
 ### 6.4 已实现命令的深水区现状（本次周期新增/完善）
+- **`ssh`、`scp`** 使用 Windows 系统 OpenSSH，默认从系统 OpenSSH 目录查找客户端。可通过 `WBASH_OPENSSH_DIR` 指定可信安装目录。两者提供 `--help`，远程参数交给 OpenSSH。`scp` 的纯本地复制原生支持 Unicode、`-r`、`-p`、`-q`、`-C`。已验证客户端版本、参数转发、中文路径和 Shell 重定向。真实远程连接尚未进行端到端验证。
 - **`pgrep`、`pkill`** 共享 Windows 进程快照、正则匹配、父进程和会话筛选。支持精确匹配、忽略大小写、反选、最新和最旧进程。`pgrep` 可输出名称、命令行或计数。`pkill` 支持 0、TERM、KILL，发送前核对进程创建时间以防 PID 重用。完整命令行通过动态加载的 `NtQueryInformationProcess` 查询，受保护进程可能不可见。该信息类属于 Windows 内部接口，查询失败时跳过对应进程。
 - **`id`、`clear`** 使用 Windows 原生接口。`id` 从进程令牌读取用户、主组和启用的组，支持 `-u/-g/-G/-n/-r/-z`。数字 ID 使用 SID 的末级 RID，跨域可能重复。其他账户可用 `-u` 查询，组查询需要该账户的令牌。`clear` 启用控制台 VT 输出并恢复原模式，`-x` 保留滚动缓冲。两者均支持 `--help`。
 - **`uname`、`timeout`** 接入 uutils 0.13.0。`uname` 报告 Windows 平台信息；`timeout` 使用 Windows 进程组与 Job Object 管理超时。定向测试覆盖平台名称、子命令状态、超时状态和无效时长；两种入口均支持 `--help`。
@@ -198,7 +200,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-23，`pgrep`、`pkill` 接入后，Windows 串行测试 377/377、发布入口 126/126、固定矩阵 865/866，GNU 51/51 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
+- 2026-12-23，`ssh`、`scp` 接入后，Windows 串行测试 378/378、发布入口 128/128、固定矩阵 865/866，GNU 51/51 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
 
 ## 9. 接手第一步
 
@@ -236,7 +238,7 @@ python .\scripts\centos-reference.py `
 ### 已确定的范围
 
 - 脚本兼容覆盖 `set -e`、`set -u`、`set -x`、`trap`、`exec`、动态文件描述符、`type`、`command`、函数规范化打印、`nameref`、`read`、`printf`、`jobs` 和 `coproc`，继续推进相关 GNU Bash 4.4 测试组。`errexit` 的执行规则见第 6.3 节。
-- 已新增 `sleep`、`seq`、`expr`、`yes`、`date`、`env`、`uname`、`timeout`、`id`、`clear`、`pgrep`、`pkill`。尚需实现 `watch`、`bc`、`top`、`nohup`、`jq`、`ssh` 和 `scp`。每个命令用 `--help` 查看详细用法。
+- 已新增 `sleep`、`seq`、`expr`、`yes`、`date`、`env`、`uname`、`timeout`、`id`、`clear`、`pgrep`、`pkill`、`ssh` 和 `scp`。尚需实现 `watch`、`bc`、`top`、`nohup`、`jq`。每个命令用 `--help` 查看详细用法。
 - Windows 交互覆盖 Tab 自动补全、历史搜索、中文路径、终端输入输出、快捷键和 Windows Terminal 集成。用 ConPTY 和 Windows 原生入口验收。
 
 ### 待定的实现决策
@@ -247,6 +249,6 @@ python .\scripts\centos-reference.py `
 | 终端行编辑与补全 | 如何共享 UTF-16 控制台输入与 Shell 转义逻辑？Tab 补全、历史搜索和中文路径需要哪些验收场景？ | 先确定行编辑与补全接口，再验证 ConPTY 和 Windows Terminal。 |
 | 全命令帮助 | `--help` 如何与现有参数解析、字面参数和 Bash 内建语义共存？ | 统一帮助信息来源，再覆盖所有命令入口并生成指南中的命令索引。 |
 | 新工具兼容范围 | 各工具需要兼容哪些 GNU 或上游选项、退出码和 Windows 行为？ | `expr`、`seq`、`sleep`、`yes` 经现有 uutils 分派进入发布包。涉及进程的工具复用作业控制和信号逻辑。 |
-| SSH 客户端来源 | `ssh` 和 `scp` 使用 Windows OpenSSH 还是由 wbash 发布包提供客户端？如何处理连接配置、终端和文件路径？ | 先确定部署与兼容要求，再实现两种命令的正常入口与测试。 |
+| SSH 客户端来源 | 使用 Windows OpenSSH。纯本地 `scp` 由 wbash 处理 Unicode 路径。 | 远程连接仍需真实端点进行端到端验证。 |
 
 使用指南以通过验收的行为为准，覆盖安装、Windows Terminal 配置、脚本与交互、命令用法和平台差异。

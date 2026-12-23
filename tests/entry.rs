@@ -43,6 +43,94 @@ impl Drop for TestDirectory {
 
 #[test]
 #[cfg(windows)]
+fn public_ssh_and_scp_forward_to_windows_openssh() {
+    let directory = TestDirectory::new();
+    let missing = directory.path().join("missing-client");
+    let ssh = directory.entry("ssh");
+    let scp = directory.entry("scp");
+    let unavailable = Command::new(&ssh)
+        .arg("-V")
+        .env("WBASH_OPENSSH_DIR", &missing)
+        .output()
+        .unwrap();
+    assert_eq!(unavailable.status.code(), Some(127), "{unavailable:?}");
+    assert!(String::from_utf8_lossy(&unavailable.stderr).contains("OpenSSH client not found"));
+    for (name, executable) in [("ssh", &ssh), ("scp", &scp)] {
+        let help = Command::new(executable).arg("--help").output().unwrap();
+        assert_eq!(help.status.code(), Some(0), "{help:?}");
+        let help = String::from_utf8(help.stdout).unwrap();
+        assert!(help.contains(name) && help.contains("Usage:") && help.contains("--help"));
+    }
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/OpenSSH");
+    if !system.join("ssh.exe").is_file() || !system.join("scp.exe").is_file() {
+        return;
+    }
+    let version = Command::new(ssh)
+        .arg("-V")
+        .env("WBASH_OPENSSH_DIR", &system)
+        .output()
+        .unwrap();
+    assert_eq!(version.status.code(), Some(0), "{version:?}");
+    assert!(String::from_utf8_lossy(&version.stderr).contains("OpenSSH"));
+    let redirected = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "ssh -V 2> 'version.txt'"])
+        .env("WBASH_OPENSSH_DIR", &system)
+        .env_remove("BASH_ENV")
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    assert_eq!(redirected.status.code(), Some(0), "{redirected:?}");
+    assert!(redirected.stdout.is_empty() && redirected.stderr.is_empty());
+    assert!(
+        String::from_utf8_lossy(&fs::read(directory.path().join("version.txt")).unwrap())
+            .contains("OpenSSH")
+    );
+    fs::write(directory.path().join("源 file.txt"), b"copy contents\0\xff").unwrap();
+    let copied = Command::new(scp)
+        .args(["-q", "源 file.txt", "目标 file.txt"])
+        .env("WBASH_OPENSSH_DIR", &system)
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    assert_eq!(copied.status.code(), Some(0), "{copied:?}");
+    assert_eq!(
+        fs::read(directory.path().join("目标 file.txt")).unwrap(),
+        b"copy contents\0\xff"
+    );
+    let shell_copy = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "scp '源 file.txt' 'shell copy.txt'"])
+        .env("WBASH_OPENSSH_DIR", &system)
+        .env_remove("BASH_ENV")
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    assert_eq!(shell_copy.status.code(), Some(0), "{shell_copy:?}");
+    assert_eq!(
+        fs::read(directory.path().join("shell copy.txt")).unwrap(),
+        b"copy contents\0\xff"
+    );
+    let native = Command::new(system.join("scp.exe"))
+        .arg("-!")
+        .output()
+        .unwrap();
+    let forwarded = Command::new(directory.path().join("scp.exe"))
+        .arg("-!")
+        .env("WBASH_OPENSSH_DIR", &system)
+        .output()
+        .unwrap();
+    assert_eq!(forwarded.status.code(), native.status.code());
+    assert_eq!(forwarded.stdout, native.stdout);
+    let native_error = String::from_utf8(native.stderr).unwrap();
+    let forwarded_error = String::from_utf8(forwarded.stderr).unwrap();
+    assert_eq!(
+        forwarded_error.split_once(": ").map(|(_, message)| message),
+        native_error.split_once(": ").map(|(_, message)| message)
+    );
+    assert!(forwarded_error.contains("unknown option"));
+}
+
+#[test]
+#[cfg(windows)]
 fn public_pgrep_and_pkill_select_and_signal_a_test_child() {
     let directory = TestDirectory::new();
     let probe_name = format!("wbash-probe-{}", std::process::id());

@@ -4600,7 +4600,11 @@ fn execute_prepared(
     if let Some(name) = program.to_str()
         && let Some(utility) = builtin(name)
     {
-        if in_pipeline || name == "stat" || find_exec(name, arguments) || children::has_console() {
+        if in_pipeline
+            || matches!(name, "stat" | "ssh" | "scp")
+            || find_exec(name, arguments)
+            || children::has_console()
+        {
             return start_builtin(session, &mut streams, name, arguments);
         }
         return StageResult::Status(streams.utility(utility, arguments));

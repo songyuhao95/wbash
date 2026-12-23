@@ -75,6 +75,8 @@ CASES = {
     "expand": (["-t", "4"], b"a\tb\n"),
     "expr": (["2", "+", "3", "*", "4"], b""),
     "seq": (["-s", ",", "-w", "12", "-2", "6"], b""),
+    "scp": (["--help"], b""),
+    "ssh": (["--help"], b""),
     "sleep": (["0.001s", "0.002"], b""),
     "yes": (["--help"], b""),
     "fgrep": (["ok.*", "literal"], b""),
@@ -296,6 +298,25 @@ def check_windows_metadata(directory):
         assert path.read_bytes() == b"\0\0\0load\n"
         command("shred", "-n0", "-z", "-u", name)
         assert not path.exists() and not list(root.iterdir())
+
+
+def check_openssh_clients(directory, driver):
+    with tempfile.TemporaryDirectory(prefix="wbash-openssh-") as fixture:
+        root = Path(fixture)
+        for name in ("shell", "standalone"):
+            (root / name).mkdir()
+            (root / name / "源 file.txt").write_bytes(b"copy\0\xff")
+        shell = run([driver, "-c", "scp '源 file.txt' '目标 file.txt'"], root / "shell", b"")
+        standalone = run([directory / "scp.exe", "源 file.txt", "目标 file.txt"], root / "standalone", b"")
+        for result, name in ((shell, "shell"), (standalone, "standalone")):
+            assert result.returncode == 0 and result.stdout == result.stderr == b"", result
+            assert (root / name / "目标 file.txt").read_bytes() == b"copy\0\xff"
+        system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "OpenSSH"
+        if (system / "ssh.exe").is_file():
+            environment = dict(os.environ, WBASH_OPENSSH_DIR=str(system))
+            for invocation in ([driver, "-c", "ssh -V"], [directory / "ssh.exe", "-V"]):
+                result = subprocess.run(invocation, cwd=root, env=environment, capture_output=True, timeout=10)
+                assert result.returncode == 0 and b"OpenSSH" in result.stderr, result
 
 
 def main():
@@ -628,7 +649,7 @@ printf 'parent:<%s>\n' "$SOURCED"'''],
                 assert help_shell.returncode == help_standalone.returncode == 0, (help_shell, help_standalone)
                 assert help_shell.stderr == help_standalone.stderr == b"", (help_shell, help_standalone)
                 assert help_shell.stdout == help_standalone.stdout and b"Usage:" in help_shell.stdout and b"--help" in help_shell.stdout, help_shell
-            if name in ("pgrep", "pkill"):
+            if name in ("pgrep", "pkill", "ssh", "scp"):
                 assert shell.stdout == standalone.stdout and b"Usage:" in shell.stdout and b"--help" in shell.stdout, (shell, standalone)
             if name == "mktemp":
                 for result, path in ((shell, shell_dir), (standalone, standalone_dir)):
@@ -682,6 +703,7 @@ printf 'parent:<%s>\n' "$SOURCED"'''],
     check_zip_extraction()
     check_locate_index(directory)
     check_windows_metadata(directory)
+    check_openssh_clients(directory, driver)
     print(f"{len(CASES)}/{len(CASES)} standalone entries matched the shell driver via PATH. SHA-256 {hashes.pop()}")
 
 
