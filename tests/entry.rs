@@ -6867,6 +6867,54 @@ printf 'other:%s\n' "$?"
 }
 
 #[test]
+fn conditional_regex_captures_quotes_and_statuses() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"[[ abc123 =~ ([a-z]+)([0-9]+) ]]; printf '%s:%s:%s\n' "${BASH_REMATCH[0]}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; [[ 'a.b' =~ "a.b" ]]; printf 'quoted:%s\n' "$?"; [[ axb =~ "a.b" ]]; printf 'literal:%s\n' "$?"; [[ x =~ [ ]]; printf 'invalid:%s\n' "$?"; [[ xyz =~ (abc) ]]; printf 'miss:%s:%s\n' "$?" "${#BASH_REMATCH[@]}"; shopt -s nocasematch; [[ ABC =~ (abc) ]]; printf 'case:%s:%s\n' "$?" "${BASH_REMATCH[1]}"; [[ ABC == a* ]]; printf 'glob:%s\n' "$?""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"abc123:abc:123\nquoted:0\nliteral:1\ninvalid:2\nmiss:1:0\ncase:0:ABC\nglob:0\n"
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn conditional_arithmetic_and_skipped_substitutions_follow_bash() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"unset missing; [[ 7 -gt $missing ]]; printf 'empty:%s\n' "$?"; value=4+3; [[ $value -eq 7 ]]; printf 'expression:%s\n' "$?"; [[ -n yes || x -ef ${H*} ]]; printf 'skipped:%s\n' "$?""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"empty:0\nexpression:0\nskipped:0\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn conditional_patterns_handle_quoted_expansions_and_collating_elements() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"value=ABC; [[ "${value,,}" == a* ]]; printf 'quoted:%s\n' "$?"; [[ abc == @(abc|def) ]]; printf 'extended:%s\n' "$?"; [[ dog =~ ([[.d.][.D.]])o(.) ]]; printf 'collation:%s:%s:%s\n' "$?" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; [[ dog =~ [[=d=]].. ]]; printf 'equivalence:%s\n' "$?""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"quoted:0\nextended:0\ncollation:0:d:g\nequivalence:0\n"
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn double_bracket_conditionals_match_patterns_regex_files_and_boolean_logic() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

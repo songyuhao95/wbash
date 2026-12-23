@@ -3900,6 +3900,7 @@ fn tokenize_with_original(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LexMode {
+    ConditionalRegex,
     Command,
     Arithmetic,
     ArraySubscript,
@@ -3944,6 +3945,7 @@ fn tokenize_in_mode_with_original(
     mut original: Option<&mut String>,
 ) -> Result<Vec<Token>, &'static str> {
     let arithmetic = matches!(mode, LexMode::Arithmetic | LexMode::ArraySubscript);
+    let conditional_regex = mode == LexMode::ConditionalRegex;
     let array_subscript = mode == LexMode::ArraySubscript;
     let array_elements = mode == LexMode::ArrayElements;
     let array_key = mode == LexMode::ArrayKey;
@@ -4247,7 +4249,13 @@ fn tokenize_in_mode_with_original(
             && next.is_some_and(|(_, character)| matches!(character, '<' | '>'))
             && (word.text.bytes().all(|byte| byte.is_ascii_digit())
                 || command_syntax && redirect_variable_end(&source[word_start..]).is_some());
-        if active_word && quote == Quote::Unquoted && boundary && !descriptor && !array_key {
+        if active_word
+            && quote == Quote::Unquoted
+            && boundary
+            && !descriptor
+            && !array_key
+            && !conditional_regex
+        {
             let name = if literal_word { word.text.as_str() } else { "" };
             let reserved = if !command_syntax || !literal_word || aliases.redirect_target {
                 None
@@ -4363,6 +4371,14 @@ fn tokenize_in_mode_with_original(
             continue;
         }
         match (quote, character) {
+            (
+                Quote::Unquoted,
+                ' ' | '\t' | '\n' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | '#',
+            ) if conditional_regex => {
+                word.push_pattern_character(character, false);
+                active_word = true;
+                literal_word = false;
+            }
             (
                 Quote::Unquoted,
                 ' ' | '\t' | '\n' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | '#',
@@ -4901,7 +4917,14 @@ fn tokenize_in_mode_with_original(
                             quote,
                         );
                     } else {
-                        return Err("bad variable name");
+                        record_expansion(
+                            &mut word,
+                            &format!("${{{name}}}"),
+                            ExpansionKind::BadSubstitution(format!(
+                                "${{{name}}}: bad substitution"
+                            )),
+                            quote,
+                        );
                     }
                     active_word = true;
                     literal_word = false;
@@ -5027,10 +5050,10 @@ fn tokenize_in_mode_with_original(
             }
         }
     }
-    if array_key && quote != Quote::Unquoted {
+    if (array_key || conditional_regex) && quote != Quote::Unquoted {
         return Err("unterminated quote");
     }
-    if arithmetic || quoted_parameter || array_key || prompt {
+    if arithmetic || quoted_parameter || array_key || prompt || conditional_regex {
         tokens.push(Token::Word(word));
     } else if quote != Quote::Unquoted {
         return Err("unterminated quote");
@@ -5041,7 +5064,7 @@ fn tokenize_in_mode_with_original(
 fn conditional_command_at(
     source: &str,
     start: usize,
-    extglob_enabled: bool,
+    _extglob_enabled: bool,
 ) -> Result<Option<(usize, ConditionalCommand)>, &'static str> {
     if !source[start..].starts_with("[[")
         || !source[start + 2..]
@@ -5100,7 +5123,7 @@ fn conditional_command_at(
             (Quote::Unquoted | Quote::Double, '$') if source[cursor..].starts_with('{') => {
                 parameter_depth += 1;
             }
-            (Quote::Unquoted, '}') if parameter_depth > 0 => parameter_depth -= 1,
+            (Quote::Unquoted | Quote::Double, '}') if parameter_depth > 0 => parameter_depth -= 1,
             (Quote::Unquoted | Quote::Double, '`') => {
                 (cursor, _) = backquoted_command(&mut indexed(source, cursor).peekable())?;
             }
@@ -5110,24 +5133,40 @@ fn conditional_command_at(
     let Some((close_start, end)) = close else {
         return Err("expected ']]'");
     };
-    let mut body = source[start + 2..close_start].trim().to_owned();
-    let tokens = conditional_tokens(&mut body, extglob_enabled)?;
+    let body = source[start + 2..close_start].trim();
+    let tokens = conditional_tokens(body, true)?;
     Ok(Some((end, ConditionalCommand { tokens })))
 }
 
 fn conditional_tokens(
+    source: &str,
+    extglob_enabled: bool,
+) -> Result<Vec<ConditionalToken>, &'static str> {
+    let (mut source, patterns) = conditional_regex_words(source)?;
+    conditional_tokens_prepared(&mut source, extglob_enabled, &patterns)
+}
+
+fn conditional_tokens_prepared(
     source: &mut String,
     extglob_enabled: bool,
+    patterns: &[(String, Word)],
 ) -> Result<Vec<ConditionalToken>, &'static str> {
     let tokens = tokenize(source, &Aliases::default(), false, extglob_enabled)?;
     let mut converted = Vec::with_capacity(tokens.len());
     for token in tokens {
         match token {
-            Token::Word(word) => converted.push(ConditionalToken::Word(word)),
+            Token::Word(word) => {
+                let word = patterns
+                    .iter()
+                    .find(|(marker, _)| *marker == word.text)
+                    .map_or(word, |(_, pattern)| pattern.clone());
+                converted.push(ConditionalToken::Word(word));
+            }
             Token::Subshell { mut body, .. } => {
-                converted.push(ConditionalToken::Group(conditional_tokens(
+                converted.push(ConditionalToken::Group(conditional_tokens_prepared(
                     &mut body,
                     extglob_enabled,
+                    patterns,
                 )?));
             }
             Token::Negate => converted.push(ConditionalToken::Not),
@@ -5148,6 +5187,150 @@ fn conditional_tokens(
         }
     }
     Ok(converted)
+}
+
+type ConditionalRegexWords = (String, Vec<(String, Word)>);
+
+fn conditional_regex_words(source: &str) -> Result<ConditionalRegexWords, &'static str> {
+    let mut rewritten = String::new();
+    let mut patterns = Vec::new();
+    let mut cursor = 0;
+    let mut copied = 0;
+    let mut quote = Quote::Unquoted;
+    let mut escaped = false;
+    while let Some(character) = source[cursor..].chars().next() {
+        let position = cursor;
+        cursor += character.len_utf8();
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if character == '\\' && quote != Quote::Single {
+            escaped = true;
+            continue;
+        }
+        match (quote, character) {
+            (Quote::Unquoted, '\'') => quote = Quote::Single,
+            (Quote::Unquoted, '"') => quote = Quote::Double,
+            (Quote::Single, '\'') | (Quote::Double, '"') => quote = Quote::Unquoted,
+            (Quote::Unquoted | Quote::Double, '$') if source[cursor..].starts_with('(') => {
+                cursor = command_substitution_end(
+                    source,
+                    &mut indexed(source, cursor + 1).peekable(),
+                    1,
+                )? + 1;
+            }
+            (Quote::Unquoted | Quote::Double, '$') if source[cursor..].starts_with('{') => {
+                cursor = parameter_expansion_end(
+                    source,
+                    &mut indexed(source, cursor + 1).peekable(),
+                    1,
+                    quote,
+                )? + 1;
+            }
+            (Quote::Unquoted | Quote::Double, '`') => {
+                (cursor, _) = backquoted_command(&mut indexed(source, cursor).peekable())?;
+            }
+            (Quote::Unquoted, '=')
+                if source[position..].starts_with("=~")
+                    && source[..position]
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_whitespace)
+                    && source[position + 2..]
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_whitespace) =>
+            {
+                let mut start = position + 2;
+                while source[start..].starts_with([' ', '\t', '\n']) {
+                    start += 1;
+                }
+                let end = conditional_regex_end(source, start)?;
+                if start == end {
+                    continue;
+                }
+                let mut regex_source = source[start..end].to_owned();
+                let mut tokens = tokenize_in_mode(
+                    &mut regex_source,
+                    &Aliases::default(),
+                    false,
+                    LexMode::ConditionalRegex,
+                )?;
+                let Some(Token::Word(pattern)) = tokens.pop() else {
+                    return Err("invalid conditional regular expression");
+                };
+                if !tokens.is_empty() {
+                    return Err("invalid conditional regular expression");
+                }
+                let mut marker = format!("__WBASH_CONDITIONAL_REGEX_{}__", patterns.len());
+                while source.contains(&marker) {
+                    marker.push('_');
+                }
+                rewritten.push_str(&source[copied..start]);
+                rewritten.push_str(&marker);
+                patterns.push((marker, pattern));
+                copied = end;
+                cursor = end;
+            }
+            _ => {}
+        }
+    }
+    rewritten.push_str(&source[copied..]);
+    Ok((rewritten, patterns))
+}
+
+fn conditional_regex_end(source: &str, start: usize) -> Result<usize, &'static str> {
+    let mut cursor = start;
+    let mut depth = 0usize;
+    let mut bracket = false;
+    let mut quote = Quote::Unquoted;
+    let mut escaped = false;
+    while let Some(character) = source[cursor..].chars().next() {
+        let position = cursor;
+        cursor += character.len_utf8();
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if character == '\\' && quote != Quote::Single {
+            escaped = true;
+            continue;
+        }
+        match (quote, character) {
+            (Quote::Unquoted, '\'') => quote = Quote::Single,
+            (Quote::Unquoted, '"') => quote = Quote::Double,
+            (Quote::Single, '\'') | (Quote::Double, '"') => quote = Quote::Unquoted,
+            (Quote::Unquoted | Quote::Double, '$') if source[cursor..].starts_with('(') => {
+                cursor = command_substitution_end(
+                    source,
+                    &mut indexed(source, cursor + 1).peekable(),
+                    1,
+                )? + 1;
+            }
+            (Quote::Unquoted | Quote::Double, '$') if source[cursor..].starts_with('{') => {
+                cursor = parameter_expansion_end(
+                    source,
+                    &mut indexed(source, cursor + 1).peekable(),
+                    1,
+                    quote,
+                )? + 1;
+            }
+            (Quote::Unquoted | Quote::Double, '`') => {
+                (cursor, _) = backquoted_command(&mut indexed(source, cursor).peekable())?;
+            }
+            (Quote::Unquoted, '[') => bracket = true,
+            (Quote::Unquoted, ']') => bracket = false,
+            (Quote::Unquoted, '(') if !bracket => depth += 1,
+            (Quote::Unquoted, ')') if !bracket && depth > 0 => depth -= 1,
+            (Quote::Unquoted, ')') if !bracket => return Ok(position),
+            (Quote::Unquoted, character) if character.is_whitespace() && depth == 0 => {
+                return Ok(position);
+            }
+            _ => {}
+        }
+    }
+    Ok(cursor)
 }
 
 fn coproc_compound_at(

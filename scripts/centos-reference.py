@@ -4124,6 +4124,7 @@ def upstream_bash_tests(archive_path):
     if digest != "d86b3392c1202e8ff5a423b302e6284db7f8f435ea9f39b5b1b20fd3ac36dfcb":
         raise ValueError(f"Expected the GNU Bash 4.4 release archive, got SHA-256 {digest}")
     explicit_group_files = {
+        "cond": ["cond.tests", "cond.right", *(f"cond-regexp{index}.sub" for index in range(1, 4))],
         "coproc": ["coproc.tests", "coproc.right"],
         "type": ["type.tests", "type.right", *(f"type{index}.sub" for index in range(1, 5))],
         "appendop": ["appendop.tests", "appendop.right", "appendop1.sub", "appendop2.sub"],
@@ -4256,6 +4257,7 @@ def upstream_bash_tests(archive_path):
 
     }
     helper_groups = {
+        "cond",
         "rhs-exp",
         "tilde2",
         "mapfile",
@@ -4404,7 +4406,7 @@ expr() {
                 with archive.extractfile(f"bash-4.4/tests/{name}") as source:
                     fixtures[group][name] = source.read()
             if group in helper_groups:
-                fixtures[group]["gnu-helper"] = gnu_helper
+                fixtures[group]["gnu-helper"] = caret_helper if group == "cond" else gnu_helper
             if group in ("nquote", "nquote1", "nquote2", "nquote3"):
                 fixtures[group]["nquote-helper"] = caret_helper
             if group == "nquote4":

@@ -32,6 +32,17 @@ pub const SOURCE_FLAG: &str = "--wbash-run-source";
 #[derive(Debug)]
 struct RestrictedRedirectError(String);
 
+#[derive(Debug)]
+struct InvalidConditionalRegex;
+
+impl std::fmt::Display for InvalidConditionalRegex {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("invalid conditional regular expression")
+    }
+}
+
+impl std::error::Error for InvalidConditionalRegex {}
+
 impl std::fmt::Display for RestrictedRedirectError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(&self.0)
@@ -1598,6 +1609,13 @@ fn run_conditional(
     match evaluate_conditional_or(&compound.tokens, streams, session) {
         Ok(true) => 0,
         Ok(false) => 1,
+        Err(error)
+            if error
+                .get_ref()
+                .is_some_and(|source| source.is::<InvalidConditionalRegex>()) =>
+        {
+            2
+        }
         Err(error) => {
             streams.error(format_args!("{error}"));
             2
@@ -1780,33 +1798,68 @@ fn evaluate_conditional_term(
                 ),
             );
         }
-        if matches!(operator, "=" | "==") {
-            let matched = glob::matches_word(
-                &right_pattern,
-                &left.text,
-                session.pattern_locale(),
-                session.state.shopt_enabled("extglob"),
-            );
-            return Ok(matched ^ negate);
-        }
-        if operator == "!=" {
-            let matched = glob::matches_word(
-                &right_pattern,
-                &left.text,
-                session.pattern_locale(),
-                session.state.shopt_enabled("extglob"),
-            );
-            return Ok(!matched ^ negate);
+        if matches!(operator, "=" | "==" | "!=") {
+            let locale = session.pattern_locale();
+            let matched = if session.state.shopt_enabled("nocasematch") {
+                glob::matches_word_case_insensitive(&right_pattern, &left.text, locale, true)
+            } else {
+                glob::matches_word(&right_pattern, &left.text, locale, true)
+            };
+            return Ok(matched ^ (operator == "!=") ^ negate);
         }
         if operator == "=~" {
-            let pattern = shell_text::bytes(&right_pattern.text);
-            let subject = shell_text::bytes(&left.text);
-            let pattern = std::str::from_utf8(&pattern).unwrap_or(&right_pattern.text);
-            let subject = std::str::from_utf8(&subject).unwrap_or(&left.text);
-            let matched = fancy_regex::Regex::new(pattern)
-                .map_err(io::Error::other)?
-                .is_match(subject)
-                .map_err(io::Error::other)?;
+            let pattern = conditional_regex_pattern(&right_pattern);
+            let mut builder = fancy_regex::RegexBuilder::new(&pattern);
+            builder
+                .case_insensitive(session.state.shopt_enabled("nocasematch"))
+                .leftmost_longest(true);
+            let regex = builder
+                .build()
+                .map_err(|_| io::Error::other(InvalidConditionalRegex))?;
+            let captures = regex.captures(&left.text).map_err(io::Error::other)?;
+            let matched = captures.is_some();
+            let values = captures
+                .as_ref()
+                .map(|captures| {
+                    (0..captures.len())
+                        .map(|index| {
+                            (
+                                index,
+                                captures
+                                    .get(index)
+                                    .map_or("", |value| value.as_str())
+                                    .to_owned(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            session.state.assign_array("BASH_REMATCH", values)?;
+            return Ok(matched ^ negate);
+        }
+        if matches!(operator, "-eq" | "-ne" | "-gt" | "-ge" | "-lt" | "-le") {
+            let left_value = crate::shell_arithmetic::evaluate(&left.text, session.state);
+            let right_value = left_value
+                .as_ref()
+                .ok()
+                .map(|_| crate::shell_arithmetic::evaluate(&right_pattern.text, session.state));
+            let values = match (left_value, right_value) {
+                (Ok(left), Some(Ok(right))) => (left, right),
+                (Err(error), _) | (_, Some(Err(error))) => {
+                    session.runtime_diagnostic_shared(streams, &format_args!("[[: {error}"));
+                    return Ok(false);
+                }
+                _ => unreachable!(),
+            };
+            let matched = match operator {
+                "-eq" => values.0 == values.1,
+                "-ne" => values.0 != values.1,
+                "-gt" => values.0 > values.1,
+                "-ge" => values.0 >= values.1,
+                "-lt" => values.0 < values.1,
+                "-le" => values.0 <= values.1,
+                _ => unreachable!(),
+            };
             return Ok(matched ^ negate);
         }
         vec![
@@ -1851,6 +1904,90 @@ fn evaluate_conditional_term(
     let matched =
         crate::shell_builtins::evaluate_conditional_test(&resolved).map_err(io::Error::other)?;
     Ok(matched ^ negate)
+}
+
+fn conditional_regex_pattern(word: &Word) -> String {
+    let mut pattern = String::new();
+    let mut bracket = false;
+    let mut bracket_element = None;
+    let mut characters = word.text.char_indices().peekable();
+    while let Some((position, character)) = characters.next() {
+        let quoted = word.pattern_literals.binary_search(&position).is_ok();
+        if bracket {
+            if character == '\\' {
+                pattern.push('\\');
+            }
+            pattern.push(character);
+            if let Some(element) = bracket_element {
+                if character == element && characters.peek().is_some_and(|(_, next)| *next == ']') {
+                    bracket_element = None;
+                }
+            } else if !quoted && character == '[' {
+                bracket_element = characters
+                    .peek()
+                    .map(|(_, next)| *next)
+                    .filter(|next| matches!(next, ':' | '.' | '='));
+            } else if !quoted && character == ']' {
+                bracket = false;
+            }
+        } else if quoted {
+            pattern.push_str(&fancy_regex::escape(&character.to_string()));
+        } else {
+            pattern.push(character);
+            bracket = character == '[';
+        }
+    }
+    conditional_collating_elements(&pattern)
+}
+
+fn conditional_collating_elements(pattern: &str) -> String {
+    let mut result = String::with_capacity(pattern.len());
+    let mut characters = pattern.char_indices().peekable();
+    let mut bracket = false;
+    while let Some((position, character)) = characters.next() {
+        if character == '\\' {
+            if let Some((_, escaped)) = characters.next() {
+                if !escaped.is_ascii_alphanumeric()
+                    || matches!(escaped, 'b' | 'B' | 'w' | 'W' | 's' | 'S')
+                {
+                    result.push(character);
+                }
+                result.push(escaped);
+            }
+            continue;
+        }
+        if bracket
+            && character == '['
+            && let Some(kind @ ('.' | '=')) = characters.peek().map(|(_, next)| *next)
+            && let Some(end) = pattern[position + 2..].find(&format!("{kind}]"))
+        {
+            let start = position + 2;
+            let end = start + end;
+            let mut element = pattern[start..end].chars();
+            if let Some(value) = element.next()
+                && element.next().is_none()
+            {
+                if matches!(value, '[' | ']' | '-' | '^' | '\\') {
+                    result.push('\\');
+                }
+                result.push(value);
+                while characters
+                    .peek()
+                    .is_some_and(|(offset, _)| *offset < end + 2)
+                {
+                    characters.next();
+                }
+                continue;
+            }
+        }
+        if character == '[' && !bracket {
+            bracket = true;
+        } else if character == ']' {
+            bracket = false;
+        }
+        result.push(character);
+    }
+    result
 }
 
 fn conditional_trace_operand(operand: &str) -> &str {
