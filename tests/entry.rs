@@ -43,6 +43,61 @@ impl Drop for TestDirectory {
 
 #[test]
 #[cfg(windows)]
+fn public_watch_repeats_commands_and_reports_failures() {
+    let directory = TestDirectory::new();
+    let watch = directory.entry("watch");
+    let shell = env!("CARGO_BIN_EXE_wbash");
+    for (executable, arguments) in [
+        (
+            watch.as_os_str(),
+            vec!["-t", "-q", "1", "-n", "0.1", "printf hello"],
+        ),
+        (
+            std::ffi::OsStr::new(shell),
+            vec!["-c", "watch -t -q 1 -n 0.1 'printf hello'"],
+        ),
+    ] {
+        let result = Command::new(executable)
+            .args(arguments)
+            .env_remove("BASH_ENV")
+            .env_remove("WATCH_INTERVAL")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        assert_eq!(result.stdout, b"hello\r\nhello\r\n");
+        assert!(result.stderr.is_empty(), "{result:?}");
+    }
+    let failed = Command::new(&watch)
+        .args(["-t", "-e", "-x", "cmd.exe", "/d", "/c", "exit", "7"])
+        .env_remove("WATCH_INTERVAL")
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(7), "{failed:?}");
+    let changed = Command::new(&watch)
+        .args([
+            "--no-title",
+            "--chgexit",
+            "--interval=0.1",
+            "echo tick >> ticks; cat ticks",
+        ])
+        .env_remove("WATCH_INTERVAL")
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    assert_eq!(changed.status.code(), Some(0), "{changed:?}");
+    assert_eq!(changed.stdout, b"tick\r\ntick\r\ntick\r\n");
+    assert!(changed.stderr.is_empty(), "{changed:?}");
+    let invalid = Command::new(&watch)
+        .args(["-f", "-g", "echo"])
+        .env_remove("WATCH_INTERVAL")
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(2), "{invalid:?}");
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("cannot be combined"));
+}
+
+#[test]
+#[cfg(windows)]
 fn public_ssh_and_scp_forward_to_windows_openssh() {
     let directory = TestDirectory::new();
     let missing = directory.path().join("missing-client");

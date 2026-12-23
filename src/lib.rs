@@ -53,6 +53,7 @@ mod text;
 mod tree;
 mod type_builtin;
 mod upstream;
+mod watch;
 mod whereis;
 mod which;
 #[cfg(windows)]
@@ -108,6 +109,13 @@ fn run(test_driver: bool) -> i32 {
     };
     #[cfg(not(windows))]
     let descriptors = Default::default();
+    if let [flag, source] = arguments.as_slice()
+        && flag == "--wbash-run-command-string"
+    {
+        return source.to_str().map_or(2, |source| {
+            interactive::execute_noninteractive(source, &mut ShellState::default(), true)
+        });
+    }
     if let [flag, command, operands @ ..] = arguments.as_slice()
         && flag == pipeline::BUILTIN_FLAG
     {
@@ -699,6 +707,7 @@ fn builtin(command: &str) -> Option<Utility> {
         "test" => Some(shell_builtins::test),
         "[" => Some(shell_builtins::bracket),
         "printf" => Some(printf::printf),
+        "watch" => Some(watch::watch),
         #[cfg(windows)]
         "id" => Some(windows_identity::id),
         #[cfg(windows)]
