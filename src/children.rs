@@ -1,10 +1,15 @@
 #[cfg(windows)]
+mod signals;
+#[cfg(windows)]
 mod windows;
 
 #[cfg(windows)]
+pub use signals::{send_signal, subscribe_signal, take_pending_signals, unsubscribe_signal};
+#[cfg(windows)]
 pub use windows::{
-    Group, Process, attach_interrupt, clear_interrupt, has_console, interrupted, process_exists,
-    spawn_console, take_inherited_descriptors, terminate_process, wait_console_input,
+    Group, Process, attach_interrupt, clear_interrupt, has_console, ignore_console_interrupts,
+    interrupted, process_exists, spawn_console, take_inherited_descriptors, terminate_process,
+    wait_console_input,
 };
 
 #[cfg(not(windows))]
@@ -107,12 +112,29 @@ mod portable {
     }
 
     pub fn clear_interrupt() {}
+
+    pub fn ignore_console_interrupts() {}
+
+    pub fn subscribe_signal(_signal: i32) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub fn send_signal(_pid: u32, _signal: i32) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    pub fn take_pending_signals() -> Vec<i32> {
+        Vec::new()
+    }
+
+    pub fn unsubscribe_signal(_signal: i32) {}
 }
 
 #[cfg(not(windows))]
 pub use portable::{
-    Group, Process, attach_interrupt, clear_interrupt, has_console, interrupted, process_exists,
-    terminate_process,
+    Group, Process, attach_interrupt, clear_interrupt, has_console, ignore_console_interrupts,
+    interrupted, process_exists, send_signal, subscribe_signal, take_pending_signals,
+    terminate_process, unsubscribe_signal,
 };
 
 pub struct BackgroundJob {
@@ -120,6 +142,20 @@ pub struct BackgroundJob {
     pub pid: u32,
     pub command: String,
     pub process: Process,
+    pub group: Group,
     pub status: Option<i32>,
     pub notified: bool,
+}
+
+impl BackgroundJob {
+    pub fn terminate(&mut self, exit_code: u32) -> std::io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.group.terminate(exit_code)
+        }
+        #[cfg(not(windows))]
+        {
+            self.process.terminate(exit_code)
+        }
+    }
 }

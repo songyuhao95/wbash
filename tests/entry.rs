@@ -6519,6 +6519,113 @@ fn jobs_x_replaces_job_specs_and_wait_caches_pid_status() {
 }
 
 #[test]
+fn self_signals_run_traps_and_preserve_the_previous_status() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "trap 'printf \"caught:%s\\n\" \"$?\"' USR1\nfalse\nkill -USR1 $$\nprintf 'after:%s\\n' \"$?\"\ntrap '' USR1\nkill -USR1 $$\nprintf 'ignored:%s\\n' \"$?\"\ntrap - USR1\nkill -USR1 $$\nprintf 'unreachable\\n'",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(138), "{result:?}");
+    assert_eq!(result.stdout, b"caught:0\nafter:0\nignored:0\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn unsupported_stop_and_continue_signals_do_not_terminate_jobs() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "(sleep 0.2; exit 7) &\nkill -STOP %1 2>/dev/null\nprintf 'stop:%s\\n' \"$?\"\nkill -CONT %1 2>/dev/null\nprintf 'continue:%s\\n' \"$?\"\nwait %1\nprintf 'job:%s\\n' \"$?\"\nkill -STOP $$ 2>/dev/null\nprintf 'self:%s\\n' \"$?\"",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"stop:1\ncontinue:1\njob:7\nself:1\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn trapped_signal_interrupts_wait_in_a_background_shell() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            r#"
+{
+    trap 'printf caught >caught' USR1
+    sleep 3 &
+    child=$!
+    printf ready >ready
+    wait "$child"
+    printf '%s' "$?" >wait-status
+    wait "$child"
+    exit 7
+} &
+for ((attempt=0; attempt<100; attempt++)); do
+    [[ -f ready ]] && break
+    sleep 0.05
+done
+[[ -f ready ]] || exit 90
+kill -USR1 %1 || exit 91
+wait %1
+printf 'job:%s\n' "$?"
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"job:7\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(
+        fs::read(directory.path().join("caught")).unwrap(),
+        b"caught"
+    );
+    assert_eq!(
+        fs::read(directory.path().join("wait-status")).unwrap(),
+        b"138"
+    );
+}
+
+#[test]
+fn terminating_a_job_stops_its_descendants_without_stopping_other_jobs() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            r#"
+{
+    sleep 3 &
+    printf '%s' "$!" >child-pid
+    wait
+} &
+(sleep 0.2; exit 9) &
+for ((attempt=0; attempt<100; attempt++)); do
+    [[ -f child-pid ]] && break
+    sleep 0.05
+done
+[[ -f child-pid ]] || exit 90
+read -r child <child-pid
+kill -TERM %1 || exit 91
+wait %1
+printf 'terminated:%s\n' "$?"
+kill -0 "$child" 2>/dev/null
+printf 'child:%s\n' "$?"
+wait %2
+printf 'other:%s\n' "$?"
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"terminated:143\nchild:1\nother:9\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn double_bracket_conditionals_match_patterns_regex_files_and_boolean_logic() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

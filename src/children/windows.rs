@@ -9,6 +9,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
@@ -38,6 +39,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 static INTERRUPT: OnceLock<OwnedHandle> = OnceLock::new();
+static IGNORE_CONSOLE_INTERRUPTS: AtomicBool = AtomicBool::new(false);
 const DESCRIPTORS_PREFIX: &str = "--wbash-inherited-descriptors=";
 
 pub fn take_inherited_descriptors(
@@ -128,7 +130,16 @@ pub fn attach_interrupt() -> io::Result<()> {
     Ok(())
 }
 
+pub fn ignore_console_interrupts() {
+    IGNORE_CONSOLE_INTERRUPTS.store(true, Ordering::Release);
+}
+
 unsafe extern "system" fn on_control_event(event: u32) -> i32 {
+    if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT)
+        && IGNORE_CONSOLE_INTERRUPTS.load(Ordering::Acquire)
+    {
+        return 1;
+    }
     if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT)
         && let Some(interrupt) = INTERRUPT.get()
     {
@@ -290,8 +301,12 @@ impl Group {
     }
 
     pub fn interrupt(&self) -> io::Result<()> {
+        self.terminate(130)
+    }
+
+    pub fn terminate(&self, exit_code: u32) -> io::Result<()> {
         let job = self.0.as_raw_handle();
-        if unsafe { TerminateJobObject(job, 130) } == 0 {
+        if unsafe { TerminateJobObject(job, exit_code) } == 0 {
             return Err(io::Error::last_os_error());
         }
         self.wait_for_empty()
@@ -366,14 +381,6 @@ impl Process {
 
     pub fn id(&self) -> u32 {
         unsafe { windows_sys::Win32::System::Threading::GetProcessId(self.0.as_raw_handle()) }
-    }
-
-    pub fn terminate(&mut self, exit_code: u32) -> io::Result<()> {
-        if unsafe { TerminateProcess(self.0.as_raw_handle(), exit_code) } == 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
     }
 }
 

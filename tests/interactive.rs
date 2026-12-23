@@ -815,3 +815,38 @@ fn console_preserves_quotes_and_cwd_and_recovers_from_interruptions() {
     fs::remove_dir(work).unwrap();
     fs::remove_dir(directory).unwrap();
 }
+
+#[test]
+fn console_interrupt_trap_preserves_background_jobs() {
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let directory = std::env::temp_dir().join(format!(
+        "wbash-signal-{}-{}",
+        std::process::id(),
+        timestamp.as_nanos()
+    ));
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("marker"), b"foreground-ready\n").unwrap();
+    let mut shell = Shell::start(&directory);
+    shell.expect("wbash$");
+    shell.send("trap 'printf \"%s%s\\n\" caught -INT' INT\r");
+    shell.expect("wbash$");
+    shell.send("{ sleep 3; printf done >background; } &\r");
+    shell.expect("wbash$");
+    shell.send("pid=$!\r");
+    shell.expect("wbash$");
+    shell.send("tail -n 1 -f marker; printf '%s%s\\n' con tinued\r");
+    shell.expect("foreground-ready");
+    shell.send("\u{3}");
+    shell.expect("caught-INT");
+    shell.expect("continued");
+    shell.expect("wbash$");
+    shell.send("wait \"$pid\"; printf '%s' \"$?\" >wait-result; printf '%s%s\\n' finish ed\r");
+    shell.expect("finished");
+    shell.expect("wbash$");
+    assert_eq!(fs::read(directory.join("wait-result")).unwrap(), b"0");
+    assert_eq!(fs::read(directory.join("background")).unwrap(), b"done");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+    drop(shell);
+    fs::remove_dir_all(directory).unwrap();
+}

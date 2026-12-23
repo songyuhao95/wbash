@@ -239,14 +239,19 @@ pub(crate) fn signal_spec(specification: &str) -> Option<i32> {
     if let Ok(number) = specification.parse::<i32>() {
         return (0..=64).contains(&number).then_some(number);
     }
-    let name = specification
-        .strip_prefix("SIG")
-        .unwrap_or(specification)
-        .to_ascii_uppercase();
+    let specification = specification.to_ascii_uppercase();
+    let name = specification.strip_prefix("SIG").unwrap_or(&specification);
     SIGNALS
         .iter()
         .find(|(signal, _)| *signal == name)
         .map(|(_, number)| *number)
+}
+
+pub(crate) fn signal_name(number: i32) -> Option<&'static str> {
+    SIGNALS
+        .iter()
+        .find(|(_, signal)| *signal == number)
+        .map(|(name, _)| *name)
 }
 
 fn write_job_error(
@@ -417,6 +422,8 @@ pub struct ShellState {
     #[serde(default)]
     pub(crate) shell_pid: Option<u32>,
     #[serde(default)]
+    pub(crate) background_context: bool,
+    #[serde(default)]
     pub last_background_pid: Option<u32>,
     #[serde(skip)]
     pub(crate) background_jobs: Vec<BackgroundJob>,
@@ -424,6 +431,8 @@ pub struct ShellState {
     pub(crate) descriptors: BTreeMap<u32, std::fs::File>,
     #[serde(skip)]
     pub(crate) completed_jobs: BTreeMap<u32, i32>,
+    #[serde(skip)]
+    pub(crate) pending_signals: Vec<i32>,
     #[serde(skip)]
     pub(crate) random_seed: Cell<i64>,
     #[serde(skip)]
@@ -2573,8 +2582,27 @@ impl ShellState {
                     status = 1;
                     continue;
                 }
+                if signal != 0 && signal != 9 {
+                    match crate::children::send_signal(job.pid, signal) {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(error) => {
+                            let _ = writeln!(errors, "kill: {target}: {error}");
+                            status = 1;
+                            continue;
+                        }
+                    }
+                }
+                if matches!(signal, 17..=23 | 28 | 32..) {
+                    let _ = writeln!(
+                        errors,
+                        "kill: {target}: signal is not supported for Windows jobs"
+                    );
+                    status = 1;
+                    continue;
+                }
                 if signal != 0
-                    && let Err(error) = job.process.terminate(exit_code)
+                    && let Err(error) = job.terminate(exit_code)
                 {
                     let _ = writeln!(errors, "kill: {target}: {error}");
                     status = 1;
@@ -2603,6 +2631,41 @@ impl ShellState {
                     let _ = writeln!(errors, "kill: ({pid}) - No such process");
                     status = 1;
                 }
+                continue;
+            }
+            if pid == std::process::id() && signal != 9 {
+                let trapped = signal_name(signal).is_some_and(|name| self.traps.contains_key(name));
+                if matches!(signal, 19..=22) && !trapped {
+                    let _ = writeln!(
+                        errors,
+                        "kill: ({pid}) - stopping processes is not supported on Windows"
+                    );
+                    status = 1;
+                } else if signal_name(signal).is_some() {
+                    self.pending_signals.push(signal);
+                } else {
+                    let _ = writeln!(errors, "kill: ({pid}) - signal is not supported on Windows");
+                    status = 1;
+                }
+                continue;
+            }
+            if signal != 9 {
+                match crate::children::send_signal(pid, signal) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => {
+                        let _ = writeln!(errors, "kill: ({pid}) - {error}");
+                        status = 1;
+                        continue;
+                    }
+                }
+            }
+            if matches!(signal, 17..=23 | 28 | 32..) {
+                let _ = writeln!(
+                    errors,
+                    "kill: ({pid}) - signal is not supported for Windows processes"
+                );
+                status = 1;
                 continue;
             }
             if let Err(error) = crate::children::terminate_process(pid, exit_code) {
@@ -2665,25 +2728,35 @@ impl ShellState {
         let action = action.to_string_lossy();
         for signal in signals {
             let signal = signal.to_string_lossy();
-            let signal = match signal.as_ref() {
-                "0" | "EXIT" => "EXIT",
-                "1" | "HUP" | "SIGHUP" => "HUP",
-                "2" | "INT" | "SIGINT" => "INT",
-                "3" | "QUIT" | "SIGQUIT" => "QUIT",
-                "6" | "ABRT" | "SIGABRT" => "ABRT",
-                "9" | "KILL" | "SIGKILL" => "KILL",
-                "15" | "TERM" | "SIGTERM" => "TERM",
-                _ if signal.eq_ignore_ascii_case("ERR") => "ERR",
-                _ => {
-                    let _ = writeln!(errors, "trap: {signal}: invalid signal specification");
-                    return 1;
-                }
+            let signal = if signal.eq_ignore_ascii_case("EXIT") || signal == "0" {
+                "EXIT"
+            } else if signal.eq_ignore_ascii_case("ERR") {
+                "ERR"
+            } else if let Some(name) = signal_spec(&signal).and_then(signal_name) {
+                name
+            } else {
+                let _ = writeln!(errors, "trap: {signal}: invalid signal specification");
+                return 1;
             };
+            if matches!(signal, "KILL" | "STOP") {
+                continue;
+            }
+            let number = signal_spec(signal);
+            if action != "-"
+                && let Some(number) = number
+                && let Err(error) = crate::children::subscribe_signal(number)
+            {
+                let _ = writeln!(errors, "trap: {signal}: {error}");
+                return 1;
+            }
             if signal == "ERR" {
                 self.err_trap_generation += 1;
             }
             if action == "-" {
                 self.traps.remove(signal);
+                if let Some(number) = number {
+                    crate::children::unsubscribe_signal(number);
+                }
             } else {
                 self.traps.insert(signal.to_owned(), action.to_string());
             }
@@ -3208,6 +3281,11 @@ impl ShellState {
         }
         if any {
             loop {
+                self.pending_signals
+                    .extend(crate::children::take_pending_signals());
+                if let Some(signal) = self.pending_signals.first() {
+                    return 128 + signal;
+                }
                 for job in &mut self.background_jobs {
                     if job.status.is_none()
                         && let Ok(Some(status)) = job.process.try_wait()
@@ -3234,8 +3312,9 @@ impl ShellState {
         }
         if first == arguments.len() {
             while !self.background_jobs.is_empty() {
-                if self.wait_job(0, errors) == 130 && crate::children::interrupted() {
-                    return 130;
+                let status = self.wait_job(0, errors);
+                if !self.pending_signals.is_empty() || crate::children::interrupted() {
+                    return status;
                 }
             }
             self.completed_jobs.clear();
@@ -3275,27 +3354,37 @@ impl ShellState {
                 }
             };
             status = job.map_or(127, |index| self.wait_job(index, errors));
-            if crate::children::interrupted() {
-                return 130;
+            if !self.pending_signals.is_empty() || crate::children::interrupted() {
+                return status;
             }
         }
         status
     }
 
     fn wait_job(&mut self, index: usize, errors: &mut dyn Write) -> i32 {
-        let job = &mut self.background_jobs[index];
-        let status = match job
-            .status
-            .map_or_else(|| job.process.wait(), |status| Ok(Some(status)))
-        {
-            Ok(Some(status)) => {
-                self.completed_jobs.insert(job.pid, status);
-                status
+        let status = loop {
+            self.pending_signals
+                .extend(crate::children::take_pending_signals());
+            if let Some(signal) = self.pending_signals.first() {
+                return 128 + signal;
             }
-            Ok(None) => return 130,
-            Err(error) => {
-                let _ = writeln!(errors, "wait: {}: {error}", job.pid);
-                127
+            if crate::children::interrupted() {
+                return 130;
+            }
+            let job = &mut self.background_jobs[index];
+            match job
+                .status
+                .map_or_else(|| job.process.try_wait(), |status| Ok(Some(status)))
+            {
+                Ok(Some(status)) => {
+                    self.completed_jobs.insert(job.pid, status);
+                    break status;
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(error) => {
+                    let _ = writeln!(errors, "wait: {}: {error}", job.pid);
+                    break 127;
+                }
             }
         };
         self.background_jobs.remove(index);
@@ -4748,6 +4837,7 @@ impl ShellState {
             && !self.ignore_errexit
             && !self.nounset
             && !self.bash_arrays_initialized
+            && !self.background_context
             && self.invocation.name.is_empty()
             && self.invocation.arguments.is_empty()
         {

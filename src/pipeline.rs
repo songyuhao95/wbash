@@ -24,6 +24,7 @@ use crate::{Utility, builtin, external, glob, grep, shell_text, upstream};
 pub const BUILTIN_FLAG: &str = "--wbash-run-builtin";
 pub const SUBSTITUTION_FLAG: &str = "--wbash-command-substitution";
 pub const STAGE_FLAG: &str = "--wbash-run-stage";
+pub const BACKGROUND_FLAG: &str = "--wbash-run-background";
 pub const EXPANSION_STAGE_FLAG: &str = "--wbash-run-expansion-stage";
 pub const SESSION_BUILTIN_FLAG: &str = "--wbash-run-session-builtin";
 pub const SOURCE_FLAG: &str = "--wbash-run-source";
@@ -651,6 +652,7 @@ struct Session<'a> {
     exec_streams: Streams,
     exec_redirected: bool,
     xtrace_fd: Option<u32>,
+    active_signals: BTreeSet<i32>,
 }
 
 struct LoopJump {
@@ -1282,7 +1284,7 @@ fn run_sequence_at(
         source,
     }) = commands.next()
     {
-        if children::interrupted() {
+        if children::interrupted() && !session.handle_console_interrupt(inherited) {
             session.status = session.interrupt();
             return;
         }
@@ -1325,6 +1327,9 @@ fn run_sequence_at(
                 run_pipeline(stages, inverted, session, inherited)
             })
         };
+        if children::interrupted() && session.handle_console_interrupt(inherited) {
+            continue;
+        }
         if let Some(result) = result {
             session.status = if let Some(status) = session.unbound_status {
                 status
@@ -1333,6 +1338,7 @@ fn run_sequence_at(
             } else {
                 result
             };
+            session.dispatch_signals(inherited);
         } else {
             session.status = session.interrupt();
             return;
@@ -1911,6 +1917,7 @@ impl<'a> Session<'a> {
             exec_streams: Streams::default(),
             exec_redirected: false,
             xtrace_fd,
+            active_signals: BTreeSet::new(),
         }
     }
 
@@ -2352,6 +2359,62 @@ impl<'a> Session<'a> {
         status
     }
 
+    fn dispatch_signals(&mut self, inherited: Option<&Streams>) {
+        self.state
+            .pending_signals
+            .extend(children::take_pending_signals());
+        let pending = std::mem::take(&mut self.state.pending_signals);
+        for signal in pending {
+            if !self.active_signals.insert(signal) {
+                continue;
+            }
+            let action = crate::shell_state::signal_name(signal)
+                .and_then(|name| self.state.traps.get(name))
+                .cloned();
+            match action {
+                Some(action) if !action.is_empty() => {
+                    let status = self.status;
+                    let line = self.line;
+                    let pipeline_status = self.state.save_pipeline_status();
+                    shell::set_parser_posix(self.state.posix);
+                    match shell::script_commands_with_extglob(
+                        &action,
+                        self.state.shopt_enabled("extglob"),
+                    ) {
+                        Ok(commands) => run_sequence_at(commands, self, inherited, None),
+                        Err(error) => eprintln!("wbash: trap: {error}"),
+                    }
+                    self.state.pop_temporary_assignment(pipeline_status);
+                    self.line = line;
+                    if !self.sequence_stopped() {
+                        self.status = status;
+                    }
+                }
+                Some(_) => {}
+                None if matches!(signal, 17 | 18 | 23 | 28) => {}
+                None => {
+                    self.status = 128 + signal;
+                    self.exit_requested = true;
+                }
+            }
+            self.active_signals.remove(&signal);
+            if self.sequence_stopped() {
+                break;
+            }
+        }
+    }
+
+    fn handle_console_interrupt(&mut self, inherited: Option<&Streams>) -> bool {
+        if !self.state.traps.contains_key("INT") {
+            return false;
+        }
+        self.status = self.interrupt();
+        children::clear_interrupt();
+        self.state.pending_signals.push(2);
+        self.dispatch_signals(inherited);
+        true
+    }
+
     fn fail_unbound(&mut self) -> i32 {
         if self.expansion_in_pipeline {
             return 127;
@@ -2456,8 +2519,15 @@ impl<'a> Session<'a> {
         standard: [Option<&File>; 3],
         redirects: Option<&Streams>,
     ) -> io::Result<Process> {
-        let mut descriptors: BTreeMap<_, _> = self
-            .state
+        let descriptors = Self::shell_descriptors(self.state, redirects);
+        Self::group(&mut self.group)?.spawn_shell(executable, arguments, standard, &descriptors)
+    }
+
+    fn shell_descriptors<'streams>(
+        state: &'streams ShellState,
+        redirects: Option<&'streams Streams>,
+    ) -> Vec<(u32, &'streams File)> {
+        let mut descriptors: BTreeMap<_, _> = state
             .descriptors
             .iter()
             .map(|(fd, file)| (*fd, file))
@@ -2468,14 +2538,26 @@ impl<'a> Session<'a> {
             }
             descriptors.extend(streams.extra.iter().map(|(fd, file)| (*fd, file)));
         }
-        let descriptors: Vec<_> = descriptors.into_iter().collect();
-        Self::group(&mut self.group)?.spawn_shell(executable, arguments, standard, &descriptors)
+        descriptors.into_iter().collect()
     }
 
     fn start_background(&mut self, source: &str, inherited: Option<&Streams>) -> io::Result<()> {
         let executable = std::env::current_exe()?;
-        let snapshot = self.snapshot()?;
         let null_input = open_null_input()?;
+        let group = Group::new()?;
+        let snapshot = self
+            .state
+            .snapshot()?
+            .map(|file| {
+                file.keep()
+                    .map(|(file, path)| {
+                        drop(file);
+                        path.into_os_string()
+                    })
+                    .map_err(|error| error.error)
+            })
+            .transpose()?
+            .unwrap_or_default();
         let previous_status = self.status.to_string();
         let loop_depth = self.loop_depth.to_string();
         let input = inherited
@@ -2486,18 +2568,33 @@ impl<'a> Session<'a> {
             inherited.and_then(|streams| streams.output.as_ref()),
             inherited.and_then(|streams| streams.errors.as_ref()),
         ];
-        let process = self.spawn_shell(
+        let descriptors = Self::shell_descriptors(self.state, inherited);
+        let process = match group.spawn_shell(
             &executable,
             &[
-                STAGE_FLAG.into(),
+                BACKGROUND_FLAG.into(),
                 source.into(),
-                snapshot,
+                snapshot.clone(),
                 previous_status.into(),
                 loop_depth.into(),
             ],
             streams,
-            inherited,
-        )?;
+            &descriptors,
+        ) {
+            Ok(process) => process,
+            Err(error) => {
+                if !snapshot.is_empty() {
+                    let _ = std::fs::remove_file(&snapshot);
+                }
+                return Err(error);
+            }
+        };
+        if let Err(error) = group.allow_remaining_processes() {
+            if !snapshot.is_empty() {
+                let _ = std::fs::remove_file(&snapshot);
+            }
+            return Err(error);
+        }
         let pid = process.id();
         let id = crate::job_control::available_job_id(&self.state.background_jobs);
         self.state.completed_jobs.remove(&pid);
@@ -2509,6 +2606,7 @@ impl<'a> Session<'a> {
                 pid,
                 command: source.to_owned(),
                 process,
+                group,
                 status: None,
                 notified: false,
             });

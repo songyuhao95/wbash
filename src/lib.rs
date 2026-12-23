@@ -173,7 +173,10 @@ fn run(test_driver: bool) -> i32 {
         && matches!(
             flag.to_str(),
             Some(
-                pipeline::SUBSTITUTION_FLAG | pipeline::STAGE_FLAG | pipeline::EXPANSION_STAGE_FLAG
+                pipeline::SUBSTITUTION_FLAG
+                    | pipeline::STAGE_FLAG
+                    | pipeline::BACKGROUND_FLAG
+                    | pipeline::EXPANSION_STAGE_FLAG
             )
         )
     {
@@ -210,6 +213,13 @@ fn run(test_driver: bool) -> i32 {
             }
         };
         return with_state(snapshot, descriptors, |state| {
+            if flag == pipeline::BACKGROUND_FLAG {
+                if !snapshot.is_empty() {
+                    let _ = std::fs::remove_file(snapshot);
+                }
+                state.background_context = true;
+                children::ignore_console_interrupts();
+            }
             source.to_str().map_or(2, |source| {
                 if !state.set_option_enabled("errtrace") {
                     state.traps.remove("ERR");
@@ -587,6 +597,9 @@ fn with_state(
     match ShellState::from_snapshot(snapshot) {
         Ok(mut state) => {
             state.descriptors = descriptors;
+            if state.background_context {
+                children::ignore_console_interrupts();
+            }
             run(&mut state)
         }
         Err(error) => {
