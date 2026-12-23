@@ -124,6 +124,13 @@ impl DescriptorVariable<'_> {
 }
 
 impl Streams {
+    fn device_descriptors(&self, state: &ShellState) -> BTreeMap<u32, File> {
+        (0..3)
+            .chain(self.extra.keys().chain(state.descriptors.keys()).copied())
+            .filter_map(|fd| self.duplicate(fd, "", state).ok().map(|file| (fd, file)))
+            .collect()
+    }
+
     fn terminal_descriptors(&self, state: &ShellState) -> BTreeSet<u32> {
         let mut terminals = BTreeSet::new();
         if self
@@ -192,7 +199,7 @@ impl Streams {
         match redirect {
             Redirect::File(fd, mode, words) => {
                 let path = self.redirect_operand(&fd, words, session, substitution_status)?;
-                let file = Self::open(mode, &path, session)?;
+                let file = self.open(mode, &path, session)?;
                 self.install_redirect(
                     fd,
                     file,
@@ -260,7 +267,7 @@ impl Streams {
                         self.close(target)?;
                     }
                 } else if output && matches!(fd, RedirectFd::Number(1)) {
-                    let file = Self::open(RedirectFile::Output, &operand, session)?;
+                    let file = self.open(RedirectFile::Output, &operand, session)?;
                     self.install(2, file.try_clone()?);
                     self.install(1, file);
                 } else {
@@ -289,7 +296,7 @@ impl Streams {
         Ok(paths.pop().unwrap())
     }
 
-    fn open(mode: RedirectFile, path: &OsStr, session: &Session<'_>) -> io::Result<File> {
+    fn open(&self, mode: RedirectFile, path: &OsStr, session: &Session<'_>) -> io::Result<File> {
         let path = shell_text::to_native(path);
         if session.state.restricted && !matches!(mode, RedirectFile::Input) {
             return Err(io::Error::other(RestrictedRedirectError(format!(
@@ -297,8 +304,18 @@ impl Streams {
                 path.to_string_lossy()
             ))));
         }
-        open_redirect(mode, &path)
-            .map_err(|error| io::Error::other(format!("{}: {error}", path.to_string_lossy())))
+        let file = if let Some(fd) = crate::shell_devices::descriptor(&path) {
+            self.duplicate(fd, &path.to_string_lossy(), session.state)
+        } else if path.to_str() == Some("/dev/tty") {
+            let mut options = OpenOptions::new();
+            match mode {
+                RedirectFile::Input => options.read(true).open("CONIN$"),
+                RedirectFile::Output | RedirectFile::Append => options.write(true).open("CONOUT$"),
+            }
+        } else {
+            open_redirect(mode, &path)
+        };
+        file.map_err(|error| io::Error::other(format!("{}: {error}", path.to_string_lossy())))
     }
 
     fn extra_file<'a>(&'a self, fd: u32, state: &'a ShellState) -> Option<&'a File> {
@@ -470,6 +487,11 @@ impl Streams {
         } else {
             BTreeSet::new()
         };
+        let device_descriptors = if matches!(program, "test" | "[") {
+            self.device_descriptors(session.state)
+        } else {
+            BTreeMap::new()
+        };
         let closed_extra = std::mem::take(&mut self.closed_extra);
         for (fd, file) in &session.state.descriptors {
             if !closed_extra.contains(fd)
@@ -550,6 +572,7 @@ impl Streams {
                 extra,
                 read_handle,
                 terminals,
+                device_descriptors,
             };
             let result =
                 session
@@ -1984,9 +2007,14 @@ fn evaluate_conditional_term(
         .map(|argument| shell_text::to_native(argument).into_owned())
         .collect::<Vec<_>>();
     let terminals = streams.terminal_descriptors(session.state);
-    let matched =
-        crate::shell_builtins::evaluate_conditional_test(&resolved, session.state, &terminals)
-            .map_err(io::Error::other)?;
+    let descriptors = streams.device_descriptors(session.state);
+    let matched = crate::shell_builtins::evaluate_conditional_test(
+        &resolved,
+        session.state,
+        &terminals,
+        &descriptors,
+    )
+    .map_err(io::Error::other)?;
     Ok(matched ^ negate)
 }
 

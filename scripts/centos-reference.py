@@ -2279,6 +2279,8 @@ declare -p cleared
             b"\"${BASH_SOURCE[0]}\" \"${BASH_LINENO[0]}\" "
             b"\"${#BASH_ARGC[@]}\" \"${#BASH_ARGV[@]}\" "
             b"\"${#FUNCNAME[@]}\" \"${#DIRSTACK[@]}\" \"${#GROUPS[@]}\"\n"
+            b"printf 'group:<%s>\\n' \"${GROUPS[@]}\"\n"
+            b"printf 'group-id:<%s>\\n' \"$(id -G)\"\n"
         )},
         exact_stderr=True,
     ),
@@ -3792,6 +3794,22 @@ def run_guest(qemu, output):
 
 
 def platform_checks(case, guest, native, directory):
+    if case.name == "public-declare-bash-arrays":
+        normalized = []
+        for output in (guest, native):
+            lines = output.splitlines()
+            context = next((index for index, line in enumerate(lines) if line.startswith(b"context:")), -1)
+            if context < 0 or not re.fullmatch(rb"context:<\./array-list\.sh><0><0><0><0><1><\d+>", lines[context]):
+                return False
+            groups = [re.fullmatch(rb"group:<(\d+)>", line) for line in lines[context + 1:-1]]
+            identity = re.fullmatch(rb"group-id:<([\d ]+)>", lines[-1])
+            if not groups or not all(groups) or identity is None:
+                return False
+            values = [match[1] for match in groups]
+            if values != identity[1].split() or not lines[context].endswith(f"<{len(values)}>".encode()):
+                return False
+            normalized.append(lines[:context])
+        return normalized[0] == normalized[1]
     if case.name in ("grep-recursive", "grep-recursive-implicit", "grep-recursive-filters",
                      "grep-exclude-explicit", "grep-recursive-path-spelling",
                      "grep-dereference-recursive", "grep-exclude-dir-suffix", "grep-directory-links"):

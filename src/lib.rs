@@ -50,6 +50,7 @@ mod sed;
 mod shell;
 mod shell_arithmetic;
 mod shell_builtins;
+mod shell_devices;
 mod shell_help;
 mod shell_state;
 mod shell_text;

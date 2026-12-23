@@ -6,9 +6,10 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Security::{
-    EqualSid, GROUP_SECURITY_INFORMATION, GetTokenInformation, LookupAccountNameW,
-    OWNER_SECURITY_INFORMATION, PSID, SID_AND_ATTRIBUTES, SidTypeUser, TOKEN_GROUPS,
-    TOKEN_PRIMARY_GROUP, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenPrimaryGroup, TokenUser,
+    EqualSid, GROUP_SECURITY_INFORMATION, GetSidSubAuthority, GetSidSubAuthorityCount,
+    GetTokenInformation, LookupAccountNameW, OWNER_SECURITY_INFORMATION, PSID, SID_AND_ATTRIBUTES,
+    SidTypeUser, TOKEN_GROUPS, TOKEN_PRIMARY_GROUP, TOKEN_QUERY, TOKEN_USER, TokenGroups,
+    TokenPrimaryGroup, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 use windows_sys::Win32::System::SystemServices::{SE_GROUP_ENABLED, SE_GROUP_LOGON_ID};
@@ -30,6 +31,47 @@ struct Options {
 struct TokenBuffer {
     words: Vec<usize>,
     length: usize,
+}
+
+pub(crate) fn shell_ids() -> io::Result<(u32, Vec<u32>)> {
+    let mut token = null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let user = TokenBuffer::read(&token, TokenUser)?;
+    let user_sid = unsafe { (*user.pointer::<TOKEN_USER>()).User.Sid };
+    let user_id = sid_number(user_sid).ok_or_else(|| io::Error::other("invalid user SID"))?;
+    let primary = TokenBuffer::read(&token, TokenPrimaryGroup)?;
+    let primary_sid = unsafe { (*primary.pointer::<TOKEN_PRIMARY_GROUP>()).PrimaryGroup };
+    let groups = TokenBuffer::read(&token, TokenGroups)?;
+    let group_info = groups.pointer::<TOKEN_GROUPS>();
+    let count = unsafe { (*group_info).GroupCount as usize };
+    if offset_of!(TOKEN_GROUPS, Groups) + count * size_of::<SID_AND_ATTRIBUTES>() > groups.length {
+        return Err(io::Error::other("invalid Windows token group information"));
+    }
+    let entries = unsafe { std::slice::from_raw_parts((*group_info).Groups.as_ptr(), count) };
+    let mut sids = vec![primary_sid];
+    for entry in entries {
+        if entry.Attributes & SE_GROUP_ENABLED as u32 != 0
+            && entry.Attributes & SE_GROUP_LOGON_ID as u32 != SE_GROUP_LOGON_ID as u32
+            && !sids
+                .iter()
+                .any(|sid| unsafe { EqualSid(*sid, entry.Sid) } != 0)
+        {
+            sids.push(entry.Sid);
+        }
+    }
+    let group_ids = sids.into_iter().filter_map(sid_number).collect();
+    Ok((user_id, group_ids))
+}
+
+fn sid_number(sid: PSID) -> Option<u32> {
+    if sid.is_null() {
+        return None;
+    }
+    let count = unsafe { *GetSidSubAuthorityCount(sid) };
+    (count != 0).then(|| unsafe { *GetSidSubAuthority(sid, u32::from(count - 1)) })
 }
 
 pub(crate) fn file_matches_current_identity(path: &Path, group: bool) -> bool {

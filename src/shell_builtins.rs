@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -308,7 +308,7 @@ pub fn test(
     _output: &mut dyn Write,
     errors: &mut dyn Write,
 ) -> i32 {
-    test_expression("test", arguments, errors, TestContext::default(), None)
+    test_expression("test", arguments, errors, TestContext::default())
 }
 
 pub fn bracket(
@@ -325,24 +325,24 @@ pub fn bracket(
         let _ = writeln!(errors, "[: missing `]'");
         return 2;
     }
-    test_expression("[", expression, errors, TestContext::default(), None)
+    test_expression("[", expression, errors, TestContext::default())
 }
 
 pub(crate) fn test_in_session(
     state: &ShellState,
     name: &str,
     arguments: &[OsString],
-    location: Option<(&OsStr, usize)>,
     terminals: &BTreeSet<u32>,
+    descriptors: &BTreeMap<u32, std::fs::File>,
     errors: &mut dyn Write,
 ) -> i32 {
     let arguments = if name == "[" {
         let Some((closing, expression)) = arguments.split_last() else {
-            write_test_error(name, &"missing `]'", location, errors);
+            write_test_error(name, &"missing `]'", errors);
             return 2;
         };
         if closing != "]" {
-            write_test_error(name, &"missing `]'", location, errors);
+            write_test_error(name, &"missing `]'", errors);
             return 2;
         }
         expression
@@ -356,26 +356,13 @@ pub(crate) fn test_in_session(
         TestContext {
             state: Some(state),
             terminals: Some(terminals),
+            descriptors: Some(descriptors),
         },
-        location,
     )
 }
 
-fn write_test_error(
-    name: &str,
-    error: &dyn fmt::Display,
-    location: Option<(&OsStr, usize)>,
-    errors: &mut dyn Write,
-) {
-    if let Some((file, line)) = location {
-        let _ = writeln!(
-            errors,
-            "{}: line {line}: {name}: {error}",
-            file.to_string_lossy()
-        );
-    } else {
-        let _ = writeln!(errors, "{name}: {error}");
-    }
+fn write_test_error(name: &str, error: &dyn fmt::Display, errors: &mut dyn Write) {
+    let _ = writeln!(errors, "{name}: {error}");
 }
 
 fn test_expression(
@@ -383,12 +370,11 @@ fn test_expression(
     arguments: &[OsString],
     errors: &mut dyn Write,
     context: TestContext<'_>,
-    location: Option<(&OsStr, usize)>,
 ) -> i32 {
     match evaluate_test(arguments, context) {
         Ok(value) => i32::from(!value),
         Err(error) => {
-            write_test_error(name, &error, location, errors);
+            write_test_error(name, &error, errors);
             2
         }
     }
@@ -398,12 +384,14 @@ pub(crate) fn evaluate_conditional_test(
     arguments: &[OsString],
     state: &ShellState,
     terminals: &BTreeSet<u32>,
+    descriptors: &BTreeMap<u32, std::fs::File>,
 ) -> Result<bool, String> {
     evaluate_test(
         arguments,
         TestContext {
             state: Some(state),
             terminals: Some(terminals),
+            descriptors: Some(descriptors),
         },
     )
     .map_err(|error| error.to_string())
@@ -413,6 +401,7 @@ pub(crate) fn evaluate_conditional_test(
 struct TestContext<'a> {
     state: Option<&'a ShellState>,
     terminals: Option<&'a BTreeSet<u32>>,
+    descriptors: Option<&'a BTreeMap<u32, std::fs::File>>,
 }
 
 enum TestError<'a> {
@@ -628,9 +617,7 @@ fn two_argument_test<'a>(
         Some("-R") => Ok(value
             .to_str()
             .is_some_and(|name| state.is_some_and(|state| state.nameref_is_set(name)))),
-        Some(operator) if is_file_test(operator) => {
-            Ok(file_test(operator, value, context.terminals))
-        }
+        Some(operator) if is_file_test(operator) => Ok(file_test(operator, value, context)),
         _ => Err(TestError::UnaryOperator(operator)),
     }
 }
@@ -654,7 +641,23 @@ fn is_binary_test(operator: &str) -> bool {
     )
 }
 
-fn file_test(operator: &str, value: &OsStr, terminals: Option<&BTreeSet<u32>>) -> bool {
+fn file_test(operator: &str, value: &OsStr, context: TestContext<'_>) -> bool {
+    if let Some(fd) = crate::shell_devices::descriptor(value) {
+        return context
+            .descriptors
+            .and_then(|files| files.get(&fd))
+            .is_some_and(|file| descriptor_test(operator, file));
+    }
+    if value == "/dev/tty" {
+        let input = std::fs::File::open("CONIN$");
+        let output = std::fs::OpenOptions::new().write(true).open("CONOUT$");
+        return match operator {
+            "-e" | "-a" | "-c" => true,
+            "-r" => input.is_ok(),
+            "-w" => output.is_ok(),
+            _ => false,
+        };
+    }
     let path = if value == "/dev/null" {
         std::path::PathBuf::from("NUL")
     } else {
@@ -695,7 +698,7 @@ fn file_test(operator: &str, value: &OsStr, terminals: Option<&BTreeSet<u32>>) -
                 });
             executable && crate::windows_permissions::open_security(&path, FILE_EXECUTE, true).is_ok()
         }
-        "-t" => parse_shell_integer(value).is_some_and(|fd| match terminals {
+        "-t" => parse_shell_integer(value).is_some_and(|fd| match context.terminals {
             Some(terminals) => u32::try_from(fd).is_ok_and(|fd| terminals.contains(&fd)),
             None => match fd {
                 0 => io::stdin().is_terminal(),
@@ -710,6 +713,24 @@ fn file_test(operator: &str, value: &OsStr, terminals: Option<&BTreeSet<u32>>) -
         "-O" | "-G" => {
             crate::windows_identity::file_matches_current_identity(&path, operator == "-G")
         }
+        _ => false,
+    }
+}
+
+fn descriptor_test(operator: &str, file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_CHAR, FILE_TYPE_PIPE, GetFileType};
+
+    let kind = unsafe { GetFileType(file.as_raw_handle()) };
+    match operator {
+        "-e" | "-a" => kind != windows_sys::Win32::Storage::FileSystem::FILE_TYPE_UNKNOWN,
+        "-c" => kind == FILE_TYPE_CHAR,
+        "-p" => kind == FILE_TYPE_PIPE,
+        "-f" => file.metadata().is_ok_and(|metadata| metadata.is_file()),
+        "-d" => file.metadata().is_ok_and(|metadata| metadata.is_dir()),
+        "-s" => file.metadata().is_ok_and(|metadata| metadata.len() > 0),
+        "-r" | "-w" => crate::shell_devices::access(file)
+            .is_some_and(|access| access & if operator == "-r" { 1 } else { 6 } != 0),
         _ => false,
     }
 }

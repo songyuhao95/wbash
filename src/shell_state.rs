@@ -51,6 +51,7 @@ pub(crate) struct BuiltinDiagnostics<'a> {
     pub(crate) extra: &'a mut std::collections::BTreeMap<u32, std::fs::File>,
     pub(crate) read_handle: Option<usize>,
     pub(crate) terminals: BTreeSet<u32>,
+    pub(crate) device_descriptors: std::collections::BTreeMap<u32, std::fs::File>,
 }
 
 impl BuiltinDiagnostics<'_> {
@@ -530,6 +531,8 @@ pub struct ShellState {
     pub invocation: Invocation,
     #[serde(default)]
     pub(crate) shell_pid: Option<u32>,
+    #[serde(default)]
+    pub(crate) shell_groups: Vec<u32>,
     #[serde(default)]
     pub(crate) background_context: bool,
     #[serde(default)]
@@ -1264,6 +1267,15 @@ impl ShellState {
             self.posix = true;
         }
         self.shell_pid = Some(std::process::id());
+        #[cfg(windows)]
+        if let Ok((user, groups)) = crate::windows_identity::shell_ids() {
+            for name in ["UID", "EUID"] {
+                let binding = self.binding_mut_at(VariableScope::GLOBAL, name);
+                binding.scalar = Some(user.to_string());
+                binding.readonly = true;
+            }
+            self.shell_groups = groups;
+        }
         self.initialize_directory_variables();
         self.binding_mut_at(VariableScope::GLOBAL, "IFS").scalar = Some(DEFAULT_IFS.to_owned());
         self.sync_environment("IFS");
@@ -1286,7 +1298,9 @@ impl ShellState {
         for name in ["BASH_ARGC", "BASH_ARGV", "DIRSTACK", "FUNCNAME"] {
             self.binding_mut_at(VariableScope::GLOBAL, name).indexed = Some(BTreeMap::new());
         }
-        self.binding_mut_at(VariableScope::GLOBAL, "GROUPS").indexed = Some(BTreeMap::new());
+        self.binding_mut_at(VariableScope::GLOBAL, "GROUPS")
+            .indexed
+            .get_or_insert_with(BTreeMap::new);
         let version = self.binding_mut_at(VariableScope::GLOBAL, "BASH_VERSINFO");
         version.indexed = Some(BTreeMap::from([
             (0, "4".to_owned()),
@@ -1636,7 +1650,13 @@ impl ShellState {
                     .map(|path| shell_text::encode(&path.to_string_lossy()).into_owned())
                     .unwrap_or_default(),
             )])),
-            "GROUPS" => Some(BTreeMap::from([(0, "0".to_owned())])),
+            "GROUPS" => Some(
+                self.shell_groups
+                    .iter()
+                    .enumerate()
+                    .map(|(index, group)| (index, group.to_string()))
+                    .collect(),
+            ),
             _ => None,
         }
     }
@@ -2192,8 +2212,8 @@ impl ShellState {
                 self,
                 program,
                 arguments,
-                location,
                 &diagnostics.terminals,
+                &diagnostics.device_descriptors,
                 errors,
             ),
             "cd" => crate::shell_builtins::cd_in_session(self, arguments, output, errors, location),

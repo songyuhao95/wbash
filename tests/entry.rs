@@ -4579,10 +4579,21 @@ fn declared_bash_arrays_match_script_context() {
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(
-        result.stdout,
-        b"declare -a BASH_ARGC=()\ndeclare -a BASH_ARGV=()\ndeclare -a BASH_LINENO=([0]=\"0\")\ndeclare -a BASH_SOURCE=([0]=\"./array-list.sh\")\ndeclare -ar BASH_VERSINFO=([0]=\"4\" [1]=\"4\" [2]=\"20\" [3]=\"1\" [4]=\"release\" [5]=\"x86_64-redhat-linux-gnu\")\ndeclare -a DIRSTACK=()\ndeclare -a FUNCNAME\ndeclare -a GROUPS=()\ncontext:<./array-list.sh><0><0><0><0><1><1>\n"
+    let groups = Command::new(WBASH).args(["-c", "id -G"]).output().unwrap();
+    assert!(groups.status.success(), "{groups:?}");
+    let groups = std::str::from_utf8(&groups.stdout).unwrap();
+    let groups: Vec<_> = groups.split_whitespace().collect();
+    let expected = format!(
+        "{}declare -a GROUPS=()\ncontext:<./array-list.sh><0><0><0><0><1><{}>\n",
+        concat!(
+            "declare -a BASH_ARGC=()\ndeclare -a BASH_ARGV=()\n",
+            "declare -a BASH_LINENO=([0]=\"0\")\ndeclare -a BASH_SOURCE=([0]=\"./array-list.sh\")\n",
+            "declare -ar BASH_VERSINFO=([0]=\"4\" [1]=\"4\" [2]=\"20\" [3]=\"1\" [4]=\"release\" [5]=\"x86_64-redhat-linux-gnu\")\n",
+            "declare -a DIRSTACK=()\ndeclare -a FUNCNAME\n",
+        ),
+        groups.len(),
     );
+    assert_eq!(result.stdout, expected.as_bytes(),);
     assert!(result.stderr.is_empty(), "{result:?}");
 }
 
@@ -7057,6 +7068,61 @@ fn test_and_bracket_read_current_shell_options_and_variables() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"1\n0\n1\n0\n0\n1\n0\n0\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn test_diagnostics_in_scripts_use_builtin_names() {
+    let directory = TestDirectory::new();
+    let script = directory.path().join("diagnostics.sh");
+    fs::write(&script, "test invalid -eq 3\n[\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .arg(script)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.stderr,
+        b"test: invalid: integer expression expected\n[: missing `]'\n"
+    );
+}
+
+#[test]
+fn shell_identity_matches_windows_token_projection() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"printf '%s:%s:%s\n' "$UID" "$EUID" "${GROUPS[0]}"; id -u; id -g"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = std::str::from_utf8(&output.stdout).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(lines[0], format!("{}:{}:{}", lines[1], lines[1], lines[2]));
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn device_descriptors_follow_shell_redirections() {
+    let directory = TestDirectory::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            r#"exec 3>data; test -w /dev/fd/3; printf '%s ' "$?"; test -r /dev/fd/3; printf '%s ' "$?"
+printf 'first' >&3; printf ' second' > /dev/fd/3; exec 3>&-
+test -e /dev/fd/3; printf '%s\n' "$?"; cat < /dev/stdin"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"0 1 1\n");
+    assert_eq!(
+        fs::read(directory.path().join("data")).unwrap(),
+        b"first second"
+    );
     assert!(output.stderr.is_empty(), "{output:?}");
 }
 
