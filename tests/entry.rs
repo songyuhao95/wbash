@@ -42,6 +42,41 @@ impl Drop for TestDirectory {
 }
 
 #[test]
+#[cfg(windows)]
+fn public_uname_and_timeout_report_platform_and_child_status() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "uname -s; timeout 5 cmd.exe /d /c exit 23"])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(23), "{result:?}");
+    assert_eq!(result.stdout, b"Windows_NT\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+
+    let timeout = directory.entry("timeout");
+    let expired = Command::new(&timeout)
+        .args(["0.2", env!("CARGO_BIN_EXE_wbash"), "-c", "sleep 5"])
+        .output()
+        .unwrap();
+    assert_eq!(expired.status.code(), Some(124), "{expired:?}");
+    assert!(expired.stdout.is_empty() && expired.stderr.is_empty());
+    let invalid = Command::new(&timeout)
+        .args(["invalid", "cmd.exe"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success() && !invalid.stderr.is_empty());
+
+    for (command, executable) in [("timeout", timeout), ("uname", directory.entry("uname"))] {
+        let help = Command::new(executable).arg("--help").output().unwrap();
+        assert_eq!(help.status.code(), Some(0), "{help:?}");
+        assert!(help.stderr.is_empty());
+        let help = String::from_utf8(help.stdout).unwrap();
+        assert!(help.contains(command) && help.contains("--help"), "{help}");
+    }
+}
+
+#[test]
 fn public_date_and_env_support_fixed_values_and_child_status() {
     let directory = TestDirectory::new();
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))

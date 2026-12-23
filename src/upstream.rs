@@ -45,7 +45,9 @@ pub fn resolve(name: &str) -> Option<Utility> {
         #[cfg(unix)]
         "stat" => uu_stat::uumain,
         "tac" => uu_tac::uumain,
+        "timeout" => uu_timeout::uumain,
         "truncate" => uu_truncate::uumain,
+        "uname" => uu_uname::uumain,
         "unexpand" => uu_unexpand::uumain,
         "yes" => uu_yes::uumain,
         "zless" => crate::less::zless,

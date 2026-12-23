@@ -1501,6 +1501,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
 
 [[package]]
+name = "platform-info"
+version = "2.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa5c6ef5da99ec17edc36267860ddb03504a916e0cc74c0c4dd1c5cdb19637f8"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1692,6 +1702,15 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "rlimit"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f35ee2729c56bb610f6dba436bf78135f728b7373bdffae2ec815b2d3eb98cc3"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "rustc-hash"
@@ -2662,6 +2681,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "uu_timeout"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bf712c7f872465862a750a29e8010f2b26e8e675c28bfe977f8bcb151921471"
+dependencies = [
+ "clap",
+ "fluent",
+ "libc",
+ "rlimit",
+ "rustix",
+ "uucore",
+]
+
+[[package]]
 name = "uu_truncate"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2669,6 +2702,18 @@ checksum = "63607a02368ea1f94fb1b340b9705330ffb66a96244560e94828dccbb145398a"
 dependencies = [
  "clap",
  "fluent",
+ "uucore",
+]
+
+[[package]]
+name = "uu_uname"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4a9d5e28074710c2ff001219989cfe8cb850be3ed27091fa5ede13c47d4eb19"
+dependencies = [
+ "clap",
+ "fluent",
+ "platform-info",
  "uucore",
 ]
 
@@ -2896,7 +2941,9 @@ dependencies = [
  "uu_split",
  "uu_stat",
  "uu_tac",
+ "uu_timeout",
  "uu_truncate",
+ "uu_uname",
  "uu_unexpand",
  "uu_yes",
  "uucore",

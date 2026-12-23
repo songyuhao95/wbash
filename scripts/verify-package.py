@@ -121,8 +121,10 @@ CASES = {
     "sum": (["rows"], b""),
     "tac": ([], b"one\ntwo\n"),
     "tar": (["-tf", "sample.tar"], b""),
+    "timeout": (["5", "cmd.exe", "/d", "/c", "exit", "0"], b""),
     "tree": (["-L", "1", "tree"], b""),
     "truncate": (["-s", "2", "rows"], b""),
+    "uname": (["-s"], b""),
     "unexpand": (["-a", "-t", "4"], b"a   b\n"),
     "unzip": (["-p", "sample.zip", "example"], b""),
     "unix2dos": ([], b"a\nb\r\n"),
@@ -600,8 +602,8 @@ printf 'parent:<%s>\n' "$SOURCED"'''],
             expected_status = 1 if name in ("diff", "cmp", "sdiff") else 0
             assert shell.returncode == standalone.returncode == expected_status, (name, shell, standalone)
             assert shell.stderr == standalone.stderr == b"", (name, shell.stderr, standalone.stderr)
-            if name in ("date", "env", "expr", "seq", "sleep", "yes"):
-                expected_output = {"date": b"1970-01-01\n", "env": b"WBASH_TEST=value\n", "expr": b"14\n", "seq": b"12,10,08,06\n", "sleep": b""}
+            if name in ("date", "env", "expr", "seq", "sleep", "timeout", "uname", "yes"):
+                expected_output = {"date": b"1970-01-01\n", "env": b"WBASH_TEST=value\n", "expr": b"14\n", "seq": b"12,10,08,06\n", "sleep": b"", "timeout": b"", "uname": b"Windows_NT\n"}
                 if name in expected_output:
                     assert shell.stdout == standalone.stdout == expected_output[name], (name, shell, standalone)
                     help_shell = run([driver, "-c", f"{name} --help"], shell_dir, b"")
