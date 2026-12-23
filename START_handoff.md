@@ -22,14 +22,14 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
 | Windows x64 release 串行测试 | **431 通过 / 0 失败**，1 项测试忽略 |
-| 固定 CentOS 全量差分矩阵 | **873 / 874 通过** |
+| 固定 CentOS 全量差分矩阵 | **874 / 875 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **59 组已登记，全部通过，剩余 20 组** |
-| 上游差分组 | **59 / 59 通过** |
+| GNU Bash 4.4 默认 79 组 | **60 组已登记，全部通过，剩余 19 组** |
+| 上游差分组 | **60 / 60 通过** |
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `dbb172ccb6a8ff5758735fe4a0aae306180386f7bdf19060802afff5454d8c32` |
+| 最后一次发布包 SHA-256 | `8399dcc8fcf3b105834ea17767f1d358780beec8307fbd63b4a7d2458244ebde` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -115,7 +115,7 @@ python .\scripts\centos-reference.py `
 ```
 
 - 结果解析：`target\centos-reference-run\report.json`，键为用例名，含两侧状态、stdout/stderr/base64 与文件断言。`upstream-run-*` 即 GNU 组。
-- 期望为 **873** 项中通过 **872** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。
+- 期望为 **875** 项中通过 **874** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。
 - GNU 归档固定 SHA-256 由两个脚本校验；`WBASH_GUEST_TIMEOUT`（秒，默认 180）可调大慢机超时；比较阶段临时清理失败不影响结论。
 - 矩阵必须使用**最新源码重建的发布包**运行，否则测到旧二进制。
 - 试跑单个 GNU 组时，从 `bash-4.4.tar.gz` 解出完整 `tests/` 到临时目录，设 `THIS_SH`、`BASH_TSTOUT`、`TMPDIR`、`TEMP/TMP`，按组设置 `BASH_ENV` helper；`scripts/centos-reference.py::upstream_bash_tests` 是正式夹具与 helper 的唯一权威来源。临时试跑脚本和辅助文件留在构建目录。
@@ -163,7 +163,7 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 59 组
+### 6.1 GNU 已登记并全部通过的 60 组
 `cprint` 组已通过。
 `vredir` 组已通过。
 `cond` 组已通过。
@@ -171,10 +171,10 @@ python .\scripts\centos-reference.py `
 `ifs-posix` 组已通过。
 `func` 组已通过。
 `heredoc` 组已通过。
-`alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`tilde`、`tilde2`、`type`。
+`alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`tilde`、`tilde2`、`type`。
 
-### 6.2 剩余 20 组
-- 小修复/中等（4）：`exp-tests`、`intl`、`redir`、`test`。
+### 6.2 剩余 19 组
+- 小修复/中等（3）：`intl`、`redir`、`test`。
 - 大特性（16）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`jobs`、`nameref`、`new-exp`、`posixpipe`、`trap`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
@@ -238,7 +238,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-23，here-document 解析、函数规范化打印和后台作业正文传递修复后，Windows 串行测试 431 通过、1 忽略，发布入口 133/133，固定矩阵 873/874，GNU 59/59 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
+- 2026-12-23，函数参数展开、空 IFS 下的 `$*` 默认值、算术诊断和 xtrace 临时赋值作用域修复后，Windows 串行测试 431 通过、1 忽略，发布入口 133/133，固定矩阵 874/875，GNU 60/60 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
 
 ## 9. 接手第一步
 

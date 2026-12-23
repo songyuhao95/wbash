@@ -4277,6 +4277,12 @@ def upstream_bash_tests(archive_path):
             *(f"dollar-at{index}.sub" for index in range(1, 7)),
             *(f"dollar-star{index}.sub" for index in range(1, 8)),
         ],
+        "exp-tests": [
+            "run-exp-tests",
+            "exp.tests",
+            "exp.right",
+            *(f"exp{index}.sub" for index in range(1, 10)),
+        ],
 
     }
     helper_groups = {
@@ -4430,6 +4436,8 @@ expr() {
                     fixtures[group][name] = source.read()
             if group in helper_groups:
                 fixtures[group]["gnu-helper"] = caret_helper if group == "cond" else gnu_helper
+            if group == "exp-tests":
+                fixtures[group]["gnu-helper"] = caret_helper
             if group in ("nquote", "nquote1", "nquote2", "nquote3"):
                 fixtures[group]["nquote-helper"] = caret_helper
             if group == "nquote4":
@@ -4792,6 +4800,9 @@ zecho() {
                 **({"BASH_ENV": "./array-helper"} if group == "array" else {}),
                 **({"BASH_ENV": "./assoc-helper"} if group == "assoc" else {}),
                 **({"BASH_ENV": "./gnu-helper"} if group in helper_groups else {}),
+                **({"BASH_ENV": "./gnu-helper"} if group == "exp-tests" else {}),
+                **({"HOME": "/home"} if group == "exp-tests" else {}),
+                **({"HOME": "/home"} if group == "exp-tests" else {}),
                 **({"BASH_ENV": "./coproc-helper"} if group == "coproc" else {}),
                 **({
                     "BASH_ENV": "./nquote-helper"
@@ -4833,6 +4844,7 @@ zecho() {
                 } if group == "array" else {}),
                 **({"BASH_ENV": "./assoc-helper", "TMPDIR": "{cwd}"} if group == "assoc" else {}),
                 **({"BASH_ENV": "./gnu-helper"} if group in helper_groups else {}),
+                **({"BASH_ENV": "./gnu-helper"} if group == "exp-tests" else {}),
                 **({"BASH_ENV": "./coproc-helper", "TMPDIR": "{cwd_posix}"} if group == "coproc" else {}),
                 **({
                     "BASH_ENV": "./nquote-helper"

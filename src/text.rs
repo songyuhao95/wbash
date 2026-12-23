@@ -794,14 +794,28 @@ fn expand_set(value: &[u8]) -> Vec<u8> {
     while index < value.len() {
         if value[index] == b'\\' && index + 1 < value.len() {
             let next = value[index + 1];
-            expanded.push(match next {
-                b'n' => b'\n',
-                b'r' => b'\r',
-                b't' => b'\t',
-                b'0' => 0,
-                other => other,
-            });
-            index += 2;
+            if (b'0'..=b'7').contains(&next) {
+                let mut number = 0u16;
+                let mut digits = 0;
+                while index + 1 < value.len()
+                    && digits < 3
+                    && (b'0'..=b'7').contains(&value[index + 1])
+                {
+                    number = number * 8 + u16::from(value[index + 1] - b'0');
+                    index += 1;
+                    digits += 1;
+                }
+                expanded.push(number as u8);
+                index += 1;
+            } else {
+                expanded.push(match next {
+                    b'n' => b'\n',
+                    b'r' => b'\r',
+                    b't' => b'\t',
+                    other => other,
+                });
+                index += 2;
+            }
         } else if index + 2 < value.len() && value[index + 1] == b'-' {
             let start = value[index];
             let end = value[index + 2];

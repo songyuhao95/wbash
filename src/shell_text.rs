@@ -4,7 +4,7 @@ use std::ops::Range;
 
 const BYTE_ESCAPE: u32 = 0xe000;
 
-fn escaped_byte(character: char) -> Option<u8> {
+pub(crate) fn escaped_byte(character: char) -> Option<u8> {
     let value = u32::from(character);
     (BYTE_ESCAPE + 0x80..=BYTE_ESCAPE + 0xff)
         .contains(&value)
@@ -78,6 +78,12 @@ pub(crate) fn bytes(text: &str) -> Cow<'_, [u8]> {
         return Cow::Borrowed(text.as_bytes());
     }
     Cow::Owned(byte_indices(text).map(|(_, byte)| byte).collect())
+}
+
+pub(crate) fn decode_byte_markers(text: &str) -> String {
+    text.chars()
+        .map(|character| escaped_byte(character).map(char::from).unwrap_or(character))
+        .collect()
 }
 
 pub(crate) fn native_bytes(argument: &OsStr) -> Cow<'_, [u8]> {

@@ -4792,7 +4792,7 @@ impl ShellState {
                 continue;
             }
             let result = if let Some(value) = value {
-                let value = quote_declaration_value(&value);
+                let value = quote_printed_scalar(&name, &value);
                 write_declaration(output, format_args!("declare {flags} {name}={value}\n"))
             } else {
                 writeln!(output, "declare {flags} {name}")
@@ -5034,7 +5034,7 @@ impl ShellState {
             }
             let flags = binding.declaration_flags();
             let result = if let Some(value) = self.variable(name) {
-                let value = quote_declaration_value(&value);
+                let value = quote_printed_scalar(name, &value);
                 write_declaration(output, format_args!("declare {flags} {name}={value}\n"))
             } else {
                 writeln!(output, "declare {flags} {name}")
@@ -5587,7 +5587,7 @@ pub(crate) fn write_function_definition(
     output.write_all(&shell_text::bytes(&text))
 }
 
-fn quote_declaration_value(value: &OsStr) -> String {
+pub(crate) fn quote_declaration_value(value: &OsStr) -> String {
     let lossy = value.to_string_lossy();
     let raw = shell_text::bytes(&lossy);
     if raw.iter().any(|byte| *byte < 0x20 || *byte == 0x7f) {
@@ -5621,7 +5621,69 @@ fn quote_declaration_value(value: &OsStr) -> String {
     format!("\"{value}\"")
 }
 
-fn quote_set_value(value: &OsStr) -> String {
+pub(crate) fn quote_parameter_assignment_value(value: &OsStr) -> String {
+    let text = value.to_string_lossy();
+    if !text
+        .chars()
+        .any(|character| shell_text::escaped_byte(character).is_some())
+    {
+        return quote_declaration_value(value);
+    }
+    let mut quoted = String::from("$'");
+    for character in text.chars() {
+        if let Some(byte) = shell_text::escaped_byte(character) {
+            quoted.push_str(&format!("\\{byte:03o}"));
+            continue;
+        }
+        match character {
+            '\\' => quoted.push_str("\\\\"),
+            '\'' => quoted.push_str("\\'"),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            '\r' => quoted.push_str("\\r"),
+            '\x07' => quoted.push_str("\\a"),
+            '\x08' => quoted.push_str("\\b"),
+            '\x0b' => quoted.push_str("\\v"),
+            '\x0c' => quoted.push_str("\\f"),
+            control if control < '\u{20}' || control == '\x7f' => {
+                quoted.push_str(&format!("\\{:03o}", control as u32));
+            }
+            character => quoted.push(character),
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
+fn quote_scalar_declaration_value(value: &OsStr) -> String {
+    let lossy = value.to_string_lossy();
+    let raw = shell_text::bytes(&lossy);
+    if raw.iter().any(|byte| *byte < 0x20 || *byte == 0x7f) {
+        let mut quoted = String::from('"');
+        for byte in raw.iter().copied() {
+            match byte {
+                b'\\' => quoted.push_str("\\\\"),
+                b'"' => quoted.push_str("\\\""),
+                b'$' => quoted.push_str("\\$"),
+                b'`' => quoted.push_str("\\`"),
+                byte => quoted.push(char::from(byte)),
+            }
+        }
+        quoted.push('"');
+        return quoted;
+    }
+    quote_declaration_value(value)
+}
+
+fn quote_printed_scalar(name: &str, value: &OsStr) -> String {
+    if name == "IFS" {
+        quote_declaration_value(value)
+    } else {
+        quote_scalar_declaration_value(value)
+    }
+}
+
+pub(crate) fn quote_set_value(value: &OsStr) -> String {
     if value.to_string_lossy() == "'" {
         return "\\'".to_owned();
     }

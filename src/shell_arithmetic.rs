@@ -2,6 +2,7 @@ use std::io;
 
 use crate::shell::UnboundParameter;
 use crate::shell_state::{ShellState, is_readonly_error};
+use crate::shell_text;
 
 #[derive(Debug)]
 pub(crate) struct ArithmeticSyntaxError(String);
@@ -29,7 +30,13 @@ impl std::fmt::Display for ArithmeticSyntaxError {
 impl std::error::Error for ArithmeticSyntaxError {}
 
 pub fn evaluate(source: &str, state: &mut ShellState) -> io::Result<i64> {
-    let source = expand_array_subscript_parameters(source, state);
+    let source = shell_text::decode_byte_markers(source)
+        .chars()
+        .filter(|character| {
+            !matches!(*character, '\u{1}'..='\u{8}' | '\u{b}'..='\u{c}' | '\u{e}'..='\u{1f}')
+        })
+        .collect::<String>();
+    let source = expand_array_subscript_parameters(&source, state);
     evaluate_value(&source, state, &mut Vec::new(), 0).map_err(|error| {
         if is_readonly_error(&error)
             || UnboundParameter::is(&error)
@@ -154,10 +161,12 @@ fn tokenize(mut source: &str) -> Result<Vec<Lexeme<'_>>, SyntaxFailure> {
         } else if let Some(&operator) = OPERATORS.iter().find(|op| source.starts_with(**op)) {
             (Token::Operator(operator), operator.len())
         } else {
-            return Err(SyntaxFailure::new(
-                "syntax error: operand expected",
-                Some(source.to_owned()),
-            ));
+            let message = if source.starts_with('$') {
+                "syntax error: operand expected"
+            } else {
+                "syntax error: invalid arithmetic operator"
+            };
+            return Err(SyntaxFailure::new(message, Some(source.to_owned())));
         };
         tokens.push(Lexeme {
             token,

@@ -287,6 +287,7 @@ struct SedCommand {
 enum Action {
     Delete,
     Print,
+    List,
     Quit {
         status: u8,
         print: bool,
@@ -353,6 +354,7 @@ fn parse_script(
         let (action, tail) = match letter {
             "d" => (Action::Delete, tail),
             "p" => (Action::Print, tail),
+            "l" => (Action::List, tail),
             "h" => (Action::Hold, tail),
             "g" => (Action::Get, tail),
             "H" => (Action::AppendHold, tail),
@@ -878,6 +880,25 @@ impl SedOutput<'_> {
         self.missing_terminator = !cycle.terminated;
         Ok(())
     }
+
+    fn list(&mut self, cycle: &Cycle) -> io::Result<()> {
+        for byte in &cycle.bytes {
+            match *byte {
+                b'\\' => self.writer.write_all(b"\\\\")?,
+                b'\t' => self.writer.write_all(b"\\t")?,
+                b'\r' => self.writer.write_all(b"\\r")?,
+                0x07 => self.writer.write_all(b"\\a")?,
+                0x08 => self.writer.write_all(b"\\b")?,
+                0x0b => self.writer.write_all(b"\\v")?,
+                0x0c => self.writer.write_all(b"\\f")?,
+                byte if byte.is_ascii_graphic() || byte == b' ' => {
+                    self.writer.write_all(&[byte])?
+                }
+                byte => write!(self.writer, "\\{byte:03o}")?,
+            }
+        }
+        self.writer.write_all(b"$\n")
+    }
 }
 
 fn process_sed(
@@ -920,6 +941,7 @@ fn process_sed(
             match &command.action {
                 Action::Delete => continue 'records,
                 Action::Print => output.print(cycle)?,
+                Action::List => output.list(cycle)?,
                 Action::Hold => cycle.hold.clone_from(&cycle.bytes),
                 Action::Get => cycle.bytes.clone_from(&cycle.hold),
                 Action::AppendHold => {

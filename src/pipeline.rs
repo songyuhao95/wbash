@@ -3898,27 +3898,54 @@ fn start(
     if prefix_count > 0 && prefix_count < stage.words.len() && !source_command {
         let assignment_words: Vec<_> = stage.words.drain(..prefix_count).collect();
         let mut assignments = Vec::with_capacity(assignment_words.len());
+        let mut temporary = Vec::with_capacity(assignment_words.len());
         let mut substitution_status = None;
         for assignment in assignment_words {
             let word =
                 match session.resolve_word(assignment, true, &mut substitution_status, &streams) {
                     Ok(word) => word,
                     Err(error) if is_readonly_error(&error) => {
+                        for assignment in temporary.into_iter().rev() {
+                            session.state.pop_temporary_assignment(assignment);
+                        }
                         session.runtime_diagnostic(&mut streams, &error);
                         return StageResult::Status(1);
                     }
-                    Err(error) => return expansion_failed(&mut streams, error, session),
+                    Err(error) => {
+                        for assignment in temporary.into_iter().rev() {
+                            session.state.pop_temporary_assignment(assignment);
+                        }
+                        return expansion_failed(&mut streams, error, session);
+                    }
                 };
             let Some((name, value, append)) = shell::scalar_assignment(&word.text) else {
                 continue;
             };
             if let Err(error) = session.state.check_writable(name) {
+                for assignment in temporary.into_iter().rev() {
+                    session.state.pop_temporary_assignment(assignment);
+                }
                 session.runtime_diagnostic(&mut streams, &error);
                 return StageResult::Status(1);
+            }
+            match session
+                .state
+                .push_temporary_assignment(name.to_owned(), value.to_owned(), append)
+            {
+                Ok(assignment) => temporary.push(assignment),
+                Err(error) => {
+                    for assignment in temporary.into_iter().rev() {
+                        session.state.pop_temporary_assignment(assignment);
+                    }
+                    return expansion_failed(&mut streams, error, session);
+                }
             }
             assignments.push((name.to_owned(), value.to_owned(), append));
         }
         stage.prefix_assignments = assignments;
+        for assignment in temporary.into_iter().rev() {
+            session.state.pop_temporary_assignment(assignment);
+        }
         return start(stage, streams, in_pipeline, session);
     }
     if in_pipeline
@@ -4089,6 +4116,7 @@ fn start(
     };
     let assignment_only = !stage.words.is_empty() && stage.words.iter().all(Word::is_assignment);
     let mut words: Vec<OsString> = Vec::new();
+    let mut assignment_temporaries = Vec::new();
     let associative_declaration = declaration_attribute(&stage, b'A') == Some(true);
     let declaration_scope = session
         .state
@@ -4143,10 +4171,18 @@ fn start(
         {
             Ok(word) => word,
             Err(error) if is_readonly_error(&error) => {
+                for assignment in assignment_temporaries.into_iter().rev() {
+                    session.state.pop_temporary_assignment(assignment);
+                }
                 session.runtime_diagnostic(&mut streams, &error);
                 return StageResult::Status(1);
             }
-            Err(error) => return expansion_failed(&mut streams, error, session),
+            Err(error) => {
+                for assignment in assignment_temporaries.into_iter().rev() {
+                    session.state.pop_temporary_assignment(assignment);
+                }
+                return expansion_failed(&mut streams, error, session);
+            }
         };
         if assignment {
             if declaration
@@ -4168,6 +4204,23 @@ fn start(
                 let operator = if append { "+=" } else { "=" };
                 words.push(format!("{name}['{key}']{operator}{value}").into());
             } else {
+                if assignment_only
+                    && let Some((name, value, append)) = shell::scalar_assignment(&word.text)
+                {
+                    match session.state.push_temporary_assignment(
+                        name.to_owned(),
+                        value.to_owned(),
+                        append,
+                    ) {
+                        Ok(assignment) => assignment_temporaries.push(assignment),
+                        Err(error) => {
+                            for assignment in assignment_temporaries.into_iter().rev() {
+                                session.state.pop_temporary_assignment(assignment);
+                            }
+                            return expansion_failed(&mut streams, error, session);
+                        }
+                    }
+                }
                 words.push(word.text.into());
             }
         } else {
@@ -4176,6 +4229,9 @@ fn start(
                 Err(error) => return expansion_failed(&mut streams, error, session),
             }
         }
+    }
+    for assignment in assignment_temporaries.into_iter().rev() {
+        session.state.pop_temporary_assignment(assignment);
     }
     if session.state.set_option_enabled("xtrace") {
         if assignment_only {
@@ -4483,10 +4539,10 @@ fn start_prepared(
             session,
         );
     }
-    let persistent = session.state.posix
-        && program.to_str().is_some_and(|name| {
-            is_posix_special_builtin(name) || session.state.functions.contains_key(name)
-        });
+    let persistent = program.to_str().is_some_and(|name| {
+        is_posix_special_builtin(name)
+            || session.state.posix && session.state.functions.contains_key(name)
+    });
     let result = execute_prepared(
         program,
         arguments,
