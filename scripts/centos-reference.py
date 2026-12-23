@@ -4124,6 +4124,7 @@ def upstream_bash_tests(archive_path):
     if digest != "d86b3392c1202e8ff5a423b302e6284db7f8f435ea9f39b5b1b20fd3ac36dfcb":
         raise ValueError(f"Expected the GNU Bash 4.4 release archive, got SHA-256 {digest}")
     explicit_group_files = {
+        "coproc": ["coproc.tests", "coproc.right"],
         "type": ["type.tests", "type.right", *(f"type{index}.sub" for index in range(1, 5))],
         "appendop": ["appendop.tests", "appendop.right", "appendop1.sub", "appendop2.sub"],
         "arith": [
@@ -4422,6 +4423,46 @@ expr() {
                 fixtures[group]["more-exp-helper"] = more_exp_helper
             if group == "read":
                 fixtures[group]["read-helper"] = read_helper
+            if group == "coproc":
+                fixtures[group]["coproc-helper"] = b"""xcase() {
+  local option mode= character
+  for option in "$@"; do
+    case "$option" in
+      -u) mode=upper ;;
+      -l) mode=lower ;;
+    esac
+  done
+  while IFS= read -r -N 1 character; do
+    case "$mode" in
+      upper) printf '%s' "${character^^}" ;;
+      lower) printf '%s' "${character,,}" ;;
+      *) printf '%s' "$character" ;;
+    esac
+  done
+}
+
+coproc_fds() {
+  if [[ $1 == -1 && $2 == -1 ]]; then
+    printf '%s %s\n' "$1" "$2"
+  elif [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ && $1 != "$2" ]]; then
+    printf 'fd-pair\n'
+  else
+    printf 'invalid descriptor pair: %s %s\n' "$1" "$2"
+  fi
+}
+"""
+                fixtures[group]["coproc-passwd"] = b"root:x:0:0:root:/root:/bin/bash\n"
+                tests = fixtures[group]["coproc.tests"].replace(
+                    b"cat /etc/passwd", b"cat ./coproc-passwd"
+                )
+                for name in (b"COPROC", b"REFLECT"):
+                    tests = tests.replace(b"echo ${" + name + b"[@]}", b"coproc_fds ${" + name + b"[@]}")
+                fixtures[group]["coproc.tests"] = tests
+                right, count = re.subn(
+                    rb"(?m)^[0-9]+ [0-9]+$", b"fd-pair", fixtures[group]["coproc.right"]
+                )
+                assert count == 4
+                fixtures[group]["coproc.right"] = right
     fixtures["set-x"]["run-set-x"] = fixtures["set-x"]["run-set-x"].replace(
         b'"/tmp/${TEST_NAME}.check"', b'"${TMPDIR}/${TEST_NAME}.check"'
     )
@@ -4713,6 +4754,7 @@ zecho() {
                 **({"BASH_ENV": "./array-helper"} if group == "array" else {}),
                 **({"BASH_ENV": "./assoc-helper"} if group == "assoc" else {}),
                 **({"BASH_ENV": "./gnu-helper"} if group in helper_groups else {}),
+                **({"BASH_ENV": "./coproc-helper"} if group == "coproc" else {}),
                 **({
                     "BASH_ENV": "./nquote-helper"
                 } if group in ("nquote", "nquote1", "nquote2", "nquote3") else {}),
@@ -4748,6 +4790,7 @@ zecho() {
                 } if group == "array" else {}),
                 **({"BASH_ENV": "./assoc-helper", "TMPDIR": "{cwd}"} if group == "assoc" else {}),
                 **({"BASH_ENV": "./gnu-helper"} if group in helper_groups else {}),
+                **({"BASH_ENV": "./coproc-helper", "TMPDIR": "{cwd_posix}"} if group == "coproc" else {}),
                 **({
                     "BASH_ENV": "./nquote-helper"
                 } if group in ("nquote", "nquote1", "nquote2", "nquote3") else {}),

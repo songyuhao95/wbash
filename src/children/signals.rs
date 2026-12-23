@@ -27,6 +27,40 @@ fn event_name(pid: u32, signal: i32) -> Vec<u16> {
         .collect()
 }
 
+fn coprocess_name(pid: u32) -> Vec<u16> {
+    format!(r"Local\wbash-coprocess-{pid}")
+        .encode_utf16()
+        .chain([0])
+        .collect()
+}
+
+pub struct CoprocessMarker {
+    _event: OwnedHandle,
+}
+
+pub fn mark_coprocess(pid: u32) -> io::Result<CoprocessMarker> {
+    let name = coprocess_name(pid);
+    let handle = unsafe { CreateEventW(null(), 1, 0, name.as_ptr()) };
+    if handle.is_null() {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(CoprocessMarker {
+            _event: unsafe { OwnedHandle::from_raw_handle(handle) },
+        })
+    }
+}
+
+pub fn is_coprocess(pid: u32) -> bool {
+    let name = coprocess_name(pid);
+    let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+    if handle.is_null() {
+        false
+    } else {
+        drop(unsafe { OwnedHandle::from_raw_handle(handle) });
+        true
+    }
+}
+
 pub fn subscribe_signal(signal: i32) -> io::Result<()> {
     if !(1..64).contains(&signal) {
         return Err(io::ErrorKind::InvalidInput.into());

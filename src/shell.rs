@@ -2046,6 +2046,7 @@ enum Token {
         end: usize,
         body_start: usize,
     },
+    CoprocPrefix(usize),
     Conditional(ConditionalCommand),
     BraceGroup {
         body: String,
@@ -2698,12 +2699,17 @@ fn parse_tokens(
     let mut pipeline = Vec::new();
     let mut stage = Stage::default();
     let mut stage_start = 0;
+    let mut coproc_start = None;
     let mut pipeline_start = 0;
     let mut condition = Condition::Always;
     let mut inverted = false;
     while let Some(token) = tokens.next() {
         match token {
             Token::ArrayElement(_) => return Err("unexpected array initializer element"),
+            Token::CoprocPrefix(start) if stage.is_empty() && coproc_start.is_none() => {
+                coproc_start = Some(start);
+            }
+            Token::CoprocPrefix(_) => return Err("unexpected coprocess command"),
             Token::Negate if stage.is_empty() && pipeline.is_empty() => inverted = !inverted,
             Token::Negate => return Err("unexpected '!'"),
             Token::FunctionDefinition { name, body, .. } if stage.is_empty() => {
@@ -2835,6 +2841,7 @@ fn parse_tokens(
                 _ => return Err("redirection requires a file descriptor"),
             },
             Token::Operator(operator, next) => {
+                finish_coproc(&mut stage, &mut coproc_start, source, operator.start)?;
                 if stage.is_empty() {
                     return Err("expected a command before the operator");
                 }
@@ -2858,6 +2865,7 @@ fn parse_tokens(
                 }
             }
             Token::Background(operator) => {
+                finish_coproc(&mut stage, &mut coproc_start, source, operator.start)?;
                 if stage.is_empty() {
                     return Err("expected a command before '&'");
                 }
@@ -2878,7 +2886,7 @@ fn parse_tokens(
                 stage_start = operator.end;
                 pipeline_start = operator.end;
             }
-            Token::LineBreak(position) if stage.is_empty() => {
+            Token::LineBreak(position) if stage.is_empty() && coproc_start.is_none() => {
                 if inverted {
                     return Err("expected a command after '!'");
                 }
@@ -2891,6 +2899,7 @@ fn parse_tokens(
                 }
             }
             Token::LineBreak(position) if allow_newlines => {
+                finish_coproc(&mut stage, &mut coproc_start, source, position)?;
                 stage.record_source(&source[stage_start..position], line_at(position));
                 stage_start = position + 1;
                 pipeline.push(std::mem::take(&mut stage));
@@ -2913,6 +2922,7 @@ fn parse_tokens(
             }
         }
     }
+    finish_coproc(&mut stage, &mut coproc_start, source, source.len())?;
     if !stage.is_empty() {
         stage.record_source(&source[stage_start..], line_at(source.trim_end().len()));
         pipeline.push(stage);
@@ -2932,6 +2942,27 @@ fn parse_tokens(
         return Err("expected a command after '&&' or '||'");
     }
     Ok(expand_brace_sequences(sequence))
+}
+
+fn finish_coproc(
+    stage: &mut Stage,
+    start: &mut Option<usize>,
+    source: &str,
+    end: usize,
+) -> Result<(), &'static str> {
+    if let Some(start) = start.take() {
+        if stage.is_empty() {
+            return Err("expected a command after 'coproc'");
+        }
+        *stage = Stage {
+            compound: Some(CompoundCommand::Coproc {
+                name: "COPROC".to_owned(),
+                source: source[start..end].trim().to_owned(),
+            }),
+            ..Stage::default()
+        };
+    }
+    Ok(())
 }
 
 fn expand_brace_sequences(mut commands: Vec<Pipeline>) -> Vec<Pipeline> {
@@ -3964,6 +3995,29 @@ fn tokenize_in_mode_with_original(
             });
             aliases.operator();
             while characters.peek().is_some_and(|(index, _)| *index < end) {
+                characters.next();
+            }
+            continue;
+        }
+        if command_syntax
+            && !active_word
+            && quote == Quote::Unquoted
+            && aliases.command_position
+            && let Some(rest) = source[position..].strip_prefix("coproc")
+            && rest.chars().next().is_none_or(|character| {
+                character.is_whitespace() || matches!(character, ';' | '|' | '&')
+            })
+        {
+            let mut body_start = position + "coproc".len();
+            while source[body_start..].starts_with([' ', '\t']) {
+                body_start += 1;
+            }
+            tokens.push(Token::CoprocPrefix(body_start));
+            aliases.operator();
+            while characters
+                .peek()
+                .is_some_and(|(index, _)| *index < body_start)
+            {
                 characters.next();
             }
             continue;

@@ -432,7 +432,7 @@ pub struct ShellState {
     #[serde(skip)]
     pub(crate) background_jobs: Vec<BackgroundJob>,
     #[serde(skip)]
-    pub(crate) coprocesses: BTreeMap<u32, (String, u32, u32)>,
+    pub(crate) coprocesses: BTreeMap<u32, (String, Option<u32>, Option<u32>)>,
     #[serde(skip)]
     pub(crate) descriptors: BTreeMap<u32, std::fs::File>,
     #[serde(skip)]
@@ -850,9 +850,25 @@ pub fn session_builtin_required(program: &str, arguments: &[OsString]) -> bool {
 impl ShellState {
     pub(crate) fn close_coprocess(&mut self, pid: u32) {
         if let Some((name, read_fd, write_fd)) = self.coprocesses.remove(&pid) {
-            self.descriptors.remove(&read_fd);
-            self.descriptors.remove(&write_fd);
+            for fd in [read_fd, write_fd].into_iter().flatten() {
+                self.descriptors.remove(&fd);
+            }
             self.unset_variable(&format!("{name}_PID"));
+        }
+    }
+
+    pub(crate) fn mark_coprocess_descriptor_closed(&mut self, fd: u32) {
+        let mut changed = Vec::new();
+        for (name, read_fd, write_fd) in self.coprocesses.values_mut() {
+            for (index, descriptor) in [(0, read_fd), (1, write_fd)] {
+                if *descriptor == Some(fd) {
+                    *descriptor = None;
+                    changed.push((name.clone(), index));
+                }
+            }
+        }
+        for (name, index) in changed {
+            let _ = self.assign_array_element(&name, index, "-1");
         }
     }
 
@@ -2667,7 +2683,7 @@ impl ShellState {
                 };
                 let job = &mut self.background_jobs[index];
                 if job.status.is_none()
-                    && let Ok(Some(status)) = job.process.try_wait()
+                    && let Ok(Some(status)) = job.try_wait()
                 {
                     job.status = Some(status);
                     job.notified = false;
@@ -2749,6 +2765,11 @@ impl ShellState {
                 status = 1;
                 continue;
             }
+            let exit_code = if crate::children::is_coprocess(pid) {
+                crate::children::coprocess_signal_exit(signal)
+            } else {
+                exit_code
+            };
             if let Err(error) = crate::children::terminate_process(pid, exit_code) {
                 let _ = writeln!(errors, "kill: ({pid}) - {error}");
                 status = 1;
@@ -3370,7 +3391,7 @@ impl ShellState {
                 for job in &mut self.background_jobs {
                     if job.status.is_none()
                         && job.suspension.is_none()
-                        && let Ok(Some(status)) = job.process.try_wait()
+                        && let Ok(Some(status)) = job.try_wait()
                     {
                         job.status = Some(status);
                         job.notified = false;
@@ -3467,10 +3488,24 @@ impl ShellState {
             let job = &mut self.background_jobs[index];
             match job
                 .status
-                .map_or_else(|| job.process.try_wait(), |status| Ok(Some(status)))
+                .map_or_else(|| job.try_wait(), |status| Ok(Some(status)))
             {
                 Ok(Some(status)) => {
                     let pid = job.pid;
+                    if self.coprocesses.contains_key(&pid)
+                        && let Some(signal) = job.termination_signal
+                    {
+                        let description = match signal {
+                            1 => "Hangup".to_owned(),
+                            2 => "Interrupt".to_owned(),
+                            3 => "Quit".to_owned(),
+                            9 => "Killed".to_owned(),
+                            15 => "Terminated".to_owned(),
+                            _ => format!("Signal {signal}"),
+                        };
+                        let _ = writeln!(errors, "{description}\t\t{}", job.command);
+                        let _ = job.terminate(status as u32);
+                    }
                     self.completed_jobs.insert(job.pid, status);
                     self.close_coprocess(pid);
                     break status;
@@ -3528,7 +3563,7 @@ impl ShellState {
             let (current, previous) = job_control::job_markers(&self.background_jobs);
             let job = &mut self.background_jobs[index];
             if job.status.is_none() {
-                job.status = job.process.try_wait().ok().flatten();
+                job.status = job.try_wait().ok().flatten();
             }
             if job.status.is_some() {
                 let _ = writeln!(errors, "{name}: job {} has terminated", job.id);
@@ -3590,7 +3625,7 @@ impl ShellState {
         let first = options.first_operand;
         for job in &mut self.background_jobs {
             if job.status.is_none() {
-                match job.process.try_wait() {
+                match job.try_wait() {
                     Ok(Some(status)) => {
                         job.status = Some(status);
                         job.notified = false;

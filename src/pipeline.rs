@@ -2830,6 +2830,8 @@ impl<'a> Session<'a> {
                 notified: false,
                 suspension: None,
                 stop_signal: None,
+                coprocess_marker: None,
+                termination_signal: None,
             });
         Ok(())
     }
@@ -2853,6 +2855,34 @@ impl<'a> Session<'a> {
         drop(available);
         self.start_background(source, Some(&streams))?;
         let pid = self.state.last_background_pid.unwrap();
+        let marker = match crate::children::mark_coprocess(pid) {
+            Ok(marker) => marker,
+            Err(error) => {
+                if let Some(index) = self
+                    .state
+                    .background_jobs
+                    .iter()
+                    .position(|job| job.pid == pid)
+                {
+                    let _ = self.state.background_jobs[index].terminate(1);
+                    self.state.background_jobs.remove(index);
+                }
+                return Err(error);
+            }
+        };
+        if let Some(job) = self
+            .state
+            .background_jobs
+            .iter_mut()
+            .find(|job| job.pid == pid)
+        {
+            job.coprocess_marker = Some(marker);
+            job.command = if name == "COPROC" {
+                format!("coproc {source}")
+            } else {
+                format!("coproc {name} {source}")
+            };
+        }
         let assigned = self
             .state
             .assign_array(
@@ -2876,7 +2906,7 @@ impl<'a> Session<'a> {
         self.state.descriptors.insert(write_fd, parent_output);
         self.state
             .coprocesses
-            .insert(pid, (name.to_owned(), read_fd, write_fd));
+            .insert(pid, (name.to_owned(), Some(read_fd), Some(write_fd)));
         Ok(())
     }
 
@@ -4732,6 +4762,7 @@ fn execute_prepared(
                     session.state.descriptors.insert(fd, file);
                 } else if streams.closed_extra.contains(&fd) {
                     session.state.descriptors.remove(&fd);
+                    session.state.mark_coprocess_descriptor_closed(fd);
                     if session.xtrace_fd == Some(fd) {
                         session.xtrace_fd = None;
                     }

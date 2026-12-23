@@ -6,7 +6,10 @@ mod suspension;
 mod windows;
 
 #[cfg(windows)]
-pub use signals::{send_signal, subscribe_signal, take_pending_signals, unsubscribe_signal};
+pub use signals::{
+    CoprocessMarker, is_coprocess, mark_coprocess, send_signal, subscribe_signal,
+    take_pending_signals, unsubscribe_signal,
+};
 #[cfg(windows)]
 pub use suspension::Suspension;
 #[cfg(windows)]
@@ -26,6 +29,15 @@ mod portable {
 
     pub struct Group;
     pub struct Process(Child);
+    pub struct CoprocessMarker;
+
+    pub fn mark_coprocess(_pid: u32) -> io::Result<CoprocessMarker> {
+        Ok(CoprocessMarker)
+    }
+
+    pub fn is_coprocess(_pid: u32) -> bool {
+        false
+    }
 
     impl Group {
         pub fn new() -> io::Result<Self> {
@@ -136,10 +148,22 @@ mod portable {
 
 #[cfg(not(windows))]
 pub use portable::{
-    Group, Process, attach_interrupt, clear_interrupt, has_console, ignore_console_interrupts,
-    interrupted, process_exists, send_signal, subscribe_signal, take_pending_signals,
-    terminate_process, unsubscribe_signal,
+    CoprocessMarker, Group, Process, attach_interrupt, clear_interrupt, has_console,
+    ignore_console_interrupts, interrupted, is_coprocess, mark_coprocess, process_exists,
+    send_signal, subscribe_signal, take_pending_signals, terminate_process, unsubscribe_signal,
 };
+
+const COPROCESS_SIGNAL_EXIT: u32 = 0xE0B4_0000;
+
+pub fn coprocess_signal_exit(signal: i32) -> u32 {
+    COPROCESS_SIGNAL_EXIT | signal as u32
+}
+
+fn coprocess_exit_signal(status: i32) -> Option<i32> {
+    let status = status as u32;
+    let signal = (status & 0xffff) as i32;
+    (status & 0xffff_0000 == COPROCESS_SIGNAL_EXIT && (1..=31).contains(&signal)).then_some(signal)
+}
 
 pub struct BackgroundJob {
     pub id: usize,
@@ -151,9 +175,24 @@ pub struct BackgroundJob {
     pub notified: bool,
     pub suspension: Option<Suspension>,
     pub stop_signal: Option<i32>,
+    pub coprocess_marker: Option<CoprocessMarker>,
+    pub termination_signal: Option<i32>,
 }
 
 impl BackgroundJob {
+    pub fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
+        let Some(status) = self.process.try_wait()? else {
+            return Ok(None);
+        };
+        if self.coprocess_marker.is_some()
+            && let Some(signal) = coprocess_exit_signal(status)
+        {
+            self.termination_signal = Some(signal);
+            return Ok(Some(128 + signal));
+        }
+        Ok(Some(status))
+    }
+
     pub fn signal(&mut self, signal: i32) -> std::io::Result<()> {
         match signal {
             0 => Ok(()),
@@ -179,7 +218,9 @@ impl BackgroundJob {
                 if signal != 9 && send_signal(self.pid, signal)? {
                     return Ok(());
                 }
-                self.terminate(128 + signal as u32)
+                self.terminate(128 + signal as u32)?;
+                self.termination_signal = Some(signal);
+                Ok(())
             }
         }
     }

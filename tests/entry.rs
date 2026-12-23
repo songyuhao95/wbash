@@ -4159,6 +4159,50 @@ fn coprocess_exchanges_lines_and_waits() {
 }
 
 #[test]
+fn simple_coprocesses_preserve_arguments_and_exit_status() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "coproc printf '%s\\n' 'simple value'\npid=$COPROC_PID\nread -r -u \"${COPROC[0]}\" value\nwait \"$pid\"\nprintf '<%s>:%s:%s\\n' \"$value\" \"$?\" \"${COPROC_PID-unset}\"",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"<simple value>:0:unset\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn coprocess_distinguishes_exit_codes_from_signals() {
+    let directory = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"coproc { exit 143; }
+pid=$COPROC_PID
+wait "$pid"
+printf 'normal:%s\n' "$?"
+coproc worker { sleep 10; }
+pid=$worker_PID
+(kill -TERM "$pid")
+wait "$pid" 2>signal-message
+printf 'signal:%s\n' "$?"
+cat signal-message"#,
+        ])
+        .env_remove("BASH_ENV")
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"normal:143\nsignal:143\nTerminated\t\tcoproc worker { sleep 10; }\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn command_builtin_dispatches_builtins_and_function_bodies_keep_here_documents() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
