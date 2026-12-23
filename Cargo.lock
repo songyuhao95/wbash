@@ -3099,6 +3099,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+ "stacker",
  "tar",
  "tempfile",
  "unicode-width 0.2.3",

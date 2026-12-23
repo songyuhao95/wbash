@@ -2295,7 +2295,7 @@ impl<'a> Session<'a> {
             unbound_status: None,
             discard_input: false,
             exit_requested: false,
-            function_depth: 0,
+            function_depth: state.function_stack.len(),
             source_depth: 0,
             return_requested: false,
             positionals_set: false,
@@ -3918,8 +3918,19 @@ fn start(
                     }
                 }
             }
-            crate::shell::CompoundCommand::FunctionDefinition { name, body } => {
-                session.state.define_function(name, body, session.line);
+            crate::shell::CompoundCommand::FunctionDefinition {
+                name,
+                body,
+                redirects,
+            } => {
+                let first_line = if body.contains('\n') {
+                    session.line.saturating_sub(body.lines().count()).max(1)
+                } else {
+                    session.line
+                };
+                session
+                    .state
+                    .define_function(name, body, redirects, first_line);
                 0
             }
             crate::shell::CompoundCommand::Coproc { name, source } => {
@@ -4359,7 +4370,10 @@ fn start_prepared(
             session,
         );
     }
-    let persistent = session.state.posix && program.to_str().is_some_and(is_posix_special_builtin);
+    let persistent = session.state.posix
+        && program.to_str().is_some_and(|name| {
+            is_posix_special_builtin(name) || session.state.functions.contains_key(name)
+        });
     let result = execute_prepared(
         program,
         arguments,
@@ -5058,7 +5072,20 @@ fn execute_prepared(
         .to_str()
         .filter(|name| session.state.functions.contains_key(*name))
     {
-        let body = session.state.functions[name].clone();
+        let nesting_limit = session
+            .state
+            .variable("FUNCNEST")
+            .and_then(|value| value.to_str()?.parse::<usize>().ok())
+            .filter(|limit| *limit > 0)
+            .unwrap_or(usize::MAX);
+        if session.function_depth >= nesting_limit {
+            session.runtime_diagnostic(
+                &mut streams,
+                &format_args!("{name}: maximum function nesting level exceeded ({nesting_limit})"),
+            );
+            return StageResult::Status(1);
+        }
+        let body = session.state.functions[name].source();
         let definition_line = session
             .state
             .function_lines
@@ -5082,22 +5109,26 @@ fn execute_prepared(
         if !session.state.set_option_enabled("errtrace") {
             session.state.suppressed_err_trap = Some(session.state.err_trap_generation);
         }
-        session.state.enter_function();
+        session.state.enter_named_function(name);
         session.function_depth += 1;
         session.return_requested = false;
         let positionals_set = session.positionals_set;
+        let caller_line = session.line;
         if commands.is_empty() {
             session.status = 0;
         } else {
-            run_sequence_at(commands, session, Some(&streams), Some(definition_line));
+            stacker::maybe_grow(256 * 1024, 8 * 1024 * 1024, || {
+                run_sequence_at(commands, session, Some(&streams), Some(definition_line));
+            });
         }
         let status = session.status;
         session.return_requested = false;
         session.function_depth -= 1;
-        session.state.leave_function();
+        session.state.leave_named_function();
         session.state.suppressed_err_trap = suppressed_err_trap;
         session.state.invocation.arguments = previous_arguments;
         session.positionals_set = positionals_set;
+        session.line = caller_line;
         return StageResult::Status(status);
     }
     if program == "compgen" && !in_pipeline {

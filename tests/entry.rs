@@ -6612,6 +6612,76 @@ fn function_keyword_defines_functions_with_optional_parentheses() {
 }
 
 #[test]
+fn function_redirects_are_deferred_and_survive_export() {
+    let directory = TestDirectory::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .env("WBASH_TEST_SHELL", env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"destination=first
+write() { printf '%s\n' "$1"; } >"$destination"
+destination=second
+write parent
+export -f write
+destination=third "$WBASH_TEST_SHELL" -c 'write child'
+printf 'done\n'"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"done\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(!directory.path().join("first").exists());
+    assert_eq!(
+        fs::read(directory.path().join("second")).unwrap(),
+        b"parent\n"
+    );
+    assert_eq!(
+        fs::read(directory.path().join("third")).unwrap(),
+        b"child\n"
+    );
+}
+
+#[test]
+fn function_stack_and_nesting_limit_follow_bash_scope() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"FUNCNAME=7
+inner() { printf '%s:%s\n' "$FUNCNAME" "${FUNCNAME[1]}"; }
+outer() { inner; }
+outer
+FUNCNEST=3
+recurse() { ((count++)); recurse; }
+recurse
+printf 'status:%s count:%s\n' "$?" "$count""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"inner:outer\nstatus:1 count:3\n");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("maximum function nesting level exceeded (3)")
+    );
+}
+
+#[test]
+fn function_recursion_can_grow_beyond_a_fixed_stack_depth() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "depth=0; descend() { ((depth++)); if ((depth < 600)); then descend; fi; }; descend; printf '%s\\n' \"$depth\"",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"600\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn function_keyword_accepts_an_if_compound_body() {
     let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

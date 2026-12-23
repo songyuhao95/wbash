@@ -381,7 +381,7 @@ pub struct ShellState {
     #[serde(default)]
     pub(crate) bindings: VariableBindings,
     #[serde(default)]
-    pub(crate) functions: HashMap<String, String>,
+    pub(crate) functions: HashMap<String, ShellFunction>,
     #[serde(default)]
     pub(crate) exported_functions: BTreeSet<String>,
     #[serde(default)]
@@ -390,6 +390,8 @@ pub struct ShellState {
     pub(crate) active_completion: Option<BTreeSet<String>>,
     #[serde(default)]
     pub(crate) function_lines: HashMap<String, usize>,
+    #[serde(default)]
+    pub(crate) function_stack: Vec<String>,
     #[serde(default)]
     pub(crate) getopts_states: BTreeMap<usize, (usize, usize)>,
     #[serde(default)]
@@ -446,6 +448,26 @@ pub struct ShellState {
     pub(crate) random_seed: Cell<i64>,
     #[serde(skip)]
     pub(crate) last_random_value: Cell<i32>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct ShellFunction {
+    pub(crate) body: String,
+    pub(crate) redirects: String,
+}
+
+impl ShellFunction {
+    pub(crate) fn source(&self) -> String {
+        if self.redirects.is_empty() {
+            return self.body.clone();
+        }
+        let body = if crate::shell::is_complete_subshell(&self.body) {
+            self.body.clone()
+        } else {
+            format!("{{\n{}\n}}", self.body)
+        };
+        format!("{body} {}", self.redirects)
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -1025,6 +1047,16 @@ impl ShellState {
         self.bindings.locals.push(HashMap::new());
     }
 
+    pub(crate) fn enter_named_function(&mut self, name: &str) {
+        self.enter_function();
+        self.function_stack.push(name.to_owned());
+    }
+
+    pub(crate) fn leave_named_function(&mut self) {
+        self.function_stack.pop();
+        self.leave_function();
+    }
+
     pub(crate) fn completion_local(&mut self, name: &str, value: Option<String>) {
         let scope = VariableScope(self.bindings.locals.len());
         let binding = self.binding_mut_at(scope, name);
@@ -1192,11 +1224,12 @@ impl ShellState {
                 continue;
             };
             let value = shell_text::from_native(&value);
-            if let Some(body) = value
+            if let Some((body, redirects)) = value
                 .to_str()
                 .and_then(|value| crate::shell::parse_exported_function(name, value))
             {
-                self.functions.insert(name.to_owned(), body);
+                self.functions
+                    .insert(name.to_owned(), ShellFunction { body, redirects });
                 self.exported_functions.insert(name.to_owned());
             } else {
                 unsafe { std::env::remove_var(&key) };
@@ -1209,16 +1242,33 @@ impl ShellState {
         if self.exported_functions.contains(name)
             && let Some(body) = self.functions.get(name)
         {
-            let value = format!("() {{\n{body}\n}}");
+            let definition = if crate::shell::is_complete_subshell(&body.body) {
+                body.body.clone()
+            } else {
+                format!("{{\n{}\n}}", body.body)
+            };
+            let suffix = if body.redirects.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", body.redirects)
+            };
+            let value = format!("() {definition}{suffix}");
             unsafe { std::env::set_var(key, shell_text::to_native(OsStr::new(&value))) };
         } else {
             unsafe { std::env::remove_var(key) };
         }
     }
 
-    pub(crate) fn define_function(&mut self, name: String, body: String, line: usize) {
+    pub(crate) fn define_function(
+        &mut self,
+        name: String,
+        body: String,
+        redirects: String,
+        line: usize,
+    ) {
         self.function_lines.insert(name.clone(), line);
-        self.functions.insert(name.clone(), body);
+        self.functions
+            .insert(name.clone(), ShellFunction { body, redirects });
         if self.exported_functions.contains(&name) {
             self.sync_function_environment(&name);
         }
@@ -1471,6 +1521,14 @@ impl ShellState {
 
     fn dynamic_special_array(&self, name: &str) -> Option<BTreeMap<usize, String>> {
         match name {
+            "FUNCNAME" => Some(
+                self.function_stack
+                    .iter()
+                    .rev()
+                    .enumerate()
+                    .map(|(index, function)| (index, function.clone()))
+                    .collect(),
+            ),
             "DIRSTACK" => Some(BTreeMap::from([(
                 0,
                 std::env::current_dir()
@@ -1521,6 +1579,14 @@ impl ShellState {
         value: &str,
         append: bool,
     ) -> io::Result<()> {
+        if name == "FUNCNAME"
+            && scope == VariableScope::GLOBAL
+            && self
+                .binding_at(scope, name)
+                .is_some_and(|binding| binding.indexed.as_ref().is_some_and(BTreeMap::is_empty))
+        {
+            return Ok(());
+        }
         if self.is_command_array_at(scope, name) {
             return self.assign_associative_element_at(scope, name, "0", value, append);
         }
@@ -4076,7 +4142,13 @@ impl ShellState {
                 }
                 return status;
             }
-            return self.print_function_definitions(operands, function_names, output, diagnostics);
+            return self.print_function_definitions(
+                operands,
+                function_names,
+                export,
+                output,
+                diagnostics,
+            );
         }
         if operands.is_empty() && case.enabled != 0 && !local {
             let names = self
@@ -4479,11 +4551,16 @@ impl ShellState {
         &self,
         operands: &[OsString],
         names_only: bool,
+        export: Option<bool>,
         output: &mut dyn Write,
         diagnostics: &mut BuiltinDiagnostics<'_>,
     ) -> i32 {
         let names = if operands.is_empty() {
-            self.functions.keys().cloned().collect::<Vec<_>>()
+            self.functions
+                .keys()
+                .filter(|name| export != Some(true) || self.exported_functions.contains(*name))
+                .cloned()
+                .collect::<Vec<_>>()
         } else {
             operands
                 .iter()
@@ -4500,7 +4577,11 @@ impl ShellState {
                 continue;
             };
             if names_only {
-                let _ = writeln!(output, "declare -f {name}");
+                if operands.is_empty() {
+                    let _ = writeln!(output, "declare -f {name}");
+                } else {
+                    let _ = writeln!(output, "{name}");
+                }
                 continue;
             }
             if write_function_definition(&name, body, output).is_err() {
@@ -5314,17 +5395,42 @@ pub(crate) fn function_statements(body: &str) -> Option<Vec<String>> {
 
 pub(crate) fn write_function_definition(
     name: &str,
-    body: &str,
+    function: &ShellFunction,
     output: &mut dyn Write,
 ) -> io::Result<()> {
+    let body = &function.body;
+    let suffix = if function.redirects.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " {}",
+            crate::type_builtin::normalize_function_redirects(&function.redirects)
+        )
+    };
     if body.contains("<<") || function_statements(body).is_none() {
         writeln!(output, "{name} () ")?;
-        if crate::shell::is_complete_subshell(body) {
-            return writeln!(output, "{body}");
-        }
         writeln!(output, "{{ ")?;
-        crate::type_builtin::write_function_body(output, body)?;
-        return writeln!(output, "}}");
+        if crate::shell::is_complete_subshell(body) {
+            let inner = body
+                .trim()
+                .strip_prefix('(')
+                .and_then(|body| body.strip_suffix(')'))
+                .unwrap_or(body)
+                .trim();
+            let commands = function_statements(inner).unwrap_or_else(|| vec![inner.to_owned()]);
+            let commands = commands
+                .iter()
+                .map(|command| {
+                    crate::type_builtin::normalize_function_words(command.trim_end_matches(';'))
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            writeln!(output, "    ( {commands} ){suffix}")?;
+            return writeln!(output, "}}");
+        } else {
+            crate::type_builtin::write_function_body(output, body)?;
+        }
+        return writeln!(output, "}}{suffix}");
     }
     let mut text = format!("{name} () \n{{ \n");
     if let Some(statements) = function_statements(body) {
@@ -5343,7 +5449,9 @@ pub(crate) fn write_function_definition(
             text.push('\n');
         }
     }
-    text.push_str("}\n");
+    text.push('}');
+    text.push_str(&suffix);
+    text.push('\n');
     output.write_all(&shell_text::bytes(&text))
 }
 

@@ -1855,6 +1855,7 @@ pub struct Stage {
     pub source: Option<String>,
     pub compound: Option<CompoundCommand>,
     pub line: usize,
+    function_end: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -1874,11 +1875,21 @@ pub struct ArrayInitializerWord {
 pub enum CompoundCommand {
     Arithmetic(String),
     ArithmeticFor(ArithmeticForCommand),
-    FunctionDefinition { name: String, body: String },
-    Coproc { name: String, source: String },
+    FunctionDefinition {
+        name: String,
+        body: String,
+        redirects: String,
+    },
+    Coproc {
+        name: String,
+        source: String,
+    },
     Group(Vec<Pipeline>),
     Conditional(ConditionalCommand),
-    Subshell { body: String, first_line: usize },
+    Subshell {
+        body: String,
+        first_line: usize,
+    },
     If(IfCommand),
     For(ForCommand),
     While(WhileCommand),
@@ -1977,7 +1988,17 @@ impl Stage {
             && self.compound.is_none()
     }
 
-    fn record_source(&mut self, source: &str, line: usize) {
+    fn record_source(&mut self, source: &str, line: usize, start: usize) {
+        if let Some(end) = self.function_end.take()
+            && let Some(CompoundCommand::FunctionDefinition { redirects, .. }) = &mut self.compound
+            && !self.redirects.is_empty()
+            && let Some(suffix) = end
+                .checked_sub(start)
+                .and_then(|offset| source.get(offset..))
+        {
+            *redirects = suffix.trim().to_owned();
+            self.redirects.clear();
+        }
         self.line = line;
         self.source = Some(source.to_owned());
         if self.compound.is_some()
@@ -2718,8 +2739,15 @@ fn parse_tokens(
             Token::CoprocPrefix(_) => return Err("unexpected coprocess command"),
             Token::Negate if stage.is_empty() && pipeline.is_empty() => inverted = !inverted,
             Token::Negate => return Err("unexpected '!'"),
-            Token::FunctionDefinition { name, body, .. } if stage.is_empty() => {
-                stage.compound = Some(CompoundCommand::FunctionDefinition { name, body });
+            Token::FunctionDefinition {
+                name, body, end, ..
+            } if stage.is_empty() => {
+                stage.function_end = Some(end);
+                stage.compound = Some(CompoundCommand::FunctionDefinition {
+                    name,
+                    body,
+                    redirects: String::new(),
+                });
             }
             Token::FunctionDefinition { .. } => return Err("unexpected function definition"),
             Token::Coproc { name, source, .. } if stage.is_empty() => {
@@ -2854,6 +2882,7 @@ fn parse_tokens(
                 stage.record_source(
                     &source[stage_start..operator.start],
                     line_at(operator.start),
+                    stage_start,
                 );
                 stage_start = operator.end;
                 pipeline.push(std::mem::take(&mut stage));
@@ -2878,6 +2907,7 @@ fn parse_tokens(
                 stage.record_source(
                     &source[stage_start..operator.start],
                     line_at(operator.start),
+                    stage_start,
                 );
                 pipeline.push(std::mem::take(&mut stage));
                 sequence.push(Pipeline {
@@ -2906,7 +2936,11 @@ fn parse_tokens(
             }
             Token::LineBreak(position) if allow_newlines => {
                 finish_coproc(&mut stage, &mut coproc_start, source, position)?;
-                stage.record_source(&source[stage_start..position], line_at(position));
+                stage.record_source(
+                    &source[stage_start..position],
+                    line_at(position),
+                    stage_start,
+                );
                 stage_start = position + 1;
                 pipeline.push(std::mem::take(&mut stage));
                 sequence.push(Pipeline {
@@ -2930,7 +2964,11 @@ fn parse_tokens(
     }
     finish_coproc(&mut stage, &mut coproc_start, source, source.len())?;
     if !stage.is_empty() {
-        stage.record_source(&source[stage_start..], line_at(source.trim_end().len()));
+        stage.record_source(
+            &source[stage_start..],
+            line_at(source.trim_end().len()),
+            stage_start,
+        );
         pipeline.push(stage);
         sequence.push(Pipeline {
             condition,
@@ -5397,8 +5435,8 @@ pub(crate) fn valid_exported_function_name(name: &str) -> bool {
         })
 }
 
-pub(crate) fn parse_exported_function(name: &str, value: &str) -> Option<String> {
-    if !valid_exported_function_name(name) || !value.starts_with("() {") {
+pub(crate) fn parse_exported_function(name: &str, value: &str) -> Option<(String, String)> {
+    if !valid_exported_function_name(name) || !value.starts_with("() ") {
         return None;
     }
     let source = format!("{name}{value}");
@@ -5418,7 +5456,11 @@ pub(crate) fn parse_exported_function(name: &str, value: &str) -> Option<String>
         return None;
     }
     match stage.compound? {
-        CompoundCommand::FunctionDefinition { name: parsed, body } if parsed == name => Some(body),
+        CompoundCommand::FunctionDefinition {
+            name: parsed,
+            body,
+            redirects,
+        } if parsed == name => Some((body, redirects)),
         _ => None,
     }
 }

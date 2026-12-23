@@ -1,6 +1,6 @@
 use crate::aliases::Aliases;
 use crate::command_cache::CommandCache;
-use crate::shell_state::has_session_builtin;
+use crate::shell_state::{ShellFunction, has_session_builtin};
 use crate::{external, has_utility};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -24,7 +24,7 @@ struct Options {
 
 enum Command<'a> {
     Alias(&'a str),
-    Function(&'a str),
+    Function(&'a ShellFunction),
     Keyword,
     Builtin,
     Utility,
@@ -35,7 +35,7 @@ enum Command<'a> {
 pub fn execute(
     arguments: &[OsString],
     aliases: &Aliases,
-    functions: &HashMap<String, String>,
+    functions: &HashMap<String, ShellFunction>,
     hashed: &mut CommandCache,
     output: &mut dyn Write,
     errors: &mut dyn Write,
@@ -126,7 +126,7 @@ fn options(mut arguments: &[OsString]) -> Result<(Options, &[OsString]), char> {
 fn show(
     name: &OsStr,
     aliases: &Aliases,
-    functions: &HashMap<String, String>,
+    functions: &HashMap<String, ShellFunction>,
     hashed: &mut CommandCache,
     options: &Options,
     output: &mut dyn Write,
@@ -138,9 +138,7 @@ fn show(
     if !path_only {
         let alias = aliases.get(&text).map(Command::Alias);
         let keyword = is_keyword(&text).then_some(Command::Keyword);
-        let function = functions
-            .get(text.as_ref())
-            .map(|body| Command::Function(body));
+        let function = functions.get(text.as_ref()).map(Command::Function);
         let builtin = is_builtin(&text).then_some(Command::Builtin);
         for command in [alias, keyword, function, builtin].into_iter().flatten() {
             if matches!(options.mode, Output::Path) {
@@ -243,8 +241,11 @@ impl Command<'_> {
             (Self::Keyword, _) => writeln!(output, "{name} is a shell keyword"),
             (Self::Function(_), Output::Description) => {
                 writeln!(output, "{name} is a function")?;
-                let body = self.function_body().unwrap_or_default();
-                crate::shell_state::write_function_definition(name, body, output)
+                crate::shell_state::write_function_definition(
+                    name,
+                    self.function_body().unwrap(),
+                    output,
+                )
             }
             (Self::Function(_), Output::Path) => Ok(()),
             (Self::Builtin, _) => writeln!(output, "{name} is a shell builtin"),
@@ -260,12 +261,27 @@ impl Command<'_> {
         }
     }
 
-    fn function_body(&self) -> Option<&str> {
+    fn function_body(&self) -> Option<&ShellFunction> {
         match self {
             Self::Function(body) => Some(body),
             _ => None,
         }
     }
+}
+
+pub(crate) fn normalize_function_redirects(source: &str) -> String {
+    let mut result = String::new();
+    let mut previous = None;
+    for (offset, character) in source.char_indices() {
+        if source[offset..].starts_with(">&")
+            && previous.is_none_or(|previous: char| previous.is_whitespace())
+        {
+            result.push('1');
+        }
+        result.push(character);
+        previous = Some(character);
+    }
+    result
 }
 
 pub(crate) fn write_function_body(output: &mut dyn Write, body: &str) -> io::Result<()> {
@@ -326,9 +342,90 @@ pub(crate) fn write_function_body(output: &mut dyn Write, body: &str) -> io::Res
     let lines = normalized;
     let mut depth = 1usize;
     let mut blocks = Vec::new();
+    let mut consumed = 0;
     for (index, (line, documents)) in lines.iter().enumerate() {
+        if index < consumed {
+            continue;
+        }
         let line = normalize_function_words(line);
         let line = line.as_str();
+        if line.ends_with("()") && lines.get(index + 1).is_some_and(|(next, _)| next == "{") {
+            let mut end = index + 2;
+            let mut nesting = 1usize;
+            while end < lines.len() && nesting > 0 {
+                let next = &lines[end].0;
+                if next == "{" {
+                    nesting += 1;
+                } else if next.starts_with('}') {
+                    nesting -= 1;
+                }
+                end += 1;
+            }
+            if nesting == 0 {
+                let source = lines[index..end]
+                    .iter()
+                    .map(|(text, _)| text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if let Ok(commands) = crate::shell::script_commands_with_extglob(&source, false)
+                    && let Some(crate::shell::CompoundCommand::FunctionDefinition {
+                        name,
+                        body,
+                        redirects,
+                    }) = commands
+                        .first()
+                        .and_then(|command| command.stages.first())
+                        .and_then(|stage| stage.compound.as_ref())
+                {
+                    let function = ShellFunction {
+                        body: body.clone(),
+                        redirects: redirects.clone(),
+                    };
+                    let mut printed = Vec::new();
+                    crate::shell_state::write_function_definition(name, &function, &mut printed)?;
+                    let printed = printed.strip_suffix(b"\n").unwrap_or(&printed);
+                    let mut printed_lines =
+                        printed.split(|byte| *byte == b'\n').enumerate().peekable();
+                    while let Some((line_index, printed_line)) = printed_lines.next() {
+                        write!(output, "{:width$}", "", width = depth * 4)?;
+                        if line_index == 0 {
+                            output.write_all(b"function ")?;
+                        }
+                        output.write_all(printed_line)?;
+                        if printed_lines.peek().is_none() && end < lines.len() {
+                            output.write_all(b";")?;
+                        }
+                        output.write_all(b"\n")?;
+                    }
+                    consumed = end;
+                    continue;
+                }
+            }
+        }
+        if line.starts_with("{ ")
+            && let Some(close) = line.rfind('}')
+            && let Some(commands) = crate::shell_state::function_statements(&line[1..close])
+            && !commands.is_empty()
+        {
+            write_indented(output, depth, "{ ")?;
+            for (position, command) in commands.iter().enumerate() {
+                let suffix = if position + 1 < commands.len() {
+                    ";"
+                } else {
+                    ""
+                };
+                write_indented(output, depth + 1, &format!("{command}{suffix}"))?;
+            }
+            let redirect = normalize_function_redirects(line[close + 1..].trim());
+            let suffix = if index + 1 < lines.len() { ";" } else { "" };
+            let redirect = if redirect.is_empty() {
+                String::new()
+            } else {
+                format!(" {redirect}")
+            };
+            write_indented(output, depth, &format!("}}{redirect}{suffix}"))?;
+            continue;
+        }
         if !documents.is_empty() {
             for block in &mut blocks {
                 if let Block::Loop(_, has_document) = block {

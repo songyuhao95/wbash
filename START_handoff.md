@@ -16,20 +16,20 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录函数导出与子 Shell 导入修复后的验收结果。
+本表记录函数作用域、重定向、规范化打印与递归栈修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **419 通过 / 0 失败**，1 项测试忽略 |
-| 固定 CentOS 全量差分矩阵 | **869 / 870 通过** |
+| Windows x64 release 串行测试 | **422 通过 / 0 失败**，1 项测试忽略 |
+| 固定 CentOS 全量差分矩阵 | **870 / 871 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **55 组已登记，全部通过，剩余 24 组** |
-| 上游差分组 | **55 / 55 通过** |
+| GNU Bash 4.4 默认 79 组 | **56 组已登记，全部通过，剩余 23 组** |
+| 上游差分组 | **56 / 56 通过** |
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `7a6f4d308a6ed114e15a94ba721635e38bc96350deb38159f347cb6d03369c35` |
+| 最后一次发布包 SHA-256 | `ba5bd02c2c8ca46faed82d962344c335b1425b70efca7962c4f033aeb79bf464` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -162,24 +162,27 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 55 组
+### 6.1 GNU 已登记并全部通过的 56 组
 `cond` 组已通过。
 `coproc` 组已通过。
 `ifs-posix` 组已通过。
+`func` 组已通过。
 `alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`tilde`、`tilde2`、`type`。
 
-### 6.2 剩余 24 组
-- 小修复/中等（8）：`cprint`、`exp-tests`、`func`、`heredoc`、`intl`、`redir`、`test`、`vredir`。
+### 6.2 剩余 23 组
+- 小修复/中等（7）：`cprint`、`exp-tests`、`heredoc`、`intl`、`redir`、`test`、`vredir`。
 - 大特性（16）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`jobs`、`nameref`、`new-exp`、`posixpipe`、`trap`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
 1. **非 0/1/2 描述符与动态 fd**：支持数字描述符、`{fd}` 分配、复制、移动和关闭，支持数组元素及 `read -u`、`mapfile`。Shell 子进程通过显式继承的 Win32 句柄恢复描述符，覆盖子 Shell、命令替换、管道、后台任务和脚本。原生 Windows 程序没有 POSIX fd 编号映射。`varredir_close`、完整诊断及描述符上限仍待完善。GNU `vredir` 试跑尚有函数打印、行号和上限差异，未登记。
 2. **Shell 选项行为引擎**支持 `set -e`、`set -o errexit`、`wbash -ce` 和 `set -euo pipefail`。失败退出遵循 `if`/`while`/`until` 的条件、`&&`/`||` 的短路判断和 `!` 的例外规则，子 Shell 和命令替换按各自执行上下文处理。`inherit_errexit` 和 POSIX 模式可让命令替换继承 `-e`。前台管道按阶段记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，结束后恢复管道输入。`set -x`、`set -o xtrace` 和 `wbash -x` 支持输出展开后的命令、赋值、算术、条件和循环跟踪。跟踪默认写入标准错误。`PS4` 可引用 Shell 变量，命令替换与 `eval` 按嵌套层级重复前缀首字符。`BASH_XTRACEFD` 可将跟踪导向脚本中由 `exec` 持久打开的描述符，取消变量会关闭它并恢复默认跟踪目标。`shopt`、`lastpipe`、`set-e` 和 `set-x` 已纳入固定矩阵。额外描述符跨 worker 或交互输入继承、全部 `PS4` 提示符转义和完整作业控制仍待完善。
-3. **`type`/函数系统**：关键字、内建、别名和哈希查找分类已接入。函数打印覆盖常见循环、here-document、复合命令及 ANSI-C 引用，`type` 组已通过。更复杂的函数语法格式和 here-doc 行续行解析（如 `EO\`）仍需推进 `func`、`heredoc` 等组。
+3. **`type`/函数系统**：关键字、内建、别名和哈希查找分类已接入。函数打印覆盖常见循环、here-document、嵌套函数、复合命令及 ANSI-C 引用。`type` 和 `func` 组已通过。复杂语法格式和 here-doc 行续行解析（如 `EO\`）仍需推进 `heredoc` 等组。
 4. **`nameref`**：已有基础引用与诊断，但整数组/元素目标、循环引用、`declare -n` 与数组组合仍大量差异，未登记。
 5. **其他大特性**：作业状态通知/`fg`/`bg`、历史扩展、`export -f`、完整 `trap` 语义、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
 
 ### 6.4 已实现命令的深水区现状（本次周期新增/完善）
+
+- **函数调用**维护 `FUNCNAME` 调用栈，支持正数 `FUNCNEST` 限制。递归调用按需扩展栈，避免固定深度限制。函数定义尾部的重定向在调用时求值，导出和导入函数时保留重定向。`declare -F/-f/-xf` 与 `type` 共享函数信息。POSIX 模式下函数调用前的赋值按 Bash 规则保留。GNU `func` 组已通过，另有 600 层递归回归。
 
 - **函数导出**支持 `export -f`、`export -nf`、`declare -fx`、重定义和 `unset -f`。子 Shell 通过 `BASH_FUNC_name%%` 导入函数，支持连字符名称及 here-document。导入只接受单个函数定义，拒绝附加命令。GNU `exportfunc` 试跑仍有历史语法诊断差异，固定参考环境也缺少该组调用的 Perl，尚未登记。
 - **IFS 与 `read`** 保留混合空白和非空白分隔符产生的空字段，处理位置参数及数组展开。`read` 的最后一个变量保留应有的剩余分隔符和转义空白。GNU `ifs-posix` 与 `read` 组均通过。
@@ -230,7 +233,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-23，函数导出修复后，Windows 串行测试 419 通过、1 忽略，发布入口 133/133，固定矩阵 869/870，GNU 55/55 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
+- 2026-12-23，函数作用域与重定向修复后，Windows 串行测试 422 通过、1 忽略，发布入口 133/133，固定矩阵 870/871，GNU 56/56 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
 
 ## 9. 接手第一步
 
