@@ -46,6 +46,8 @@ CASES = {
     "sdiff": (["-tw", "38", "rows", "other"], b""),
     "diff3": (["rows", "other", "labels"], b""),
     "patch": (["-s", "other"], b"--- other\n+++ other\n@@ -1 +1 @@\n-one\n+two\n"),
+    "bc": (["-q"], b"2+3*4\n"),
+    "jq": (["-c", ".value"], b'{"value":14}\n'),
     "base32": ([], b"a\0b"),
     "base64": ([], b"a\0b"),
     "basename": ([r"child dir\file.txt", ".txt"], b""),

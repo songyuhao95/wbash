@@ -10,26 +10,26 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 - 兼容基准：CentOS Linux 8.5.2111 x86_64 的 **GNU Bash 4.4.20-2.el8**。
 - 不仅要覆盖脚本语法，还要覆盖启动/调用方式、展开、内建命令、管道/重定向、Shell 状态、作业控制、交互控制台与 Windows 语义投影。
-- 同一可执行文件以自身文件名分派为 `cat.exe`、`grep.exe`、`sed.exe` 等 **131 个发布工具入口**，同时支持作为 Shell 子进程、`find -exec`、`xargs` 与 Shell 内建调用。
+- 同一可执行文件以自身文件名分派为 `cat.exe`、`grep.exe`、`sed.exe` 等 **133 个发布工具入口**，同时支持作为 Shell 子进程、`find -exec`、`xargs` 与 Shell 内建调用。
 - 长期质量目标：持续登记并跑通 GNU Bash 4.4 默认 **79 个测试组**，保持固定 CentOS 全量差分矩阵不新增失败、Windows 原生串行测试通过、发布入口校验通过、fmt/clippy 干净。
 - 当前目标覆盖 Bash 作业控制、进程信号、P0～P2 Shell 能力、Windows 交互、全命令 `--help` 和第 11 节列出的新工具。用户已授权为这批工具增加发布入口。功能交付后编写面向用户的 Markdown 使用指南。
 
 ## 2. 当前验收快照
 
-本表记录 `top` 接入后的验收结果。
+本表记录 `bc` 和 `jq` 接入后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **381 通过 / 0 失败**，1 项原有测试忽略 |
+| Windows x64 release 串行测试 | **385 通过 / 0 失败**，1 项原有测试忽略 |
 | 固定 CentOS 全量差分矩阵 | **865 / 866 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **51 组已登记，全部通过，剩余 28 组** |
 | 上游差分组 | **51 / 51 通过** |
-| 发布工具入口 | **131 / 131 通过**（`scripts/verify-package.py`） |
+| 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `763cb56b2b6829e7f630e7c1a90938774d2a3bed701c3987c21dbb008a0269fe` |
+| 最后一次发布包 SHA-256 | `dc00472666f231724813c2aaee7492870b12bc7402dc102f974b62cda6b94c2d` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -142,6 +142,7 @@ python .\scripts\centos-reference.py `
 | `src/watch.rs` | 重复运行命令，管理终端显示、键盘控制、输出变化检测和文本截图。 |
 | `src/nohup.rs` | Windows 控制台脱离、终端流重定向与作业脱离。 |
 | `src/top.rs` | Windows 进程与系统资源采样、批处理输出和交互刷新。 |
+| `src/bc.rs`、`src/jq.rs` | 十进制计算及 JSON 查询入口。分别使用任意精度整数和十进制数学库、jaq 过滤器引擎。 |
 | `src/children.rs`、`src/children/windows.rs`、`src/external.rs` | Win32 进程/句柄继承/Job Object/Ctrl+C；`Process::terminate`、`terminate_process`、`process_exists`；外部 `.exe` PATH 解析与文本脚本回退。 |
 | `src/command_cache.rs`、`src/aliases.rs`、`src/history.rs` | 外部命令哈希表（bucket/entries/hits/搜索递增）、别名表、历史。 |
 | `src/upstream.rs`、`Cargo.toml`、`Cargo.lock` | 工具注册与锁定依赖（uutils Coreutils、`awk-rs` 等）；`sed`、`grep`、`regex_tools` 有独立模块。 |
@@ -174,6 +175,8 @@ python .\scripts\centos-reference.py `
 5. **其他大特性**：`coproc`、作业状态通知/`fg`/`bg`、历史扩展、`export -f`、完整 `trap` 语义、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
 
 ### 6.4 已实现命令的深水区现状（本次周期新增/完善）
+- **`bc`** 支持流式输入、文件、变量赋值、十进制运算、精度控制、平方根和 `-l` 数学函数。指数、精度和部分数学参数设有资源上限。当前仍缺少用户定义函数、数组、循环、条件语句和完整进制转换；`-s/-w/-i` 尚未实现完整 GNU 行为。继续补充语言语义与参考测试。
+- **`jq`** 通过 jaq 编译和执行 JSON 过滤器。支持文件和标准输入、原始输入输出、聚合、常用格式选项、变量绑定、`$ARGS`、`$ENV`、`input/inputs` 和退出状态。GNU jq 与 jaq 的过滤器细节可能有差异，模块搜索等功能仍需补充。
 - **`top`** 支持批处理、刷新次数和间隔、PID 筛选、常用字段排序、命令行显示、空闲过滤及宽度限制。交互支持退出、刷新和排序切换。CPU 使用率根据采样差值计算，首帧使用进程生命周期均值。Windows 不提供完整 Linux 任务状态和 procps 字段。已验证双帧采样、PID 筛选、Shell 入口与无效字段。
 - **`nohup`** 在无控制台的进程中运行命令并返回其退出状态。终端输入设为不可读，终端输出追加到 `nohup.out`，必要时回退到 HOME。终端错误输出重定向到标准输出。允许子进程显式脱离 wbash 作业，已验证 Shell 被终止后子进程继续运行。外层 Windows 作业策略可能禁止脱离，此时发出警告并在该作业内运行。脱离的进程也不受 wbash 作业终止操作控制。
 - **`watch`** 支持间隔、直接执行、标题、变化和稳定退出、失败退出、差异高亮、换行、跟随、颜色及文本截图。默认通过 wbash 执行命令，`-x` 直接查找可执行文件。交互时可用 `q` 退出、空格重跑、`s` 保存截图。重定向输出可用 `-g`、`-q` 或 `-e` 结束。当前差异按显示行高亮，终端按可见区域裁剪。已测试重复执行、变化退出、命令失败和选项冲突。
@@ -206,7 +209,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-23，`top` 接入后，Windows 串行测试 381/381、发布入口 131/131、固定矩阵 865/866，GNU 51/51 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
+- 2026-12-23，`bc`、`jq` 接入后，Windows 串行测试 385/385、发布入口 133/133、固定矩阵 865/866，GNU 51/51 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
 
 ## 9. 接手第一步
 
@@ -244,7 +247,7 @@ python .\scripts\centos-reference.py `
 ### 已确定的范围
 
 - 脚本兼容覆盖 `set -e`、`set -u`、`set -x`、`trap`、`exec`、动态文件描述符、`type`、`command`、函数规范化打印、`nameref`、`read`、`printf`、`jobs` 和 `coproc`，继续推进相关 GNU Bash 4.4 测试组。`errexit` 的执行规则见第 6.3 节。
-- 已新增 `sleep`、`seq`、`expr`、`yes`、`date`、`env`、`uname`、`timeout`、`id`、`clear`、`pgrep`、`pkill`、`ssh`、`scp`、`watch`、`nohup` 和 `top`。尚需实现 `bc`、`jq`。每个命令用 `--help` 查看详细用法。
+- 已新增 `sleep`、`seq`、`expr`、`yes`、`date`、`env`、`uname`、`timeout`、`id`、`clear`、`pgrep`、`pkill`、`ssh`、`scp`、`watch`、`nohup`、`top`、`bc` 和 `jq` 入口。每个命令可用 `--help` 查看用法。`bc` 和 `jq` 的兼容范围见第 6.4 节。
 - Windows 交互覆盖 Tab 自动补全、历史搜索、中文路径、终端输入输出、快捷键和 Windows Terminal 集成。用 ConPTY 和 Windows 原生入口验收。
 
 ### 待定的实现决策

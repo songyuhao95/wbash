@@ -43,6 +43,152 @@ impl Drop for TestDirectory {
 
 #[test]
 #[cfg(windows)]
+fn public_bc_runs_arbitrary_precision_decimal_expressions() {
+    let directory = TestDirectory::new();
+    let bc = directory.entry("bc");
+    let mut child = Command::new(&bc)
+        .args(["-q"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"2+3*4\nscale=4; 22/7\na=123456789012345678901234567890; a*3\nsqrt(81)\n")
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"14\n3.1428\n370370367037037036703703703670\n9.0000\n"
+    );
+    let shell = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "printf '7/2\\n' | bc -q"])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(shell.status.code(), Some(0), "{shell:?}");
+    assert_eq!(shell.stdout, b"3\n");
+    let invalid = Command::new(&bc).args(["--bad"]).output().unwrap();
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+}
+
+#[test]
+#[cfg(windows)]
+fn public_bc_streams_and_respects_decimal_scales() {
+    use std::io::{BufRead, BufReader};
+
+    let directory = TestDirectory::new();
+    let mut child = Command::new(directory.entry("bc"))
+        .args(["-q", "-l"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let stdin = child.stdin.as_mut().unwrap();
+    stdin.write_all(b"scale=3; 1/2; 5%2; 1.20*2.0\n").unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    for expected in [".500\n", "0\n", "2.400\n"] {
+        line.clear();
+        stdout.read_line(&mut line).unwrap();
+        assert_eq!(line, expected);
+    }
+    stdin
+        .write_all(b"scale=10; s(0); c(0); a(1); l(1); e(0); j(0,0)\n")
+        .unwrap();
+    drop(child.stdin.take());
+    let mut remaining = String::new();
+    std::io::Read::read_to_string(&mut stdout, &mut remaining).unwrap();
+    assert_eq!(
+        remaining,
+        "0\n1.0000000000\n.7853981633\n0\n1.0000000000\n1.0000000000\n"
+    );
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+#[cfg(windows)]
+fn public_jq_filters_streams_and_binds_arguments() {
+    let directory = TestDirectory::new();
+    let jq = directory.entry("jq");
+    let run = |arguments: &[&str], input: &[u8]| {
+        let mut child = Command::new(&jq)
+            .current_dir(directory.path())
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.as_mut().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let result = run(
+        &["-c", ".items | map(.n) | add"],
+        br#"{"items":[{"n":2},{"n":3}]}"#,
+    );
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"5\n");
+    assert!(result.stderr.is_empty());
+    let bindings = run(
+        &[
+            "-nc",
+            "--arg",
+            "name",
+            "中文",
+            "--argjson",
+            "n",
+            "42",
+            "{name:$name,n:$n}",
+        ],
+        b"",
+    );
+    assert_eq!(bindings.status.code(), Some(0), "{bindings:?}");
+    assert_eq!(bindings.stdout, "{\"name\":\"中文\",\"n\":42}\n".as_bytes());
+    let inputs = run(&["-nc", "[inputs]"], b"1\n2\n3\n");
+    assert_eq!(inputs.status.code(), Some(0), "{inputs:?}");
+    assert_eq!(inputs.stdout, b"[1,2,3]\n");
+    let raw = run(&["-Rs", "."], "中文\nnext\n".as_bytes());
+    assert_eq!(raw.status.code(), Some(0), "{raw:?}");
+    assert_eq!(raw.stdout, "\"中文\\nnext\\n\"\n".as_bytes());
+    let status = run(&["-e", ".missing"], b"{}\n");
+    assert_eq!(status.status.code(), Some(1), "{status:?}");
+    let invalid = run(&["."], b"{bad}\n");
+    assert_eq!(invalid.status.code(), Some(4), "{invalid:?}");
+    let syntax = run(&["-n", ".["], b"");
+    assert_eq!(syntax.status.code(), Some(3), "{syntax:?}");
+}
+
+#[test]
+#[cfg(windows)]
+fn public_jq_reads_filter_files_and_keeps_input_order() {
+    let directory = TestDirectory::new();
+    std::fs::write(
+        directory.path().join("filter.jq"),
+        "input_filename + \":\" + (.n|tostring)",
+    )
+    .unwrap();
+    std::fs::write(directory.path().join("第一.json"), "{\"n\":1}\n").unwrap();
+    std::fs::write(directory.path().join("second.json"), "{\"n\":2}\n").unwrap();
+    let result = Command::new(directory.entry("jq"))
+        .current_dir(directory.path())
+        .args(["-r", "-f", "filter.jq", "第一.json", "second.json"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, "第一.json:1\nsecond.json:2\n".as_bytes());
+}
+
+#[test]
+#[cfg(windows)]
 fn public_top_samples_processes_in_batch_mode() {
     let directory = TestDirectory::new();
     let top = directory.entry("top");

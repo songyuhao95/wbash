@@ -1,5 +1,6 @@
 mod aliases;
 mod awk;
+mod bc;
 mod checksum;
 mod children;
 mod clear;
@@ -20,6 +21,7 @@ mod history;
 mod iconv;
 mod install;
 mod interactive;
+mod jq;
 mod less;
 mod line_endings;
 mod locate;
@@ -711,6 +713,8 @@ fn builtin(command: &str) -> Option<Utility> {
         "test" => Some(shell_builtins::test),
         "[" => Some(shell_builtins::bracket),
         "printf" => Some(printf::printf),
+        "bc" => Some(bc::bc),
+        "jq" => Some(jq::jq),
         "watch" => Some(watch::watch),
         #[cfg(windows)]
         "nohup" => Some(nohup::nohup),
