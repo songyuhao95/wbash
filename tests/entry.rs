@@ -43,6 +43,68 @@ impl Drop for TestDirectory {
 
 #[test]
 #[cfg(windows)]
+fn public_pgrep_and_pkill_select_and_signal_a_test_child() {
+    let directory = TestDirectory::new();
+    let probe_name = format!("wbash-probe-{}", std::process::id());
+    let probe_path = directory.path().join(format!("{probe_name}.exe"));
+    fs::copy(env!("CARGO_BIN_EXE_wbash"), &probe_path).unwrap();
+    let mut child = Command::new(&probe_path)
+        .arg("-s")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let parent = std::process::id().to_string();
+    let pattern = format!("{probe_name}\\.exe");
+    let pgrep = directory.entry("pgrep");
+    let pkill = directory.entry("pkill");
+    let names = Command::new(&pgrep)
+        .args(["-P", &parent, "-xl", &pattern])
+        .output()
+        .unwrap();
+    let full = Command::new(&pgrep)
+        .args(["-P", &parent, "-fc", &probe_name])
+        .output()
+        .unwrap();
+    let check = Command::new(&pkill)
+        .args(["-0", "-P", &parent, "-x", &pattern])
+        .output()
+        .unwrap();
+    let signal = Command::new(&pkill)
+        .args(["-TERM", "-P", &parent, "-x", &pattern])
+        .output()
+        .unwrap();
+    let mut status = None;
+    for _ in 0..100 {
+        status = child.try_wait().unwrap();
+        if status.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert_eq!(names.status.code(), Some(0), "{names:?}");
+    assert!(String::from_utf8_lossy(&names.stdout).starts_with(&child.id().to_string()));
+    assert_eq!(full.status.code(), Some(0), "{full:?}");
+    assert_eq!(full.stdout, b"1\n");
+    assert_eq!(check.status.code(), Some(0), "{check:?}");
+    assert_eq!(signal.status.code(), Some(0), "{signal:?}");
+    assert_eq!(status.and_then(|status| status.code()), Some(143));
+    for (name, executable) in [("pgrep", pgrep), ("pkill", pkill)] {
+        let help = Command::new(executable).arg("--help").output().unwrap();
+        assert_eq!(help.status.code(), Some(0), "{help:?}");
+        assert!(help.stderr.is_empty());
+        let help = String::from_utf8(help.stdout).unwrap();
+        assert!(help.contains(name) && help.contains("Usage:") && help.contains("--help"));
+    }
+}
+
+#[test]
+#[cfg(windows)]
 fn public_id_and_clear_use_windows_identity_and_terminal_sequences() {
     let directory = TestDirectory::new();
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))

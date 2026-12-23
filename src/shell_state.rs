@@ -234,7 +234,7 @@ const SIGNALS: &[(&str, i32)] = &[
     ("SYS", 31),
 ];
 
-fn signal_spec(specification: &str) -> Option<i32> {
+pub(crate) fn signal_spec(specification: &str) -> Option<i32> {
     if let Ok(number) = specification.parse::<i32>() {
         return (0..=64).contains(&number).then_some(number);
     }

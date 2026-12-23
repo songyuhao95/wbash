@@ -28,6 +28,8 @@ mod pipeline;
 mod printf;
 mod printf_time;
 #[cfg(windows)]
+mod process_search;
+#[cfg(windows)]
 mod ps;
 mod regex_tools;
 mod rename;
@@ -695,6 +697,10 @@ fn builtin(command: &str) -> Option<Utility> {
         "printf" => Some(printf::printf),
         #[cfg(windows)]
         "id" => Some(windows_identity::id),
+        #[cfg(windows)]
+        "pgrep" => Some(process_search::pgrep),
+        #[cfg(windows)]
+        "pkill" => Some(process_search::pkill),
         #[cfg(windows)]
         "ps" => Some(ps::ps),
         "printenv" => Some(|args, _, output, _| shell_builtins::printenv(args, output)),

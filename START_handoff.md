@@ -16,20 +16,20 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 `id`、`clear` 接入后的验收结果。
+本表记录 `pgrep`、`pkill` 接入后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **376 通过 / 0 失败** |
+| Windows x64 release 串行测试 | **377 通过 / 0 失败** |
 | 固定 CentOS 全量差分矩阵 | **865 / 866 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **51 组已登记，全部通过，剩余 28 组** |
 | 上游差分组 | **51 / 51 通过** |
-| 发布工具入口 | **124 / 124 通过**（`scripts/verify-package.py`） |
+| 发布工具入口 | **126 / 126 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `33acbfea71f189263bd1e4ced694568df852191b4564f9b8737c24f17d63d06f` |
+| 最后一次发布包 SHA-256 | `79fe9cb2e75b3b6fee897602018b735762ff18d55b83a773e7985ae1963aea12` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -170,6 +170,7 @@ python .\scripts\centos-reference.py `
 5. **其他大特性**：`coproc`、作业状态通知/`fg`/`bg`、历史扩展、`export -f`、完整 `trap` 语义、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
 
 ### 6.4 已实现命令的深水区现状（本次周期新增/完善）
+- **`pgrep`、`pkill`** 共享 Windows 进程快照、正则匹配、父进程和会话筛选。支持精确匹配、忽略大小写、反选、最新和最旧进程。`pgrep` 可输出名称、命令行或计数。`pkill` 支持 0、TERM、KILL，发送前核对进程创建时间以防 PID 重用。完整命令行通过动态加载的 `NtQueryInformationProcess` 查询，受保护进程可能不可见。该信息类属于 Windows 内部接口，查询失败时跳过对应进程。
 - **`id`、`clear`** 使用 Windows 原生接口。`id` 从进程令牌读取用户、主组和启用的组，支持 `-u/-g/-G/-n/-r/-z`。数字 ID 使用 SID 的末级 RID，跨域可能重复。其他账户可用 `-u` 查询，组查询需要该账户的令牌。`clear` 启用控制台 VT 输出并恢复原模式，`-x` 保留滚动缓冲。两者均支持 `--help`。
 - **`uname`、`timeout`** 接入 uutils 0.13.0。`uname` 报告 Windows 平台信息；`timeout` 使用 Windows 进程组与 Job Object 管理超时。定向测试覆盖平台名称、子命令状态、超时状态和无效时长；两种入口均支持 `--help`。
 - **`date`、`env`** 接入 uutils 0.13.0，支持 Shell 调用、独立入口和 `--help`。公共测试覆盖 UTC 固定时间、无效日期、清空环境及子命令退出码；发布校验覆盖固定输出与帮助。
@@ -197,7 +198,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-23，`id`、`clear` 接入后，Windows 串行测试 376/376、发布入口 124/124、固定矩阵 865/866，GNU 51/51 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
+- 2026-12-23，`pgrep`、`pkill` 接入后，Windows 串行测试 377/377、发布入口 126/126、固定矩阵 865/866，GNU 51/51 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
 
 ## 9. 接手第一步
 
@@ -235,7 +236,7 @@ python .\scripts\centos-reference.py `
 ### 已确定的范围
 
 - 脚本兼容覆盖 `set -e`、`set -u`、`set -x`、`trap`、`exec`、动态文件描述符、`type`、`command`、函数规范化打印、`nameref`、`read`、`printf`、`jobs` 和 `coproc`，继续推进相关 GNU Bash 4.4 测试组。`errexit` 的执行规则见第 6.3 节。
-- 已新增 `sleep`、`seq`、`expr`、`yes`、`date`、`env`、`uname`、`timeout`、`id`、`clear`。尚需实现 `watch`、`bc`、`pgrep`、`pkill`、`top`、`nohup`、`jq`、`ssh` 和 `scp`。每个命令用 `--help` 查看详细用法。
+- 已新增 `sleep`、`seq`、`expr`、`yes`、`date`、`env`、`uname`、`timeout`、`id`、`clear`、`pgrep`、`pkill`。尚需实现 `watch`、`bc`、`top`、`nohup`、`jq`、`ssh` 和 `scp`。每个命令用 `--help` 查看详细用法。
 - Windows 交互覆盖 Tab 自动补全、历史搜索、中文路径、终端输入输出、快捷键和 Windows Terminal 集成。用 ConPTY 和 Windows 原生入口验收。
 
 ### 待定的实现决策

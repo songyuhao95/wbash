@@ -1,18 +1,22 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::ffi::c_void;
 use std::io::{self, Read, Write};
-use std::mem::size_of;
+use std::mem::{align_of, size_of};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, UNICODE_STRING};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess,
 };
 
 const DEFAULT_FIELDS: &[&str] = &["pid", "ppid", "thcount", "etime", "time", "comm"];
@@ -29,15 +33,15 @@ struct Options {
     reverse: bool,
 }
 
-struct Process {
-    pid: u32,
-    ppid: u32,
+pub(crate) struct Process {
+    pub(crate) pid: u32,
+    pub(crate) ppid: u32,
     threads: u32,
-    session: u32,
+    pub(crate) session: u32,
     priority: i32,
-    comm: String,
+    pub(crate) comm: String,
     command: String,
-    created: u64,
+    pub(crate) created: u64,
     cpu_ticks: u64,
     rss: u64,
     vsz: u64,
@@ -466,7 +470,7 @@ fn format_cpu(seconds: u64) -> String {
     }
 }
 
-fn snapshot() -> io::Result<Vec<Process>> {
+pub(crate) fn snapshot() -> io::Result<Vec<Process>> {
     let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
@@ -510,6 +514,120 @@ fn snapshot() -> io::Result<Vec<Process>> {
         }
     }
     Ok(processes)
+}
+
+type QueryProcessInformation =
+    unsafe extern "system" fn(HANDLE, i32, *mut c_void, u32, *mut u32) -> i32;
+
+fn query_process_information() -> Option<QueryProcessInformation> {
+    static QUERY: OnceLock<Option<QueryProcessInformation>> = OnceLock::new();
+    *QUERY.get_or_init(|| {
+        let module_name: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
+        let module = unsafe { GetModuleHandleW(module_name.as_ptr()) };
+        if module.is_null() {
+            return None;
+        }
+        let address =
+            unsafe { GetProcAddress(module, c"NtQueryInformationProcess".as_ptr().cast()) }?;
+        Some(unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, QueryProcessInformation>(
+                address,
+            )
+        })
+    })
+}
+
+pub(crate) fn command_line(pid: u32) -> Option<String> {
+    const PROCESS_COMMAND_LINE_INFORMATION: i32 = 60;
+    const MAX_INFORMATION_SIZE: u32 = 1 << 20;
+    let query = query_process_information()?;
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut length = 0;
+    unsafe {
+        query(
+            handle.as_raw_handle(),
+            PROCESS_COMMAND_LINE_INFORMATION,
+            std::ptr::null_mut(),
+            0,
+            &mut length,
+        );
+    }
+    if !(size_of::<UNICODE_STRING>() as u32..=MAX_INFORMATION_SIZE).contains(&length) {
+        return None;
+    }
+    let mut buffer = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
+    let status = unsafe {
+        query(
+            handle.as_raw_handle(),
+            PROCESS_COMMAND_LINE_INFORMATION,
+            buffer.as_mut_ptr().cast(),
+            length,
+            &mut length,
+        )
+    };
+    if status < 0 {
+        return None;
+    }
+    let value = unsafe { &*buffer.as_ptr().cast::<UNICODE_STRING>() };
+    let start = buffer.as_ptr() as usize;
+    let end = start.checked_add(buffer.len() * size_of::<usize>())?;
+    let text_start = value.Buffer as usize;
+    let text_end = text_start.checked_add(value.Length as usize)?;
+    if value.Length % 2 != 0
+        || text_start < start
+        || text_end > end
+        || !text_start.is_multiple_of(align_of::<u16>())
+    {
+        return None;
+    }
+    let text = unsafe { std::slice::from_raw_parts(value.Buffer, value.Length as usize / 2) };
+    Some(String::from_utf16_lossy(text))
+}
+
+pub(crate) fn signal_process(process: &Process, signal: u32) -> io::Result<()> {
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+            0,
+            process.pid,
+        )
+    };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut created = windows_sys::Win32::Foundation::FILETIME::default();
+    let mut exited = windows_sys::Win32::Foundation::FILETIME::default();
+    let mut kernel = windows_sys::Win32::Foundation::FILETIME::default();
+    let mut user = windows_sys::Win32::Foundation::FILETIME::default();
+    if unsafe {
+        GetProcessTimes(
+            handle.as_raw_handle(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let creation_time =
+        (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    if process.created == 0 || process.created != creation_time {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "process has exited",
+        ));
+    }
+    if signal != 0 && unsafe { TerminateProcess(handle.as_raw_handle(), 128 + signal) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn process_details(pid: u32, comm: &str) -> (String, u64, u64, u64, u64) {
