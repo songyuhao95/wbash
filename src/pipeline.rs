@@ -555,6 +555,12 @@ impl Streams {
                     | "type"
                     | "printf"
                     | "read"
+                    | "kill"
+                    | "jobs"
+                    | "fg"
+                    | "bg"
+                    | "wait"
+                    | "disown"
             )
             .then(|| {
                 session
@@ -3105,6 +3111,9 @@ impl<'a> Session<'a> {
         }
         let pid = process.id();
         let id = crate::job_control::available_job_id(&self.state.background_jobs);
+        let job_control = self.state.set_option_enabled("monitor");
+        let activity = self.state.job_activity;
+        self.state.job_activity = self.state.job_activity.wrapping_add(1);
         self.state.completed_jobs.remove(&pid);
         self.state.last_background_pid = Some(pid);
         self.state
@@ -3115,6 +3124,10 @@ impl<'a> Session<'a> {
                 command: source.to_owned(),
                 process,
                 group,
+                job_control,
+                monitor_generation: self.state.monitor_generation,
+                activity,
+                was_stopped: false,
                 status: None,
                 notified: false,
                 suspension: None,
@@ -5366,6 +5379,16 @@ fn execute_prepared(
             ),
         );
         return StageResult::Status(126);
+    }
+    if program.to_str().is_some_and(|name| name.starts_with('%'))
+        && session.state.set_option_enabled("monitor")
+        && !in_pipeline
+    {
+        return StageResult::Status(streams.session_builtin(
+            "fg",
+            std::slice::from_ref(program),
+            session,
+        ));
     }
     if let Some(name) = program
         .to_str()

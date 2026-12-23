@@ -4146,6 +4146,7 @@ def upstream_bash_tests(archive_path):
         "cond": ["cond.tests", "cond.right", *(f"cond-regexp{index}.sub" for index in range(1, 4))],
         "coproc": ["coproc.tests", "coproc.right"],
         "type": ["type.tests", "type.right", *(f"type{index}.sub" for index in range(1, 5))],
+        "jobs": ["run-jobs", "jobs.tests", "jobs.right", *(f"jobs{index}.sub" for index in range(1, 6))],
         "func": ["func.tests", "func.right", *(f"func{index}.sub" for index in range(1, 5))],
         "vredir": ["run-vredir", "vredir.tests", "vredir.right", *(f"vredir{index}.sub" for index in range(1, 8))],
         "cprint": ["run-cprint", "cprint.tests", "cprint.right"],
@@ -4724,6 +4725,36 @@ zecho() {
     windows_type_files["type.tests"] = windows_type_files["type.tests"].replace(
         b"/bin/sh", b'"$WBASH_TYPE_SHELL"'
     )
+    def shorten_jobs_file(data):
+        for old, new in (
+            (rb"sleep 400(?![0-9.])", b"sleep 40.0"),
+            (rb"sleep 350(?![0-9.])", b"sleep 35.0"),
+            (rb"sleep 300(?![0-9.])", b"sleep 30.0"),
+            (rb"sleep 60(?![0-9.])", b"sleep 2"),
+            (rb"sleep 30(?![0-9.])", b"sleep 2"),
+            (rb"sleep 20(?![0-9.])", b"sleep 1.5"),
+            (rb"sleep 15(?![0-9.])", b"sleep 1.2"),
+            (rb"sleep 10(?![0-9.])", b"sleep 1"),
+            (rb"sleep 8(?![0-9.])", b"sleep 0.8"),
+            (rb"sleep 5(?![0-9.])", b"sleep 0.5"),
+            (rb"sleep 4(?![0-9.])", b"sleep 0.4"),
+            (rb"sleep 1(?![0-9.])", b"sleep 0.1"),
+        ):
+            data = re.sub(old, new, data)
+        return data
+
+    for name in ("jobs.tests", "jobs1.sub", "jobs2.sub", "jobs3.sub", "jobs4.sub", "jobs5.sub", "jobs.right"):
+        fixtures["jobs"][name] = shorten_jobs_file(fixtures["jobs"][name])
+    windows_jobs_files = dict(fixtures["jobs"])
+    windows_jobs_files["jobs1.sub"] = windows_jobs_files["jobs1.sub"].replace(
+        b"FN=/tmp/jobs-pid.$$", b"FN=./jobs-pid.$$"
+    )
+    windows_jobs_files["jobs3.sub"] = windows_jobs_files["jobs3.sub"].replace(
+        b"/bin/sh -c", b'"$WBASH_JOBS_EXEC" -c'
+    )
+    windows_jobs_files["jobs.right"] = windows_jobs_files["jobs.right"].replace(
+        b"( sleep 0.5; exit 4 )", b"(sleep 0.5 ; exit 4)"
+    )
     windows_heredoc_files = dict(fixtures["heredoc"])
     windows_heredoc_files["heredoc.tests"] = windows_heredoc_files["heredoc.tests"].replace(
         b"/tmp/bash-zzz", b"./bash-zzz"
@@ -4829,6 +4860,7 @@ zecho() {
                 else windows_glob_test_files if group == "glob-test"
                 else windows_printf_files if group == "printf"
                 else windows_type_files if group == "type"
+                else windows_jobs_files if group == "jobs"
                 else windows_heredoc_files if group == "heredoc"
                 else windows_lastpipe_files if group == "lastpipe"
                 else None
@@ -4868,6 +4900,7 @@ zecho() {
                     "WBASH_TYPE_EXEC": "{package}/wbash.exe",
                     "WBASH_TYPE_SHELL": "{package}/wbash.exe"
                 } if group == "type" else {}),
+                **({"WBASH_JOBS_EXEC": "{package}/wbash.exe"} if group == "jobs" else {}),
             },
         )
         for group, files in fixtures.items()

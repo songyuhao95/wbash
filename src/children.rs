@@ -171,6 +171,10 @@ pub struct BackgroundJob {
     pub command: String,
     pub process: Process,
     pub group: Group,
+    pub job_control: bool,
+    pub monitor_generation: u64,
+    pub activity: u64,
+    pub was_stopped: bool,
     pub status: Option<i32>,
     pub notified: bool,
     pub suspension: Option<Suspension>,
@@ -246,6 +250,7 @@ impl BackgroundJob {
         {
             self.suspension = Some(suspension::suspend(&self.group)?);
             self.stop_signal = Some(signal);
+            self.was_stopped = true;
             self.notified = false;
             Ok(())
         }

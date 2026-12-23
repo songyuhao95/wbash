@@ -256,17 +256,38 @@ pub(crate) fn signal_name(number: i32) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
-fn write_job_error(
+fn write_job_runtime_error(
+    errors: &mut dyn Write,
+    location: Option<(&OsStr, usize)>,
+    message: std::fmt::Arguments<'_>,
+) {
+    if let Some((name, line)) = location {
+        let _ = writeln!(
+            errors,
+            "{}: line {line}: {message}",
+            shell_text::to_native(name).to_string_lossy()
+        );
+    } else {
+        let _ = writeln!(errors, "{message}");
+    }
+}
+
+fn write_job_error_at(
     errors: &mut dyn Write,
     builtin: &str,
     specification: &str,
     error: JobSpecError,
+    location: Option<(&OsStr, usize)>,
 ) {
     let message = match error {
         JobSpecError::NotFound => "no such job",
         JobSpecError::Ambiguous => "ambiguous job spec",
     };
-    let _ = writeln!(errors, "{builtin}: {specification}: {message}");
+    write_job_runtime_error(
+        errors,
+        location,
+        format_args!("{builtin}: {specification}: {message}"),
+    );
 }
 
 fn write_signal_table(output: &mut dyn Write) {
@@ -539,6 +560,10 @@ pub struct ShellState {
     pub last_background_pid: Option<u32>,
     #[serde(skip)]
     pub(crate) background_jobs: Vec<BackgroundJob>,
+    #[serde(skip)]
+    pub(crate) monitor_generation: u64,
+    #[serde(skip)]
+    pub(crate) job_activity: u64,
     #[serde(skip)]
     pub(crate) coprocesses: BTreeMap<u32, (String, Option<u32>, Option<u32>)>,
     #[serde(skip)]
@@ -962,6 +987,7 @@ pub fn has_session_builtin(program: &str) -> bool {
             | "fg"
             | "bg"
             | "wait"
+            | "disown"
             | "test"
             | "["
             | "typeset"
@@ -1008,7 +1034,7 @@ impl ShellState {
             .split_whitespace()
             .map(str::to_owned)
             .collect();
-        commands.extend("alias unalias declare export let read readonly set shift unset hash history getopts mapfile readarray local type trap kill shopt ulimit jobs fg bg wait typeset builtin break command continue eval exit exec return source test true false complete compgen compopt . [ :".split_whitespace().map(str::to_owned));
+        commands.extend("alias unalias declare export let read readonly set shift unset hash history getopts mapfile readarray local type trap kill shopt ulimit jobs fg bg wait disown typeset builtin break command continue eval exit exec return source test true false complete compgen compopt . [ :".split_whitespace().map(str::to_owned));
         commands.extend(self.aliases.newest_first().map(|(name, _)| name.to_owned()));
         commands.extend(self.functions.keys().cloned());
         let mut variables: Vec<_> = self
@@ -2268,12 +2294,15 @@ impl ShellState {
                 )
             }
             "trap" => self.trap(arguments, output, errors),
-            "kill" => self.kill_builtin(arguments, output, errors),
+            "kill" => self.kill_builtin(arguments, output, errors, location),
             "shopt" => self.shopt(arguments, output, errors, location),
             "ulimit" => self.open_file_limit.execute(arguments, output, errors),
-            "jobs" => self.jobs(arguments, output, errors),
-            "fg" | "bg" => self.foreground_background(program == "fg", arguments, output, errors),
-            "wait" => self.wait(arguments, output, errors),
+            "jobs" => self.jobs(arguments, output, errors, location),
+            "fg" | "bg" => {
+                self.foreground_background(program == "fg", arguments, output, errors, location)
+            }
+            "wait" => self.wait(arguments, output, errors, location),
+            "disown" => self.disown(arguments, output, errors, location),
             "set" => set(self, arguments, output, errors, location),
             "shift" => shift_positional(&mut self.invocation, arguments, errors),
             _ => {
@@ -2826,6 +2855,7 @@ impl ShellState {
         arguments: &[OsString],
         output: &mut dyn Write,
         errors: &mut dyn Write,
+        location: Option<(&OsStr, usize)>,
     ) -> i32 {
         let arguments: Vec<String> = arguments
             .iter()
@@ -2931,24 +2961,34 @@ impl ShellState {
                 let index = match job_control::resolve_job(&self.background_jobs, target) {
                     Ok(index) => index,
                     Err(error) => {
-                        write_job_error(errors, "kill", target, error);
+                        write_job_error_at(errors, "kill", target, error, location);
                         status = 1;
                         continue;
                     }
                 };
-                let job = &mut self.background_jobs[index];
-                if job.status.is_none()
-                    && let Ok(Some(status)) = job.try_wait()
-                {
-                    job.status = Some(status);
-                    job.notified = false;
-                }
-                if job.status.is_some() {
+                let terminated = {
+                    let job = &mut self.background_jobs[index];
+                    if job.status.is_none()
+                        && let Ok(Some(status)) = job.try_wait()
+                    {
+                        job.status = Some(status);
+                        job.notified = false;
+                    }
+                    job.status.is_some()
+                };
+                if terminated {
                     let _ = writeln!(errors, "kill: {target}: no such process");
                     status = 1;
                     continue;
                 }
-                if let Err(error) = job.signal(signal) {
+                let signal_result = {
+                    let job = &mut self.background_jobs[index];
+                    job.signal(signal)
+                };
+                if signal_result.is_ok() {
+                    self.touch_job(index);
+                }
+                if let Err(error) = signal_result {
                     let _ = writeln!(errors, "kill: {target}: {error}");
                     status = 1;
                 }
@@ -3577,6 +3617,7 @@ impl ShellState {
         arguments: &[OsString],
         _output: &mut dyn Write,
         errors: &mut dyn Write,
+        location: Option<(&OsStr, usize)>,
     ) -> i32 {
         let mut first = 0;
         let mut any = false;
@@ -3589,7 +3630,11 @@ impl ShellState {
                 any = true;
                 first += 1;
             } else if argument.starts_with('-') && argument.len() > 1 {
-                let _ = writeln!(errors, "wait: {argument}: invalid option");
+                write_job_runtime_error(
+                    errors,
+                    location,
+                    format_args!("wait: {argument}: invalid option"),
+                );
                 return 2;
             } else {
                 break;
@@ -3658,7 +3703,7 @@ impl ShellState {
                 match job_control::resolve_job(&self.background_jobs, &argument) {
                     Ok(index) => Some(index),
                     Err(error) => {
-                        write_job_error(errors, "wait", &argument, error);
+                        write_job_error_at(errors, "wait", &argument, error, location);
                         None
                     }
                 }
@@ -3667,12 +3712,20 @@ impl ShellState {
                     Ok(pid) => {
                         let found = self.background_jobs.iter().position(|job| job.pid == pid);
                         if found.is_none() {
-                            let _ = writeln!(errors, "wait: {pid}: not a child");
+                            write_job_runtime_error(
+                                errors,
+                                location,
+                                format_args!("wait: pid {pid} is not a child of this shell"),
+                            );
                         }
                         found
                     }
                     Err(_) => {
-                        let _ = writeln!(errors, "wait: {argument}: not a pid or valid job spec");
+                        write_job_runtime_error(
+                            errors,
+                            location,
+                            format_args!("wait: `{argument}': not a pid or valid job spec"),
+                        );
                         status = 1;
                         continue;
                     }
@@ -3741,6 +3794,7 @@ impl ShellState {
         arguments: &[OsString],
         output: &mut dyn Write,
         errors: &mut dyn Write,
+        location: Option<(&OsStr, usize)>,
     ) -> i32 {
         let name = if foreground { "fg" } else { "bg" };
         let arguments = arguments
@@ -3750,11 +3804,21 @@ impl ShellState {
             && option.starts_with('-')
             && option != "-"
         {
-            let _ = writeln!(errors, "{name}: {option}: invalid option");
+            write_job_runtime_error(
+                errors,
+                location,
+                format_args!("{name}: {option}: invalid option"),
+            );
+            let usage = if foreground {
+                "fg: usage: fg [job_spec]"
+            } else {
+                "bg: usage: bg [job_spec ...]"
+            };
+            let _ = writeln!(errors, "{usage}");
             return 2;
         }
         if foreground && arguments.len() > 1 {
-            let _ = writeln!(errors, "fg: too many arguments");
+            write_job_runtime_error(errors, location, format_args!("fg: too many arguments"));
             return 1;
         }
         let default = OsString::from("%+");
@@ -3769,7 +3833,7 @@ impl ShellState {
             let index = match job_control::resolve_job(&self.background_jobs, &specification) {
                 Ok(index) => index,
                 Err(error) => {
-                    write_job_error(errors, name, &specification, error);
+                    write_job_error_at(errors, name, &specification, error, location);
                     status = 1;
                     continue;
                 }
@@ -3779,17 +3843,39 @@ impl ShellState {
             if job.status.is_none() {
                 job.status = job.try_wait().ok().flatten();
             }
+            if foreground && !job.job_control && !job.was_stopped && job.suspension.is_none() {
+                let message = if self.monitor_generation > job.monitor_generation {
+                    format!("fg: job {} started without job control", job.id)
+                } else {
+                    "fg: no job control".to_owned()
+                };
+                write_job_runtime_error(errors, location, format_args!("{message}"));
+                status = 1;
+                continue;
+            }
             if job.status.is_some() {
-                let _ = writeln!(errors, "{name}: job {} has terminated", job.id);
+                write_job_runtime_error(
+                    errors,
+                    location,
+                    format_args!("{name}: job {} has terminated", job.id),
+                );
                 status = 1;
                 continue;
             }
             if !foreground && job.suspension.is_none() {
-                let _ = writeln!(errors, "bg: job {} already in background", job.id);
+                write_job_runtime_error(
+                    errors,
+                    location,
+                    format_args!("bg: job {} already in background", job.id),
+                );
                 continue;
             }
             if let Err(error) = job.resume() {
-                let _ = writeln!(errors, "{name}: {specification}: {error}");
+                write_job_runtime_error(
+                    errors,
+                    location,
+                    format_args!("{name}: {specification}: {error}"),
+                );
                 status = 1;
                 continue;
             }
@@ -3817,20 +3903,136 @@ impl ShellState {
         status
     }
 
+    fn disown(
+        &mut self,
+        arguments: &[OsString],
+        _output: &mut dyn Write,
+        errors: &mut dyn Write,
+        location: Option<(&OsStr, usize)>,
+    ) -> i32 {
+        let mut first = 0;
+        let mut remove_all = false;
+        let mut running_only = false;
+        let mut keep_hup = false;
+        while let Some(argument) = arguments.get(first).and_then(|argument| argument.to_str()) {
+            if argument == "--" {
+                first += 1;
+                break;
+            }
+            let Some(flags) = argument.strip_prefix('-').filter(|flags| !flags.is_empty()) else {
+                break;
+            };
+            for flag in flags.chars() {
+                match flag {
+                    'a' => remove_all = true,
+                    'r' => running_only = true,
+                    'h' => keep_hup = true,
+                    _ => {
+                        write_job_runtime_error(
+                            errors,
+                            location,
+                            format_args!("disown: -{flag}: invalid option"),
+                        );
+                        let _ = writeln!(
+                            errors,
+                            "disown: usage: disown [-h] [-ar] [jobspec ... | pid ...]"
+                        );
+                        return 2;
+                    }
+                }
+            }
+            first += 1;
+        }
+        if remove_all && first < arguments.len() {
+            write_job_runtime_error(
+                errors,
+                location,
+                format_args!("disown: arguments cannot be used with -a"),
+            );
+            return 2;
+        }
+        if remove_all {
+            self.background_jobs
+                .retain(|job| running_only && (job.status.is_some() || job.suspension.is_some()));
+            return 0;
+        }
+        let default = OsString::from("%+");
+        let targets = if first == arguments.len() && !keep_hup {
+            std::slice::from_ref(&default)
+        } else {
+            &arguments[first..]
+        };
+        if targets.is_empty() {
+            return 0;
+        }
+        let mut selected = Vec::new();
+        let mut status = 0;
+        for argument in targets {
+            let specification = argument.to_string_lossy();
+            let parsed_pid = specification.parse::<u32>().ok();
+            let index = if let Some(pid) = parsed_pid {
+                self.background_jobs.iter().position(|job| job.pid == pid)
+            } else {
+                match job_control::resolve_job(&self.background_jobs, &specification) {
+                    Ok(index) => Some(index),
+                    Err(error) => {
+                        write_job_error_at(errors, "disown", &specification, error, location);
+                        status = 1;
+                        None
+                    }
+                }
+            };
+            if let Some(index) = index {
+                if !selected.contains(&index) {
+                    selected.push(index);
+                }
+            } else if parsed_pid.is_some() {
+                write_job_runtime_error(
+                    errors,
+                    location,
+                    format_args!("disown: {specification}: no such job"),
+                );
+                status = 1;
+            }
+        }
+        selected.sort_unstable_by(|left, right| right.cmp(left));
+        for index in selected {
+            self.background_jobs.remove(index);
+        }
+        status
+    }
+
+    fn touch_job(&mut self, index: usize) {
+        let activity = self.job_activity;
+        self.job_activity = self.job_activity.wrapping_add(1);
+        if let Some(job) = self.background_jobs.get_mut(index) {
+            job.activity = activity;
+        }
+    }
+
     fn jobs(
         &mut self,
         arguments: &[OsString],
         output: &mut dyn Write,
         errors: &mut dyn Write,
+        location: Option<(&OsStr, usize)>,
     ) -> i32 {
         let options = match job_control::jobs_options(arguments) {
             Ok(options) => options,
             Err(job_control::JobsOptionError::Invalid(option)) => {
-                let _ = writeln!(errors, "jobs: -{option}: invalid option");
+                write_job_runtime_error(
+                    errors,
+                    location,
+                    format_args!("jobs: -{option}: invalid option"),
+                );
                 return 2;
             }
             Err(job_control::JobsOptionError::ConflictingFormat) => {
-                let _ = writeln!(errors, "jobs: no other options allowed with `-x'");
+                write_job_runtime_error(
+                    errors,
+                    location,
+                    format_args!("jobs: no other options allowed with `-x'"),
+                );
                 return 1;
             }
         };
@@ -3846,7 +4048,11 @@ impl ShellState {
                     }
                     Ok(None) => {}
                     Err(error) => {
-                        let _ = writeln!(errors, "jobs: {}: {error}", job.pid);
+                        write_job_runtime_error(
+                            errors,
+                            location,
+                            format_args!("jobs: {}: {error}", job.pid),
+                        );
                     }
                 }
             }
@@ -3863,7 +4069,7 @@ impl ShellState {
                     Ok(index) if !selected.contains(&index) => selected.push(index),
                     Ok(_) => {}
                     Err(error) => {
-                        write_job_error(errors, "jobs", &argument, error);
+                        write_job_error_at(errors, "jobs", &argument, error, location);
                         status = 1;
                     }
                 }
@@ -3888,6 +4094,7 @@ impl ShellState {
             let result = if form == 'p' {
                 writeln!(output, "{}", job.pid)
             } else {
+                let running = job.suspension.is_none() && job.status.is_none();
                 let label = match (job.suspension.is_some(), job.status) {
                     (true, _) => "Stopped".to_owned(),
                     (false, None) => "Running".to_owned(),
@@ -3897,11 +4104,20 @@ impl ShellState {
                 if form == 'l' {
                     writeln!(
                         output,
-                        "[{}]{marker} {:5} {label:<16} {}",
-                        job.id, job.pid, job.command
+                        "[{}]{marker} {:5} {label:<23} {}{}",
+                        job.id,
+                        job.pid,
+                        job.command,
+                        if running { " &" } else { "" }
                     )
                 } else {
-                    writeln!(output, "[{}]{marker} {label:<16} {}", job.id, job.command)
+                    writeln!(
+                        output,
+                        "[{}]{marker}  {label:<23} {}{}",
+                        job.id,
+                        job.command,
+                        if running { " &" } else { "" }
+                    )
                 }
             };
             if result.is_err() {
@@ -3957,6 +4173,9 @@ impl ShellState {
                 }
             }
             _ => {
+                if name == "monitor" && enabled && !self.set_option_enabled(name) {
+                    self.monitor_generation = self.monitor_generation.wrapping_add(1);
+                }
                 self.set_options.insert(name.to_owned(), enabled);
             }
         }

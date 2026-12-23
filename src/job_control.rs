@@ -72,7 +72,7 @@ pub(crate) fn job_markers(jobs: &[BackgroundJob]) -> (Option<usize>, Option<usiz
                 } else {
                     0
                 };
-                (priority, *index)
+                (priority, job.activity, *index)
             })
             .map(|(index, _)| index)
     };

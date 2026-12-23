@@ -22,14 +22,14 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
 | Windows x64 release 串行测试 | **431 通过 / 0 失败**，1 项测试忽略 |
-| 固定 CentOS 全量差分矩阵 | **874 / 875 通过** |
+| 固定 CentOS 全量差分矩阵 | **875 / 876 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **60 组已登记，全部通过，剩余 19 组** |
-| 上游差分组 | **60 / 60 通过** |
+| GNU Bash 4.4 默认 79 组 | **61 组已登记，全部通过，剩余 18 组** |
+| 上游差分组 | **61 / 61 通过** |
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `8399dcc8fcf3b105834ea17767f1d358780beec8307fbd63b4a7d2458244ebde` |
+| 最后一次发布包 SHA-256 | `de43ed3f4af93511057e2ae4752ede5ffd6dab709858d26754da9bc697635e5f` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -163,26 +163,26 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 60 组
+### 6.1 GNU 已登记并全部通过的 61 组
 `cprint` 组已通过。
 `vredir` 组已通过。
 `cond` 组已通过。
 `coproc` 组已通过。
 `ifs-posix` 组已通过。
 `func` 组已通过。
-`heredoc` 组已通过。
+`heredoc`、`jobs` 组已通过。
 `alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`tilde`、`tilde2`、`type`。
 
-### 6.2 剩余 19 组
+### 6.2 剩余 18 组
 - 小修复/中等（3）：`intl`、`redir`、`test`。
-- 大特性（16）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`jobs`、`nameref`、`new-exp`、`posixpipe`、`trap`、`varenv`。
+- 大特性（15）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`nameref`、`new-exp`、`posixpipe`、`trap`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
 1. **非 0/1/2 描述符与动态 fd**：支持数字描述符、`{fd}` 分配、复制、移动和关闭，支持数组元素及 `read -u`、`mapfile`。Shell 子进程通过显式继承的 Win32 句柄恢复描述符，覆盖子 Shell、命令替换、管道、后台任务和脚本。原生 Windows 程序没有 POSIX fd 编号映射。GNU `vredir` 已通过。`ulimit -n` 的软硬限制由 Shell 状态保存并用于动态描述符分配。其他资源限制和数字描述符的完整上限语义仍待完善。Bash 4.4 未提供 `varredir_close` 选项。
 2. **Shell 选项行为引擎**支持 `set -e`、`set -o errexit`、`wbash -ce` 和 `set -euo pipefail`。失败退出遵循 `if`/`while`/`until` 的条件、`&&`/`||` 的短路判断和 `!` 的例外规则，子 Shell 和命令替换按各自执行上下文处理。`inherit_errexit` 和 POSIX 模式可让命令替换继承 `-e`。前台管道按阶段记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，结束后恢复管道输入。`set -x`、`set -o xtrace` 和 `wbash -x` 支持输出展开后的命令、赋值、算术、条件和循环跟踪。跟踪默认写入标准错误。`PS4` 可引用 Shell 变量，命令替换与 `eval` 按嵌套层级重复前缀首字符。`BASH_XTRACEFD` 可将跟踪导向脚本中由 `exec` 持久打开的描述符，取消变量会关闭它并恢复默认跟踪目标。`shopt`、`lastpipe`、`set-e` 和 `set-x` 已纳入固定矩阵。额外描述符跨 worker 或交互输入继承、全部 `PS4` 提示符转义和完整作业控制仍待完善。
 3. **`type`/函数系统**：关键字、内建、别名和哈希查找分类已接入。函数打印覆盖常见循环、here-document、嵌套函数、复合命令及 ANSI-C 引用。`type`、`func` 和 `heredoc` 组已通过。复杂语法格式和更广的复合重定向长尾仍需继续推进。
 4. **`nameref`**：已有基础引用与诊断，但整数组/元素目标、循环引用、`declare -n` 与数组组合仍大量差异，未登记。
-5. **其他大特性**：作业状态通知/`fg`/`bg`、历史扩展、`export -f`、完整 `trap` 语义、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
+5. **其他大特性**：作业状态通知的长尾、历史扩展、`export -f`、完整 `trap` 语义、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
 
 ### 6.4 已实现命令的深水区现状（本次周期新增/完善）
 
@@ -196,7 +196,7 @@ python .\scripts\centos-reference.py `
 
 - **条件表达式**支持 `[[ ... ]]` 的算术比较、短路求值、扩展模式与 `nocasematch`。正则匹配更新 `BASH_REMATCH`，保留引用与字符类语义，非法正则返回 2。已通过 GNU `cond` 组。正则实现仍受底层引擎和 Windows locale 支持范围限制。
 
-- **`jobs`、`wait`、`kill`、`fg`、`bg`** 共享作业规格解析，支持 `%编号`、`%+`、`%%`、`%-`、命令前缀和 `%?子串`，并报告歧义。支持 `jobs -l/-p/-n/-r/-s/-x`、`wait -n`、无参等待返回 0，以及按 PID 查询已等待的退出状态。作业编号复用空位。受控后台作业可用 STOP/TSTP 等停止，通过 CONT、`bg` 或 `fg` 恢复。Windows 通过动态加载的 NT 进程操作暂停作业内进程，失败时恢复已暂停的进程。外部进程和当前 Shell 的停止仍受限制。由后台启动的作业继承空输入，`fg` 目前负责恢复和等待，尚未接管终端输入。
+- **`jobs`、`wait`、`kill`、`fg`、`bg`、`disown`** 共享作业规格解析，支持 `%编号`、`%+`、`%%`、`%-`、命令前缀、`%?子串` 和交互式 `%编号` 前台快捷语法，并报告歧义。支持 `jobs -l/-p/-n/-r/-s/-x`、`wait -n`、无参等待返回 0，以及按 PID 查询已等待的退出状态。作业编号复用空位，作业状态诊断保留脚本名和行号。受控后台作业可用 STOP/TSTP 等停止，通过 CONT、`bg` 或 `fg` 恢复。Windows 通过动态加载的 NT 进程操作暂停作业内进程，失败时恢复已暂停的进程。外部进程和当前 Shell 的停止仍受限制。由后台启动的作业继承空输入，`fg` 目前负责恢复和等待，尚未接管终端输入。
 - **Windows 信号与后台作业**为每个后台作业创建独立 Job Object，终止作业时同时结束其受控后代。前台 Ctrl+C 不影响后台作业。Shell 可通过 `trap` 订阅信号，其他 wbash 进程可用 PID 或作业规格投递。等待期间收到已订阅的信号会中断 `wait` 并执行处理器。未订阅且无法映射的停止和继续信号返回错误。后台状态文件由子进程读取后清理，保证交互命令结束后仍可加载。
 
 - **命令帮助**通过 `命令 --help` 显示中文用途、常用选项和示例。133 个发布入口与现有 Shell 内建共用帮助目录，发布校验逐一比较 Shell 和独立入口的输出。同名函数仍优先执行。各命令的其他选项和平台限制以实现为准。
@@ -238,7 +238,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-23，函数参数展开、空 IFS 下的 `$*` 默认值、算术诊断和 xtrace 临时赋值作用域修复后，Windows 串行测试 431 通过、1 忽略，发布入口 133/133，固定矩阵 874/875，GNU 60/60 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
+- 2026-12-23，补充 `jobs` 组、`disown`、作业控制启用时机、`%编号` 前台快捷语法、脚本行号诊断和 Windows 作业 marker 状态后，Windows release 串行测试 **431 通过 / 0 失败 / 1 忽略**，发布入口 **133/133**，固定 CentOS 矩阵 **875/876**，GNU 上游组 **61/61**。矩阵唯一失败仍为环境 ACL 限制 `acl-named`，`fmt` 和 Clippy 通过。QEMU 客体在 `P0-END` 后因既有 init 退出行为不返回正常码，本批按完整 `P0-END` 日志复用官方比较器完成 Windows 侧全量对照。
 
 ## 9. 接手第一步
 
