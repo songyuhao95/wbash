@@ -4161,6 +4161,54 @@ fn type_and_declare_print_simple_functions_consistently() {
 }
 
 #[test]
+fn compound_function_printing_uses_shell_structure() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "sample() { # ignored\n if true; then echo first; elif false; then echo second; else echo third; fi; echo done; }; declare -f sample",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(result.stdout, b"sample () \n{ \n    if true; then\n        echo first;\n    else\n        if false; then\n            echo second;\n        else\n            echo third;\n        fi;\n    fi;\n    echo done\n}\n");
+}
+
+#[test]
+fn percent_in_function_names_survives_eval_and_printing() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "eval 'odd%name() { echo works; }'; type odd%name; odd%name",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"odd%name is a function\nodd%name () \n{ \n    echo works\n}\nworks\n"
+    );
+}
+
+#[test]
+fn compound_function_redirects_print_on_the_correct_command() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "sub() ( echo hi ) 2>&1; group() { { echo hi; } >&2; echo done; }; declare -f sub; declare -f group",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(result.stdout, b"sub () \n{ \n    ( echo hi ) 2>&1\n}\ngroup () \n{ \n    { \n        echo hi\n    } 1>&2;\n    echo done\n}\n");
+}
+
+#[test]
 fn function_heredocs_keep_braces_and_round_trip_through_declare() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

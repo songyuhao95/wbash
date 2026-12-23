@@ -5431,6 +5431,7 @@ pub(crate) fn valid_exported_function_name(name: &str) -> bool {
             character == '_'
                 || character == '-'
                 || character == '.'
+                || character == '%'
                 || character.is_ascii_alphanumeric()
         })
 }
@@ -5512,6 +5513,7 @@ fn function_definition_at(
         && (character == '_'
             || character == '-'
             || character == '.'
+            || character == '%'
             || character.is_ascii_alphanumeric())
     {
         cursor += character.len_utf8();
@@ -5735,6 +5737,28 @@ pub(crate) fn is_complete_subshell(source: &str) -> bool {
     source.starts_with('(')
         && prepare_here_documents(&mut source).is_ok()
         && parenthesized_body(&source, 0, false).is_ok_and(|(end, _)| end == source.len())
+}
+
+pub(crate) fn compound_redirect_source<'source>(
+    source: &'source str,
+    closing: &str,
+) -> Option<&'source str> {
+    let end = match closing {
+        "}" if source.starts_with('{') => brace_group_at(source, 0).ok()?.0,
+        ")" if source.starts_with('(') => parenthesized_group_at(source, 0).ok()?.0,
+        "fi" | "done" | "esac" => source.rmatch_indices(closing).find_map(|(start, _)| {
+            let before = &source[..start];
+            let after = source[start + closing.len()..].trim_start();
+            (before.ends_with(char::is_whitespace)
+                && after.starts_with(|character: char| {
+                    matches!(character, '<' | '>' | '{') || character.is_ascii_digit()
+                }))
+            .then_some(start + closing.len())
+        })?,
+        _ => return None,
+    };
+    let suffix = source[end..].trim();
+    (!suffix.is_empty()).then_some(suffix)
 }
 
 fn parenthesized_body(

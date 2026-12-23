@@ -15,6 +15,7 @@ mod file_management;
 mod file_modes;
 mod file_type;
 mod files;
+mod function_print;
 mod glob;
 mod grep;
 mod hexdump;

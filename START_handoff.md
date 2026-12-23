@@ -16,20 +16,20 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录动态描述符、相关诊断和函数打印修复后的验收结果。
+本表记录复合命令结构打印与特殊函数名修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **425 通过 / 0 失败**，1 项测试忽略 |
-| 固定 CentOS 全量差分矩阵 | **871 / 872 通过** |
+| Windows x64 release 串行测试 | **428 通过 / 0 失败**，1 项测试忽略 |
+| 固定 CentOS 全量差分矩阵 | **872 / 873 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **57 组已登记，全部通过，剩余 22 组** |
-| 上游差分组 | **57 / 57 通过** |
+| GNU Bash 4.4 默认 79 组 | **58 组已登记，全部通过，剩余 21 组** |
+| 上游差分组 | **58 / 58 通过** |
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `dea69523c998b142fd1bf2e41c46e4a7b99208814b332a96fd3106852e816d73` |
+| 最后一次发布包 SHA-256 | `7449d18469df7db7ed41a0d5f53427121205b5c62249e8f9bf55d87da72076b3` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -115,7 +115,7 @@ python .\scripts\centos-reference.py `
 ```
 
 - 结果解析：`target\centos-reference-run\report.json`，键为用例名，含两侧状态、stdout/stderr/base64 与文件断言。`upstream-run-*` 即 GNU 组。
-- 期望为 **872** 项中通过 **871** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。
+- 期望为 **873** 项中通过 **872** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。
 - GNU 归档固定 SHA-256 由两个脚本校验；`WBASH_GUEST_TIMEOUT`（秒，默认 180）可调大慢机超时；比较阶段临时清理失败不影响结论。
 - 矩阵必须使用**最新源码重建的发布包**运行，否则测到旧二进制。
 - 试跑单个 GNU 组时，从 `bash-4.4.tar.gz` 解出完整 `tests/` 到临时目录，设 `THIS_SH`、`BASH_TSTOUT`、`TMPDIR`、`TEMP/TMP`，按组设置 `BASH_ENV` helper；`scripts/centos-reference.py::upstream_bash_tests` 是正式夹具与 helper 的唯一权威来源。临时试跑脚本和辅助文件留在构建目录。
@@ -137,6 +137,7 @@ python .\scripts\centos-reference.py `
 | `src/shell_state.rs` | `ShellState` 可序列化快照：变量绑定、函数、位置参数、别名、选项、作业、命令缓存、trap；`execute` 分派内建；`read` 重写后的转义/IFS/timeout 实现；`kill` 信号表与内置；`trap` 列表；`hash` 表与 BASH_CMDS。 |
 | `src/shell_builtins.rs` | `cd` 等共享内建、`BuiltinDiagnostics` 相关诊断、部分 shell builtin 辅助。 |
 | `src/type_builtin.rs` | `type` 分类/输出与哈希感知查找；与 `command -v/-V` 共享分类；函数打印仍待完善。 |
+| `src/function_print.rs` | 使用解析后的复合命令结构打印函数。对暂不支持的语法回退到既有打印逻辑。 |
 | `src/printf.rs` | 格式解析、整数/浮点/字符串/`%b`/`%q`/`%n`、长度修饰符、诊断与输出缓冲；`printf_with_location_and_assignment` 供 ShellState 注入位置与 `%n` 赋值回调。 |
 | `src/printf_time.rs` | `%(fmt)T` 的 strftime 常用指令、POSIX TZ/US DST、ISO/UTC 时间、Shell 启动时间记录。 |
 | `src/ps.rs` | 原生 `ps`：Tool Help 进程快照、`OpenProcess`、映像路径、CPU/创建时间、会话 ID、内存计数、过滤/字段选择/排序；仅 Windows 语义子集。 |
@@ -162,7 +163,8 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 57 组
+### 6.1 GNU 已登记并全部通过的 58 组
+`cprint` 组已通过。
 `vredir` 组已通过。
 `cond` 组已通过。
 `coproc` 组已通过。
@@ -170,8 +172,8 @@ python .\scripts\centos-reference.py `
 `func` 组已通过。
 `alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`tilde`、`tilde2`、`type`。
 
-### 6.2 剩余 22 组
-- 小修复/中等（6）：`cprint`、`exp-tests`、`heredoc`、`intl`、`redir`、`test`。
+### 6.2 剩余 21 组
+- 小修复/中等（5）：`exp-tests`、`heredoc`、`intl`、`redir`、`test`。
 - 大特性（16）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`jobs`、`nameref`、`new-exp`、`posixpipe`、`trap`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
@@ -234,7 +236,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-24，动态描述符与函数打印修复后，Windows 串行测试 425 通过、1 忽略，发布入口 133/133，固定矩阵 871/872，GNU 57/57 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
+- 2026-12-24，复合命令打印修复后，Windows 串行测试 428 通过、1 忽略，发布入口 133/133，固定矩阵 872/873，GNU 58/58 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
 
 ## 9. 接手第一步
 

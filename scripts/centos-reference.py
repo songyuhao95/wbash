@@ -4130,6 +4130,7 @@ def upstream_bash_tests(archive_path):
         "type": ["type.tests", "type.right", *(f"type{index}.sub" for index in range(1, 5))],
         "func": ["func.tests", "func.right", *(f"func{index}.sub" for index in range(1, 5))],
         "vredir": ["run-vredir", "vredir.tests", "vredir.right", *(f"vredir{index}.sub" for index in range(1, 8))],
+        "cprint": ["run-cprint", "cprint.tests", "cprint.right"],
         "appendop": ["appendop.tests", "appendop.right", "appendop1.sub", "appendop2.sub"],
         "arith": [
             "arith.tests",

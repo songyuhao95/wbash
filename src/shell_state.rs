@@ -5509,6 +5509,15 @@ pub(crate) fn write_function_definition(
             crate::type_builtin::normalize_function_redirects(&function.redirects)
         )
     };
+    if !body.contains("<<")
+        && function_statements(body).is_none()
+        && !(crate::shell::is_complete_subshell(body) && !function.redirects.is_empty())
+        && let Some(printed) = crate::function_print::body(body)
+    {
+        writeln!(output, "{name} () \n{{ ")?;
+        writeln!(output, "{printed}")?;
+        return writeln!(output, "}}{suffix}");
+    }
     if body.contains("<<") || function_statements(body).is_none() {
         writeln!(output, "{name} () ")?;
         writeln!(output, "{{ ")?;
