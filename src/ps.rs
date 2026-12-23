@@ -36,15 +36,15 @@ struct Options {
 pub(crate) struct Process {
     pub(crate) pid: u32,
     pub(crate) ppid: u32,
-    threads: u32,
+    pub(crate) threads: u32,
     pub(crate) session: u32,
-    priority: i32,
+    pub(crate) priority: i32,
     pub(crate) comm: String,
-    command: String,
+    pub(crate) command: String,
     pub(crate) created: u64,
-    cpu_ticks: u64,
-    rss: u64,
-    vsz: u64,
+    pub(crate) cpu_ticks: u64,
+    pub(crate) rss: u64,
+    pub(crate) vsz: u64,
 }
 
 pub fn ps(

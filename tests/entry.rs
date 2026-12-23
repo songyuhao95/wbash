@@ -43,6 +43,39 @@ impl Drop for TestDirectory {
 
 #[test]
 #[cfg(windows)]
+fn public_top_samples_processes_in_batch_mode() {
+    let directory = TestDirectory::new();
+    let top = directory.entry("top");
+    let pid = std::process::id().to_string();
+    let result = Command::new(&top)
+        .args(["-b", "-n", "2", "-d", "0.1", "-p", &pid, "-o", "PID"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(text.matches("%Cpu(s):").count(), 2);
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.split_whitespace().next() == Some(&pid))
+            .count(),
+        2
+    );
+    let shell = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "top -b -n 1 -p \"$1\"", "wbash", &pid])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(shell.status.code(), Some(0), "{shell:?}");
+    assert!(String::from_utf8_lossy(&shell.stdout).contains(&pid));
+    let fields = Command::new(&top).arg("-O").output().unwrap();
+    assert!(String::from_utf8_lossy(&fields.stdout).contains("%CPU"));
+    let invalid = Command::new(&top).args(["-o", "unknown"]).output().unwrap();
+    assert_eq!(invalid.status.code(), Some(2), "{invalid:?}");
+}
+
+#[test]
+#[cfg(windows)]
 fn public_nohup_preserves_status_and_survives_shell_exit() {
     let directory = TestDirectory::new();
     let nohup = directory.entry("nohup");

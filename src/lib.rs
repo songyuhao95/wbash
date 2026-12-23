@@ -52,6 +52,8 @@ mod storage;
 mod strings;
 mod tar;
 mod text;
+#[cfg(windows)]
+mod top;
 mod tree;
 mod type_builtin;
 mod upstream;
@@ -712,6 +714,8 @@ fn builtin(command: &str) -> Option<Utility> {
         "watch" => Some(watch::watch),
         #[cfg(windows)]
         "nohup" => Some(nohup::nohup),
+        #[cfg(windows)]
+        "top" => Some(top::top),
         #[cfg(windows)]
         "id" => Some(windows_identity::id),
         #[cfg(windows)]

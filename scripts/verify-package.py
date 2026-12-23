@@ -129,6 +129,7 @@ CASES = {
     "tac": ([], b"one\ntwo\n"),
     "tar": (["-tf", "sample.tar"], b""),
     "timeout": (["5", "cmd.exe", "/d", "/c", "exit", "0"], b""),
+    "top": (["--help"], b""),
     "tree": (["-L", "1", "tree"], b""),
     "truncate": (["-s", "2", "rows"], b""),
     "uname": (["-s"], b""),
@@ -651,7 +652,7 @@ printf 'parent:<%s>\n' "$SOURCED"'''],
                 assert help_shell.returncode == help_standalone.returncode == 0, (help_shell, help_standalone)
                 assert help_shell.stderr == help_standalone.stderr == b"", (help_shell, help_standalone)
                 assert help_shell.stdout == help_standalone.stdout and b"Usage:" in help_shell.stdout and b"--help" in help_shell.stdout, help_shell
-            if name in ("pgrep", "pkill", "ssh", "scp", "watch", "nohup"):
+            if name in ("pgrep", "pkill", "ssh", "scp", "watch", "nohup", "top"):
                 assert shell.stdout == standalone.stdout and b"Usage:" in shell.stdout and b"--help" in shell.stdout, (shell, standalone)
             if name == "mktemp":
                 for result, path in ((shell, shell_dir), (standalone, standalone_dir)):
