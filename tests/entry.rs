@@ -659,6 +659,76 @@ fn shell_builtin_help_uses_command_resolution_and_redirects() {
 }
 
 #[test]
+fn programmable_completion_specs_and_generators_share_shell_state() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"complete -W 'start stop status' -P pre- -S : tool
+complete -p tool
+compgen -W 'start stop status' -X '&op*' -P '[' -S ']' -- st
+compopt -o nospace tool
+compopt tool
+complete -r tool
+complete -p tool 2>/dev/null || printf 'removed\n'
+suggest() { COMPREPLY=("$2-one" "$2-two"); }
+compgen -F suggest -- value
+compgen -W 'one two' missing || printf 'no-match\n'"#,
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"complete -W 'start stop status' -P 'pre-' -S ':' tool\n[start]\n[status]\ncompopt -o nospace tool\nremoved\nvalue-one\nvalue-two\nno-match\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn programmable_completion_validates_options_and_preserves_pipeline_isolation() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "complete -W 'one two' tool; complete -r tool | cat; complete -p tool; compgen -W 'one two' -- t | cat; compgen -A invalid 2>/dev/null || printf 'invalid:%s\\n' \"$?\"",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"complete -W 'one two' tool\ntwo\ninvalid:2\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn programmable_completion_expands_words_and_runs_command_generators() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"items='red blue'
+compgen -W '$items {one,two} "two words"' -- ''
+generator() { printf 'from:%s\n' "$2"; }
+compgen -C generator -- word
+compgen -A function -- marker
+marker() { :; }
+compgen -A function -- marker
+complete -W words 2>/dev/null || printf 'missing:%s\n' "$?""#,
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"red\nblue\none\ntwo\ntwo words\nfrom:word\nmarker\nmissing:2\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn public_command_string_keeps_stdin_and_returns_the_command_status() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args(["-c", "cat; exit 23"])

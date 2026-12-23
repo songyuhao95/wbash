@@ -382,6 +382,10 @@ pub struct ShellState {
     #[serde(default)]
     pub(crate) functions: HashMap<String, String>,
     #[serde(default)]
+    pub(crate) completion_specs: BTreeMap<String, crate::completion::CompletionSpec>,
+    #[serde(default)]
+    pub(crate) active_completion: Option<BTreeSet<String>>,
+    #[serde(default)]
     pub(crate) function_lines: HashMap<String, usize>,
     #[serde(default)]
     pub(crate) getopts_states: BTreeMap<usize, (usize, usize)>,
@@ -800,6 +804,9 @@ pub fn has_session_builtin(program: &str) -> bool {
     matches!(
         program,
         "alias"
+            | "complete"
+            | "compgen"
+            | "compopt"
             | "cd"
             | "declare"
             | "export"
@@ -839,23 +846,81 @@ pub fn session_builtin_required(program: &str, arguments: &[OsString]) -> bool {
 }
 
 impl ShellState {
-    #[cfg(windows)]
     pub(crate) fn completion_names(&self) -> (Vec<String>, Vec<String>) {
         let mut commands: Vec<_> = include_str!("commands.txt")
             .split_whitespace()
             .map(str::to_owned)
             .collect();
-        commands.extend("alias unalias declare export let read readonly set shift unset hash history getopts mapfile readarray local type trap kill shopt jobs fg bg wait typeset builtin break command continue eval exit exec return source test true false".split_whitespace().map(str::to_owned));
+        commands.extend("alias unalias declare export let read readonly set shift unset hash history getopts mapfile readarray local type trap kill shopt jobs fg bg wait typeset builtin break command continue eval exit exec return source test true false complete compgen compopt . [ :".split_whitespace().map(str::to_owned));
         commands.extend(self.aliases.newest_first().map(|(name, _)| name.to_owned()));
         commands.extend(self.functions.keys().cloned());
-        let variables = self
+        let mut variables: Vec<_> = self
             .bindings
             .global
             .keys()
             .chain(self.bindings.locals.iter().flat_map(|scope| scope.keys()))
             .cloned()
             .collect();
+        variables.extend(std::env::vars_os().filter_map(|(name, _)| {
+            name.into_string()
+                .ok()
+                .filter(|name| valid_variable_name(name))
+        }));
+        variables.sort();
+        variables.dedup();
         (commands, variables)
+    }
+
+    pub(crate) fn completion_action(&self, action: &str) -> Vec<String> {
+        let (commands, variables) = self.completion_names();
+        match action {
+            "alias" => self.aliases.newest_first().map(|(name, _)| name.to_owned()).collect(),
+            "function" => self.functions.keys().cloned().collect(),
+            "variable" => variables,
+            "arrayvar" | "export" => variables.into_iter().filter(|name| {
+                self.binding(name).is_some_and(|binding| {
+                    if action == "arrayvar" {
+                        binding.indexed.is_some() || binding.associative.is_some()
+                    } else {
+                        binding.exported
+                    }
+                })
+            }).collect(),
+            "builtin" | "enabled" => commands.into_iter().filter(|name| crate::type_builtin::is_builtin(name)).collect(),
+            "command" => {
+                let mut result = commands;
+                if let Some(path) = self.variable("PATH") {
+                    for directory in std::env::split_paths(&path) {
+                        let Ok(entries) = std::fs::read_dir(directory) else {
+                            continue;
+                        };
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if path.extension().and_then(|extension| extension.to_str())
+                                .is_some_and(|extension| ["exe", "com", "cmd", "bat"].iter().any(|value| extension.eq_ignore_ascii_case(value)))
+                                && let Some(name) = path.file_stem().and_then(|name| name.to_str())
+                            {
+                                result.push(name.to_owned());
+                            }
+                        }
+                    }
+                }
+                result
+            }
+            "keyword" => "if then else elif fi case esac while until for do done in function select time coproc ! [[ ]] { }".split_whitespace().map(str::to_owned).collect(),
+            "setopt" => SET_OPTIONS.iter().map(|(name, _)| (*name).to_owned()).collect(),
+            "shopt" => SHOPT_OPTIONS.iter().map(|(name, _)| (*name).to_owned()).collect(),
+            "signal" => SIGNALS.iter().map(|(name, _)| (*name).to_owned()).collect(),
+            "job" | "running" | "stopped" => self.background_jobs.iter()
+                .filter(|job| action == "job" || job.stop_signal.is_some() == (action == "stopped"))
+                .map(|job| format!("%{}", job.id)).collect(),
+            "helptopic" => include_str!("help_zh.txt").lines()
+                .filter_map(|line| line.split('\t').next())
+                .flat_map(str::split_whitespace).map(str::to_owned).collect(),
+            "user" => self.variable("USERNAME").map(|value| value.to_string_lossy().into_owned()).into_iter().collect(),
+            "hostname" => self.variable("COMPUTERNAME").map(|value| value.to_string_lossy().into_owned()).into_iter().collect(),
+            _ => Vec::new(),
+        }
     }
 
     fn scope_bindings(&self, scope: VariableScope) -> &HashMap<String, VariableBinding> {
@@ -927,6 +992,13 @@ impl ShellState {
 
     pub(crate) fn enter_function(&mut self) {
         self.bindings.locals.push(HashMap::new());
+    }
+
+    pub(crate) fn completion_local(&mut self, name: &str, value: Option<String>) {
+        let scope = VariableScope(self.bindings.locals.len());
+        let binding = self.binding_mut_at(scope, name);
+        binding.scalar = value;
+        binding.declared = true;
     }
 
     pub(crate) fn in_function(&self) -> bool {
@@ -1887,6 +1959,16 @@ impl ShellState {
             "getopts" => self.getopts(arguments, location, errors),
             "printf" => self.printf_builtin(arguments, input, output, errors, location),
             "history" => self.history.execute(arguments, output, errors),
+            "complete" => {
+                crate::completion::complete(&mut self.completion_specs, arguments, output, errors)
+            }
+            "compopt" => crate::completion::compopt(
+                &mut self.completion_specs,
+                &mut self.active_completion,
+                arguments,
+                output,
+                errors,
+            ),
             "type" => {
                 let disabled;
                 let aliases = if self.shopt_enabled("expand_aliases") {

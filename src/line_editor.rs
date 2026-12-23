@@ -27,7 +27,12 @@ struct Completion {
 }
 
 impl Completion {
-    fn complete(&self, line: &str, cursor: usize) -> (usize, Vec<String>) {
+    fn complete(
+        &self,
+        line: &str,
+        cursor: usize,
+        state: &mut ShellState,
+    ) -> (usize, Vec<String>, bool) {
         let (start, command) = word_start(&line[..cursor]);
         let raw = &line[start..cursor];
         if let Some(prefix) = raw.strip_prefix('$') {
@@ -48,9 +53,35 @@ impl Completion {
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            return (start, candidates);
+            return (start, candidates, false);
         }
         let (quote, prefix) = unquote(raw);
+        let words = completion_words(&line[..cursor]);
+        if let Some((matches, options)) =
+            crate::pipeline::complete_line(state, line, cursor, &words)
+            && (!matches.is_empty()
+                || !options.contains("default") && !options.contains("bashdefault"))
+        {
+            let mut candidates: Vec<_> = matches
+                .into_iter()
+                .map(|mut candidate| {
+                    let directory = options.contains("filenames")
+                        && crate::files::windows_path(std::ffi::OsStr::new(&candidate)).is_dir();
+                    if directory && !candidate.ends_with('/') {
+                        candidate.push('/');
+                    }
+                    if options.contains("noquote") {
+                        candidate
+                    } else {
+                        escape(&candidate, quote, directory)
+                    }
+                })
+                .collect();
+            if !options.contains("nosort") {
+                candidates.sort();
+            }
+            return (start, candidates, options.contains("nospace"));
+        }
         let mut candidates = BTreeSet::new();
         if command && !prefix.contains(['/', '\\']) && !prefix.contains(':') {
             let lower = prefix.to_lowercase();
@@ -118,8 +149,41 @@ impl Completion {
                 }
             }
         }
-        (start, candidates.into_iter().collect())
+        (start, candidates.into_iter().collect(), false)
     }
+}
+
+fn completion_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut start = None;
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, character) in line.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if character == '\\' && quote != Some('\'') {
+            start.get_or_insert(index);
+            escaped = true;
+        } else if let Some(delimiter) = quote {
+            if character == delimiter {
+                quote = None;
+            }
+        } else if matches!(character, '\'' | '"') {
+            start.get_or_insert(index);
+            quote = Some(character);
+        } else if matches!(character, ';' | '|' | '&' | '\n') {
+            words.clear();
+            start = None;
+        } else if character.is_whitespace() {
+            if let Some(begin) = start.take() {
+                words.push(unquote(&line[begin..index]).1);
+            }
+        } else {
+            start.get_or_insert(index);
+        }
+    }
+    words.push(start.map_or_else(String::new, |begin| unquote(&line[begin..]).1));
+    words
 }
 
 fn word_start(line: &str) -> (usize, bool) {
@@ -409,7 +473,7 @@ impl LineEditor {
         })
     }
 
-    pub(crate) fn read(&mut self, state: &ShellState) -> io::Result<Option<String>> {
+    pub(crate) fn read(&mut self, state: &mut ShellState) -> io::Result<Option<String>> {
         let input = self.input.as_raw_handle();
         let output = self.output.as_raw_handle();
         let _mode = InputMode::new(input)?;
@@ -592,7 +656,7 @@ impl LineEditor {
                     continue;
                 }
                 (VK_TAB, _) => {
-                    let (start, candidates) = completion.complete(&line, cursor);
+                    let (start, candidates, nospace) = completion.complete(&line, cursor, state);
                     if !candidates.is_empty() {
                         let replacement = if candidates.len() == 1 {
                             candidates[0].clone()
@@ -602,6 +666,7 @@ impl LineEditor {
                         if replacement.len() > cursor - start || candidates.len() == 1 {
                             let mut replacement = replacement;
                             if candidates.len() == 1
+                                && !nospace
                                 && !replacement.ends_with('/')
                                 && cursor == line.len()
                             {

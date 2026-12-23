@@ -16,12 +16,12 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录受控作业停止与恢复更新后的验收结果。
+本表记录可编程补全初步接入后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **398 通过 / 0 失败**，1 项原有测试忽略 |
+| Windows x64 release 串行测试 | **402 通过 / 0 失败**，1 项原有测试忽略 |
 | 固定 CentOS 全量差分矩阵 | **865 / 866 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **51 组已登记，全部通过，剩余 28 组** |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `92f0810d64455886f628d6b63d5cc445c8adbb9d815bd06401885dcd83dcdd94` |
+| 最后一次发布包 SHA-256 | `81ca43d202656ada140b7dc55d904a9e265c9570625fa30a8638dae5e0724caf` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -183,7 +183,8 @@ python .\scripts\centos-reference.py `
 
 - **命令帮助**通过 `命令 --help` 显示中文用途、常用选项和示例。133 个发布入口与现有 Shell 内建共用帮助目录，发布校验逐一比较 Shell 和独立入口的输出。同名函数仍优先执行。各命令的其他选项和平台限制以实现为准。
 
-- **Windows 行编辑**使用原生控制台输入事件和屏幕缓冲区，支持 Tab 补全命令、变量、Unicode 文件与目录，支持上下键浏览历史和 Ctrl+R 反向搜索。常用编辑键包括 Home、End、方向键和 Ctrl+A/E/B/F/U/K/W。Ctrl+C 取消当前输入，空行 Ctrl+D 退出。多行命令和 here-document 使用次级提示符。Windows Terminal 启动失败时回退到原生控制台。Tab 连按可列出多个候选项。补全使用当前 Shell 的别名、函数、变量和 PATH，命令清单与打包共用。完整 Bash 可编程补全仍待实现。
+- **Windows 行编辑**使用原生控制台输入事件和屏幕缓冲区，支持 Tab 补全命令、变量、Unicode 文件与目录，支持上下键浏览历史和 Ctrl+R 反向搜索。常用编辑键包括 Home、End、方向键和 Ctrl+A/E/B/F/U/K/W。Ctrl+C 取消当前输入，空行 Ctrl+D 退出。多行命令和 here-document 使用次级提示符。Windows Terminal 启动失败时回退到原生控制台。Tab 连按可列出多个候选项。补全使用当前 Shell 的别名、函数、变量和 PATH，命令清单与打包共用。
+- **可编程补全**新增 Shell 内建 `complete`、`compgen`、`compopt`，规则随 Shell 状态传递。支持词表、函数、命令、文件模式、常用动作、过滤及前后缀，支持默认和空行规则。Tab 可调用 Shell 函数，提供 `COMP_LINE`、`COMP_POINT`、`COMP_WORDS`、`COMP_CWORD` 和 `COMPREPLY`，并读取动态 `compopt` 设置。已验证规则隔离、词表展开、命令生成及 ConPTY 补全。用户组、服务、绑定等动作仍受 Windows 数据源与行编辑能力限制，复杂引用和 Bash 补全长尾需继续验证。
 - **`bc`** 支持流式输入、文件、变量赋值、十进制运算、精度控制、平方根和 `-l` 数学函数。指数、精度和部分数学参数设有资源上限。当前仍缺少用户定义函数、数组、循环、条件语句和完整进制转换；`-s/-w/-i` 尚未实现完整 GNU 行为。继续补充语言语义与参考测试。
 - **`jq`** 通过 jaq 编译和执行 JSON 过滤器。支持文件和标准输入、原始输入输出、聚合、常用格式选项、变量绑定、`$ARGS`、`$ENV`、`input/inputs` 和退出状态。GNU jq 与 jaq 的过滤器细节可能有差异，模块搜索等功能仍需补充。
 - **`top`** 支持批处理、刷新次数和间隔、PID 筛选、常用字段排序、命令行显示、空闲过滤及宽度限制。交互支持退出、刷新和排序切换。CPU 使用率根据采样差值计算，首帧使用进程生命周期均值。Windows 不提供完整 Linux 任务状态和 procps 字段。已验证双帧采样、PID 筛选、Shell 入口与无效字段。
@@ -218,7 +219,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-23，受控作业停止与恢复更新后，Windows 串行测试 398/398、发布入口 133/133、固定矩阵 865/866，GNU 51/51 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
+- 2026-12-23，可编程补全接入后，Windows 串行测试 402/402、发布入口 133/133、固定矩阵 865/866，GNU 51/51 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
 
 ## 9. 接手第一步
 

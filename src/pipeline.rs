@@ -605,7 +605,226 @@ pub fn run_session_builtin_worker(
     state: &mut ShellState,
 ) -> i32 {
     let mut session = Session::new(0, state, RunMode::Worker, 0);
+    if program == "compgen" {
+        return run_compgen(arguments, Streams::default(), &mut session);
+    }
     Streams::default().session_builtin(program, arguments, &mut session)
+}
+
+fn completion_matches(
+    spec: &crate::completion::CompletionSpec,
+    word: &str,
+    context: Option<(&str, &str, usize, &[String])>,
+    streams: &Streams,
+    session: &mut Session<'_>,
+) -> (Vec<String>, BTreeSet<String>) {
+    let mut matches = crate::completion::generate(session.state, spec, word);
+    if let Some(words) = &spec.words {
+        let source = format!("({words})");
+        if let Ok(Some(elements)) = shell::array_initializer_words(
+            &source,
+            &crate::aliases::Aliases::default(),
+            session.state.shopt_enabled("extglob"),
+        ) {
+            for (element, _) in elements
+                .into_iter()
+                .flat_map(|element| element.word.expand_array_initializer())
+            {
+                if let Ok(expanded) = session.resolve_word(element, false, &mut None, streams) {
+                    matches.extend(
+                        expanded
+                            .split()
+                            .into_iter()
+                            .map(|field| field.text)
+                            .filter(|candidate| candidate.starts_with(word)),
+                    );
+                }
+            }
+        }
+    }
+    if let Some(pattern) = &spec.glob {
+        let mut pattern = shell::Word::literal(pattern);
+        pattern.wildcards = pattern
+            .text
+            .char_indices()
+            .filter_map(|(index, character)| matches!(character, '*' | '?' | '[').then_some(index))
+            .collect();
+        if let Ok(paths) = glob::expand(
+            pattern,
+            glob::PathnameOptions {
+                locale: session.state.pattern_locale(),
+                case_insensitive: false,
+                nullglob: true,
+                dotglob: false,
+                failglob: false,
+                extglob: session.state.shopt_enabled("extglob"),
+                globstar: session.state.shopt_enabled("globstar"),
+                globignore: Vec::new(),
+            },
+        ) {
+            matches.extend(paths.into_iter().map(|path| {
+                shell_text::from_native(&path)
+                    .to_string_lossy()
+                    .into_owned()
+            }));
+        }
+    }
+    let previous_options = session
+        .state
+        .active_completion
+        .replace(spec.options.clone());
+    session.state.enter_function();
+    for name in [
+        "COMP_LINE",
+        "COMP_POINT",
+        "COMP_CWORD",
+        "COMP_KEY",
+        "COMP_TYPE",
+        "COMPREPLY",
+        "COMP_WORDS",
+    ] {
+        session.state.completion_local(name, None);
+    }
+    let (command, previous) = if let Some((command, line, point, words)) = context {
+        let _ = session.state.assign("COMP_LINE", line);
+        let _ = session
+            .state
+            .assign("COMP_POINT", &line[..point].chars().count().to_string());
+        let _ = session
+            .state
+            .assign("COMP_CWORD", &words.len().saturating_sub(1).to_string());
+        let _ = session.state.assign("COMP_KEY", "9");
+        let _ = session.state.assign("COMP_TYPE", "9");
+        let _ = session
+            .state
+            .assign_array("COMP_WORDS", words.iter().cloned().enumerate().collect());
+        (
+            command,
+            words.iter().rev().nth(1).map_or("", String::as_str),
+        )
+    } else {
+        ("", "")
+    };
+    let _ = session.state.assign_array("COMPREPLY", BTreeMap::new());
+    if let Some(function) = &spec.function {
+        let arguments = [command.into(), word.into(), previous.into()];
+        if session.state.functions.contains_key(function) {
+            if let Ok(streams) = streams.try_clone() {
+                let _ = execute_prepared(
+                    &function.into(),
+                    &arguments,
+                    Vec::new(),
+                    false,
+                    streams,
+                    session,
+                )
+                .wait();
+            }
+        } else {
+            eprintln!("wbash: {function}: completion function not found");
+        }
+        matches.extend(
+            session
+                .state
+                .array_entries("COMPREPLY")
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(_, value)| value.to_string_lossy().into_owned()),
+        );
+    }
+    if let Some(command_spec) = &spec.command {
+        let scope = session.state.declaration_scope(false);
+        for name in ["COMP_LINE", "COMP_POINT", "COMP_KEY", "COMP_TYPE"] {
+            session.state.set_export_attribute(scope, name, true);
+        }
+        let source = format!(
+            "{command_spec} {} {} {}",
+            crate::shell::quote_reusable(command),
+            crate::shell::quote_reusable(word),
+            crate::shell::quote_reusable(previous)
+        );
+        if let Ok((output, _)) = session.substitute(&source, streams, session.status) {
+            matches.extend(output.lines().map(str::to_owned));
+        }
+    }
+    session.state.leave_function();
+    let options = session.state.active_completion.take().unwrap_or_default();
+    session.state.active_completion = previous_options;
+    if options.contains("plusdirs") || options.contains("dirnames") && matches.is_empty() {
+        matches.extend(crate::completion::file_matches(word, true));
+    }
+    (crate::completion::finish(spec, matches, word), options)
+}
+
+fn run_compgen(arguments: &[OsString], streams: Streams, session: &mut Session<'_>) -> i32 {
+    let mut errors = Vec::new();
+    let parsed = match crate::completion::parse("compgen", arguments, &mut errors) {
+        Ok(parsed) => parsed,
+        Err(status) => {
+            return streams.utility(
+                |_, _, _, output| {
+                    let _ = output.write_all(&errors);
+                    status
+                },
+                &[],
+            );
+        }
+    };
+    if parsed.names.len() > 1 {
+        return streams.utility(
+            |_, _, _, errors| {
+                let _ = writeln!(errors, "compgen: too many arguments");
+                2
+            },
+            &[],
+        );
+    }
+    if arguments.is_empty() {
+        return 0;
+    }
+    if !arguments[0].to_string_lossy().starts_with('-') {
+        return 0;
+    }
+    let word = parsed.names.first().map_or("", String::as_str);
+    let (matches, _) = completion_matches(&parsed.spec, word, None, &streams, session);
+    streams.utility(
+        |_, _, output, _| {
+            for candidate in &matches {
+                if writeln!(output, "{candidate}").is_err() {
+                    return 1;
+                }
+            }
+            i32::from(matches.is_empty())
+        },
+        &[],
+    )
+}
+
+#[cfg(windows)]
+pub(crate) fn complete_line(
+    state: &mut ShellState,
+    line: &str,
+    cursor: usize,
+    words: &[String],
+) -> Option<(Vec<String>, BTreeSet<String>)> {
+    let command = if words.len() > 1 {
+        words.first().map(String::as_str)
+    } else if line[..cursor].trim().is_empty() {
+        None
+    } else {
+        return None;
+    };
+    let spec = crate::completion::lookup(&state.completion_specs, command)?.clone();
+    let mut session = Session::new(0, state, RunMode::Interactive, 0);
+    let word = words.last().map_or("", String::as_str);
+    let context = (command.unwrap_or(""), line, cursor, words);
+    Some(completion_matches(
+        &spec,
+        word,
+        Some(context),
+        &Streams::default(),
+        &mut session,
+    ))
 }
 
 enum StageResult {
@@ -4598,6 +4817,9 @@ fn execute_prepared(
         session.state.invocation.arguments = previous_arguments;
         session.positionals_set = positionals_set;
         return StageResult::Status(status);
+    }
+    if program == "compgen" && !in_pipeline {
+        return StageResult::Status(run_compgen(arguments, streams, session));
     }
     if let Some(program @ ("mapfile" | "readarray")) = program.to_str() {
         return run_mapfile(program, arguments, &mut streams, session);

@@ -203,7 +203,7 @@ fn show(
     Ok(found)
 }
 
-fn is_builtin(name: &str) -> bool {
+pub(crate) fn is_builtin(name: &str) -> bool {
     has_session_builtin(name)
         || matches!(
             name,

@@ -6,6 +6,7 @@ mod children;
 mod clear;
 mod cmp;
 mod command_cache;
+mod completion;
 mod compression;
 mod cpio;
 mod diff;

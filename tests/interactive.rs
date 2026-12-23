@@ -277,6 +277,20 @@ fn line_editor_completes_unicode_paths_commands_and_variables() {
 }
 
 #[test]
+fn line_editor_runs_completion_functions_with_context_and_options() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("tool() { printf 'arg:<%s>\\n' \"$1\"; }; suggest() { if [[ $COMP_CWORD == 1 ]]; then COMPREPLY=(start); compopt -o nospace; fi; }; complete -F suggest tool\r");
+    shell.expect("wbash$");
+    shell.send("tool sta\tED\r");
+    shell.expect("arg:<startED>");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn line_editor_searches_history_and_edits_with_shortcuts() {
     let directory = tempfile::tempdir().unwrap();
     let history = directory.path().join("history");
