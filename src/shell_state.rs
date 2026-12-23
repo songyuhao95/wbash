@@ -1357,10 +1357,11 @@ impl ShellState {
         if self.exported_functions.contains(name)
             && let Some(body) = self.functions.get(name)
         {
-            let definition = if crate::shell::is_complete_subshell(&body.body) {
-                body.body.clone()
+            let exported_body = crate::type_builtin::normalize_function_for_export(&body.body);
+            let definition = if crate::shell::is_complete_subshell(&exported_body) {
+                exported_body
             } else {
-                format!("{{\n{}\n}}", body.body)
+                format!("{{\n{exported_body}\n}}")
             };
             let suffix = if body.redirects.is_empty() {
                 String::new()

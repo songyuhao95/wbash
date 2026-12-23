@@ -4209,6 +4209,37 @@ fn compound_function_redirects_print_on_the_correct_command() {
 }
 
 #[test]
+fn heredoc_after_compound_closer_runs_inside_the_compound() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "(cat <<EOF; )\ninside\nEOF\nprintf 'after\\n'\nf() { cat <<EOF; }\nfunction body\nEOF\nf\n",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"inside\nafter\nfunction body\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn heredoc_continuations_preserve_quoted_and_unquoted_lines() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "cat << EO\\\nF\njoined \\\nline\nEO\\\nF\ncat << 'EOF'\nquoted \\\nline\nEOF\ncat <<-END\n\tfirst\\\n\tsecond\n\tEND\n",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"joined line\nquoted \\\nline\nfirstsecond\n"
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn function_heredocs_keep_braces_and_round_trip_through_declare() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

@@ -4149,6 +4149,7 @@ def upstream_bash_tests(archive_path):
         "func": ["func.tests", "func.right", *(f"func{index}.sub" for index in range(1, 5))],
         "vredir": ["run-vredir", "vredir.tests", "vredir.right", *(f"vredir{index}.sub" for index in range(1, 8))],
         "cprint": ["run-cprint", "cprint.tests", "cprint.right"],
+        "heredoc": ["run-heredoc", "heredoc.tests", "heredoc.right", "heredoc1.sub", "heredoc2.sub", "heredoc3.sub"],
         "appendop": ["appendop.tests", "appendop.right", "appendop1.sub", "appendop2.sub"],
         "arith": [
             "arith.tests",
@@ -4715,6 +4716,18 @@ zecho() {
     windows_type_files["type.tests"] = windows_type_files["type.tests"].replace(
         b"/bin/sh", b'"$WBASH_TYPE_SHELL"'
     )
+    windows_heredoc_files = dict(fixtures["heredoc"])
+    windows_heredoc_files["heredoc.tests"] = windows_heredoc_files["heredoc.tests"].replace(
+        b"/tmp/bash-zzz", b"./bash-zzz"
+    )
+    windows_heredoc_files["heredoc.tests"] = windows_heredoc_files["heredoc.tests"].replace(
+        b"${THIS_SH} -c", b'"$WBASH_HEREDOC_EXEC" -c'
+    )
+    windows_heredoc_files["heredoc3.sub"] = windows_heredoc_files["heredoc3.sub"].replace(
+        b"touch 'x*x'", b"touch x-star-x"
+    ).replace(
+        b"rm 'x*x'", b"rm x-star-x"
+    )
     windows_assoc_files = dict(fixtures["assoc"])
     windows_assoc_files["assoc-helper"] = array_helper
     windows_assoc_files["assoc.tests"] = windows_assoc_files["assoc.tests"].replace(
@@ -4775,6 +4788,7 @@ zecho() {
                 "THIS_SH": "bash", "BASH_TSTOUT": f"{group}.output",
                 **({"WBASH_TYPE_EXEC": "/bin/bash"} if group == "type" else {}),
                 **({"TMPDIR": "."} if group in ("lastpipe", "set-e", "set-x") else {}),
+                **({"TMPDIR": "."} if group == "heredoc" else {}),
                 **({"BASH_ENV": "./array-helper"} if group == "array" else {}),
                 **({"BASH_ENV": "./assoc-helper"} if group == "assoc" else {}),
                 **({"BASH_ENV": "./gnu-helper"} if group in helper_groups else {}),
@@ -4804,12 +4818,15 @@ zecho() {
                 else windows_glob_test_files if group == "glob-test"
                 else windows_printf_files if group == "printf"
                 else windows_type_files if group == "type"
+                else windows_heredoc_files if group == "heredoc"
                 else windows_lastpipe_files if group == "lastpipe"
                 else None
             ),
             windows_environment={
                 "THIS_SH": "wbash", "BASH_TSTOUT": f"{group}.output",
                 **({"TMPDIR": "."} if group == "func" else {}),
+                **({"TMPDIR": "."} if group == "heredoc" else {}),
+                **({"WBASH_HEREDOC_EXEC": "{package}/wbash.exe"} if group == "heredoc" else {}),
                 **({"TMPDIR": "."} if group == "vredir" else {}),
                 **({
                     "BASH_ENV": "./array-helper", "TMPDIR": "{cwd_posix}/array-tmp",

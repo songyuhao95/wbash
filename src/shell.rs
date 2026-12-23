@@ -2189,11 +2189,21 @@ pub fn next_script_input(
                     .map(|tokens| (tokens, prepared.documents))
             })
             .and_then(|(tokens, documents)| {
-                let tokens = attach_here_documents(tokens, documents)?;
-                let tokens = restore_compound_bodies(tokens, &original, aliases, extglob)?;
+                let tokens = attach_here_documents(tokens, &documents)?;
+                let tokens = restore_compound_bodies(tokens, &original, aliases, extglob, &documents)?;
                 complete_line = matches!(tokens.last(), Some(Token::LineBreak(position)) if position + 1 == source.len());
                 parse_tokens(&original, tokens, true, aliases, extglob)
             });
+        let commands = if end >= remaining.len() && truncated {
+            match &commands {
+                Ok(commands) if contains_subshell_command(commands) => {
+                    Err("expected here-document terminator")
+                }
+                _ => commands,
+            }
+        } else {
+            commands
+        };
         if end < remaining.len()
             && (truncated
                 || match commands {
@@ -2207,6 +2217,79 @@ pub fn next_script_input(
         return Some(commands.map_err(script_error));
     }
     unreachable!()
+}
+
+fn background_source_with_here_documents(
+    source: &str,
+    start: usize,
+    operator_start: usize,
+) -> String {
+    let header = source[start..operator_start].trim_end();
+    let mut documents = Vec::new();
+    let mut index = 0usize;
+    while index < header.len() {
+        if header[index..].starts_with("<<<") {
+            index += 3;
+            continue;
+        }
+        if header[index..].starts_with("<<") {
+            let (delimiter, strip_tabs, end) = heredoc_delimiter(header, index + 2);
+            if !delimiter.is_empty() {
+                documents.push((delimiter, strip_tabs));
+                index = end;
+                continue;
+            }
+        }
+        index += header[index..].chars().next().unwrap().len_utf8();
+    }
+    if documents.is_empty() {
+        return header.to_owned();
+    }
+    let Some(offset) = source[operator_start..].find('\n') else {
+        return header.to_owned();
+    };
+    let mut cursor = operator_start + offset + 1;
+    let body_start = cursor;
+    for (delimiter, strip_tabs) in documents {
+        while cursor < source.len() {
+            let line_end = source[cursor..]
+                .find('\n')
+                .map_or(source.len(), |offset| cursor + offset);
+            let line = &source[cursor..line_end];
+            let comparison = if strip_tabs {
+                line.trim_start_matches('\t')
+            } else {
+                line
+            };
+            cursor = if line_end < source.len() {
+                line_end + 1
+            } else {
+                source.len()
+            };
+            if comparison == delimiter {
+                break;
+            }
+        }
+    }
+    let mut result = header.to_owned();
+    if cursor > body_start {
+        result.push('\n');
+        result.push_str(&source[body_start..cursor]);
+    }
+    result
+}
+
+fn contains_subshell_command(commands: &[Pipeline]) -> bool {
+    commands.iter().any(|pipeline| {
+        pipeline
+            .stages
+            .iter()
+            .any(|stage| match stage.compound.as_ref() {
+                Some(CompoundCommand::Subshell { .. }) => true,
+                Some(CompoundCommand::Group(commands)) => contains_subshell_command(commands),
+                _ => false,
+            })
+    })
 }
 
 /// One step of incremental script parsing, as used when the shell reads its
@@ -2246,8 +2329,8 @@ pub fn next_script_input_incremental(
                     .map(|tokens| (tokens, prepared.documents))
             })
             .and_then(|(tokens, documents)| {
-                let tokens = attach_here_documents(tokens, documents)?;
-                let tokens = restore_compound_bodies(tokens, &original, aliases, extglob)?;
+                let tokens = attach_here_documents(tokens, &documents)?;
+                let tokens = restore_compound_bodies(tokens, &original, aliases, extglob, &documents)?;
                 complete_line = matches!(tokens.last(), Some(Token::LineBreak(position)) if position + 1 == source.len());
                 parse_tokens(&original, tokens, true, aliases, extglob)
             });
@@ -2345,9 +2428,9 @@ fn parse(
     let allow_newlines = allow_newlines || !prepared.documents.is_empty();
     let tokens = attach_here_documents(
         tokenize_with_original(&mut source, &mut original, aliases, extglob)?,
-        prepared.documents,
+        &prepared.documents,
     )?;
-    let tokens = restore_compound_bodies(tokens, &original, aliases, extglob)?;
+    let tokens = restore_compound_bodies(tokens, &original, aliases, extglob, &prepared.documents)?;
     parse_tokens(&original, tokens, allow_newlines, aliases, extglob).map_err(script_error)
 }
 
@@ -2356,6 +2439,7 @@ fn restore_compound_bodies(
     original: &str,
     aliases: &Aliases,
     extglob: bool,
+    documents: &[HereDocument],
 ) -> Result<Vec<Token>, &'static str> {
     tokens
         .into_iter()
@@ -2391,6 +2475,7 @@ fn restore_compound_bodies(
                     None => definition,
                 }
                 .to_owned();
+                let body = restore_deferred_documents(body, original, start, end, documents);
                 parse(&body, true, aliases, extglob)?;
                 Ok(Token::FunctionDefinition {
                     name,
@@ -2404,6 +2489,8 @@ fn restore_compound_bodies(
                     .get(start + 1..start + 1 + body.len())
                     .ok_or("invalid subshell command")?
                     .to_owned();
+                let end = start + body.len() + 2;
+                let body = restore_deferred_documents(body, original, start, end, documents);
                 Ok(Token::Subshell { body, start })
             }
             Token::BraceGroup { start, end, .. } => {
@@ -2412,6 +2499,7 @@ fn restore_compound_bodies(
                     .ok_or("invalid brace group")?
                     .trim()
                     .to_owned();
+                let body = restore_deferred_documents(body, original, start, end, documents);
                 Ok(Token::BraceGroup { body, start, end })
             }
             Token::Coproc {
@@ -2438,9 +2526,147 @@ fn restore_compound_bodies(
         .collect()
 }
 
+fn restore_deferred_documents(
+    mut body: String,
+    source: &str,
+    start: usize,
+    end: usize,
+    documents: &[HereDocument],
+) -> String {
+    for document in documents
+        .iter()
+        .filter(|document| (start..end).contains(&document.position) && document.raw_start >= end)
+    {
+        if !body.ends_with('\n') {
+            body.push('\n');
+        }
+        if let Some(raw) = source.get(document.raw_start..document.raw_end) {
+            body.push_str(raw);
+        }
+    }
+    body
+}
+
 struct PreparedHereDocuments {
-    documents: Vec<(String, bool, usize)>,
+    documents: Vec<HereDocument>,
     truncated: bool,
+}
+
+struct HereDocument {
+    body: String,
+    expand: bool,
+    position: usize,
+    raw_start: usize,
+    raw_end: usize,
+}
+
+fn here_header_end(source: &str, start: usize) -> usize {
+    let bytes = source.as_bytes();
+    let mut index = start;
+    let mut quote = None;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' if quote != Some(b'\'') && index + 1 < bytes.len() => index += 2,
+            b'\n' => return index,
+            b'\'' | b'"' if quote == Some(bytes[index]) => {
+                quote = None;
+                index += 1;
+            }
+            b'\'' | b'"' if quote.is_none() => {
+                quote = Some(bytes[index]);
+                index += 1;
+            }
+            b'#' if quote.is_none()
+                && (index == start || bytes[index - 1].is_ascii_whitespace()) =>
+            {
+                return source[index..]
+                    .find('\n')
+                    .map_or(source.len(), |offset| index + offset);
+            }
+            _ => index += 1,
+        }
+    }
+    source.len()
+}
+
+fn here_document_line(
+    source: &str,
+    start: usize,
+    strip_tabs: bool,
+    expand: bool,
+) -> (String, usize) {
+    let mut current = start;
+    let mut line = String::new();
+    loop {
+        let end = source[current..]
+            .find('\n')
+            .map_or(source.len(), |offset| current + offset);
+        let part = &source[current..end];
+        let part = if strip_tabs {
+            part.trim_start_matches('\t')
+        } else {
+            part
+        };
+        let part = part.strip_suffix('\r').unwrap_or(part);
+        let slashes = part.bytes().rev().take_while(|byte| *byte == b'\\').count();
+        if expand && end < source.len() && slashes % 2 == 1 {
+            line.push_str(&part[..part.len() - 1]);
+            current = end + 1;
+        } else {
+            line.push_str(part);
+            return (line, end);
+        }
+    }
+}
+
+fn here_document_terminator_end(line: &str, delimiter: &str) -> Option<usize> {
+    if line == delimiter || line.strip_prefix(delimiter) == Some(")") {
+        Some(delimiter.len())
+    } else {
+        None
+    }
+}
+
+fn inside_command_substitution(source: &str, end: usize) -> bool {
+    let mut depth = 0usize;
+    let mut quote = Quote::Unquoted;
+    let mut escaped = false;
+    let mut characters = source[..end].chars().peekable();
+    while let Some(character) = characters.next() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if character == '\\' && quote != Quote::Single {
+            escaped = true;
+            continue;
+        }
+        match quote {
+            Quote::Single => {
+                if character == '\'' {
+                    quote = Quote::Unquoted;
+                }
+            }
+            Quote::Double => {
+                if character == '"' {
+                    quote = Quote::Unquoted;
+                }
+            }
+            Quote::Unquoted => {
+                if character == '\'' {
+                    quote = Quote::Single;
+                } else if character == '"' {
+                    quote = Quote::Double;
+                } else if character == '$' && characters.peek() == Some(&'(') {
+                    characters.next();
+                    depth += 1;
+                } else if character == ')' && depth > 0 {
+                    depth -= 1;
+                }
+            }
+        }
+    }
+    depth > 0
 }
 
 fn prepare_here_documents(source: &mut String) -> Result<PreparedHereDocuments, &'static str> {
@@ -2456,9 +2682,7 @@ fn prepare_here_documents(source: &mut String) -> Result<PreparedHereDocuments, 
             }
             continue;
         }
-        let line_end = source[line_start..]
-            .find('\n')
-            .map_or(source.len(), |offset| line_start + offset);
+        let line_end = here_header_end(source, line_start);
         let header = &source[line_start..line_end];
         let mut delimiters = Vec::new();
         let mut quote = None;
@@ -2571,11 +2795,13 @@ fn prepare_here_documents(source: &mut String) -> Result<PreparedHereDocuments, 
                 while cursor < header.len() {
                     let next = header[cursor..].chars().next().unwrap();
                     if next == '\\' && delimiter_quote != Some('\'') {
-                        delimiter_was_quoted = true;
                         cursor += next.len_utf8();
                         if cursor < header.len() {
                             let escaped = header[cursor..].chars().next().unwrap();
-                            delimiter.push(escaped);
+                            if escaped != '\n' {
+                                delimiter_was_quoted = true;
+                                delimiter.push(escaped);
+                            }
                             cursor += escaped.len_utf8();
                         }
                     } else if matches!(next, '\'' | '"') {
@@ -2600,14 +2826,22 @@ fn prepare_here_documents(source: &mut String) -> Result<PreparedHereDocuments, 
                 if delimiter.is_empty() || delimiter_quote.is_some() {
                     return Err("redirection requires a here-document delimiter");
                 }
-                delimiters.push((delimiter, delimiter_was_quoted, strip_tabs));
+                delimiters.push((
+                    delimiter,
+                    delimiter_was_quoted,
+                    strip_tabs,
+                    line_start + index,
+                    source[line_start..line_start + index].contains("$("),
+                ));
                 index = cursor;
                 continue;
             }
             index += character.len_utf8();
         }
         let mut body_start = (line_end < source.len()).then_some(line_end + 1);
-        for (delimiter, delimiter_was_quoted, strip_tabs) in delimiters {
+        for (delimiter, delimiter_was_quoted, strip_tabs, position, allow_closing_parenthesis) in
+            delimiters
+        {
             if truncated {
                 break;
             }
@@ -2619,24 +2853,41 @@ fn prepare_here_documents(source: &mut String) -> Result<PreparedHereDocuments, 
                 if current > source.len() {
                     return Err("expected here-document terminator");
                 }
-                let end = source[current..]
-                    .find('\n')
-                    .map_or(source.len(), |offset| current + offset);
-                let source_line = &source[current..end];
-                let line = if strip_tabs {
-                    source_line.trim_start_matches('\t')
+                let (line, end) =
+                    here_document_line(source, current, strip_tabs, !delimiter_was_quoted);
+                let comparison = line.as_str();
+                let comparison_delimiter = if strip_tabs {
+                    delimiter.trim_start_matches('\t')
                 } else {
-                    source_line
+                    delimiter.as_str()
                 };
-                let comparison = line.strip_suffix('\r').unwrap_or(line);
-                if comparison == delimiter {
+                if let Some(terminator_end) =
+                    here_document_terminator_end(comparison, comparison_delimiter).filter(
+                        |terminator_end| {
+                            *terminator_end == comparison.len() || allow_closing_parenthesis
+                        },
+                    )
+                {
                     let mask_start = body_start.unwrap();
-                    source.replace_range(mask_start..end, &" ".repeat(end - mask_start));
-                    documents.push((body, !delimiter_was_quoted, line_start + index));
+                    let mask_end = if terminator_end == comparison.len() {
+                        end
+                    } else {
+                        source[current..end]
+                            .find(&delimiter)
+                            .map_or(end, |offset| current + offset + delimiter.len())
+                    };
+                    documents.push(HereDocument {
+                        body,
+                        expand: !delimiter_was_quoted,
+                        position,
+                        raw_start: mask_start,
+                        raw_end: (end + 1).min(source.len()),
+                    });
+                    source.replace_range(mask_start..mask_end, &" ".repeat(mask_end - mask_start));
                     body_start = (end < source.len()).then_some(end + 1);
                     break;
                 }
-                body.push_str(line);
+                body.push_str(&line);
                 if end < source.len() {
                     body.push('\n');
                     current = end + 1;
@@ -2644,7 +2895,13 @@ fn prepare_here_documents(source: &mut String) -> Result<PreparedHereDocuments, 
                     let mask_start = body_start.unwrap();
                     let mask_length = source.len().saturating_sub(mask_start);
                     source.replace_range(mask_start..source.len(), &" ".repeat(mask_length));
-                    documents.push((body, !delimiter_was_quoted, line_start + index));
+                    documents.push(HereDocument {
+                        body,
+                        expand: !delimiter_was_quoted,
+                        position,
+                        raw_start: mask_start,
+                        raw_end: source.len(),
+                    });
                     truncated = true;
                     body_start = None;
                     break;
@@ -2674,7 +2931,7 @@ fn prepare_here_documents(source: &mut String) -> Result<PreparedHereDocuments, 
 
 fn attach_here_documents(
     tokens: Vec<Token>,
-    documents: Vec<(String, bool, usize)>,
+    documents: &[HereDocument],
 ) -> Result<Vec<Token>, &'static str> {
     let compound_ranges = tokens
         .iter()
@@ -2686,10 +2943,10 @@ fn attach_here_documents(
             _ => None,
         })
         .collect::<Vec<_>>();
-    let mut documents = documents.into_iter().filter(|(_, _, position)| {
+    let mut documents = documents.iter().filter(|document| {
         !compound_ranges
             .iter()
-            .any(|(start, end)| *position >= *start && *position < *end)
+            .any(|(start, end)| document.position >= *start && document.position < *end)
     });
     let mut tokens = tokens.into_iter();
     let mut result = Vec::new();
@@ -2698,10 +2955,14 @@ fn attach_here_documents(
             if !matches!(tokens.next(), Some(Token::Word(_))) {
                 return Err("redirection requires a here-document delimiter");
             }
-            let (body, expand, _) = documents
+            let document = documents
                 .next()
                 .ok_or("expected here-document terminator")?;
-            result.push(Token::HereDocument(fd, body, expand));
+            result.push(Token::HereDocument(
+                fd,
+                document.body.clone(),
+                document.expand,
+            ));
         } else {
             result.push(token);
         }
@@ -2916,7 +3177,11 @@ fn parse_tokens(
                     input_end: false,
                     inverted: std::mem::replace(&mut inverted, false),
                     background: true,
-                    source: Some(source[pipeline_start..operator.start].trim().to_owned()),
+                    source: Some(background_source_with_here_documents(
+                        source,
+                        pipeline_start,
+                        operator.start,
+                    )),
                 });
                 condition = Condition::Always;
                 stage_start = operator.end;
@@ -4579,6 +4844,7 @@ fn tokenize_in_mode_with_original(
                         if characters.next_if(|(_, next)| *next == '<').is_some() {
                             Token::HereStringStart(fd)
                         } else {
+                            characters.next_if(|(_, next)| *next == '-');
                             Token::HereDocumentStart(fd)
                         }
                     }
@@ -6407,7 +6673,12 @@ fn balanced_parenthesis_end(
                     } else {
                         line
                     };
-                    line.starts_with(delimiter.as_str())
+                    let delimiter = if *strip_tabs {
+                        delimiter.trim_start_matches('\t')
+                    } else {
+                        delimiter.as_str()
+                    };
+                    line.starts_with(delimiter)
                 };
                 if ended {
                     active_heredoc = None;
@@ -6426,7 +6697,12 @@ fn balanced_parenthesis_end(
                     } else {
                         line
                     };
-                    line == delimiter.as_str()
+                    let delimiter = if *strip_tabs {
+                        delimiter.trim_start_matches('\t')
+                    } else {
+                        delimiter.as_str()
+                    };
+                    here_document_terminator_end(line, delimiter).is_some()
                 };
                 if matched {
                     return Ok(position);
@@ -6790,6 +7066,8 @@ fn scan_top_level_warnings(
                     index += 2;
                     continue;
                 }
+                let delimiter_source = source[index + 2..after].replace("\\\n", "");
+                let expand = !delimiter_source.contains(['\\', '\'', '"']);
                 let Some(offset) = source[after..].find('\n') else {
                     warnings.push((header_line, heredoc_warning(header_line, &delimiter)));
                     return;
@@ -6806,16 +7084,20 @@ fn scan_top_level_warnings(
                         index = source.len();
                         break;
                     }
-                    let line_end = source[line_begin..]
-                        .find('\n')
-                        .map_or(source.len(), |offset| line_begin + offset);
-                    let line = &source[line_begin..line_end];
-                    let line = if strip_tabs {
-                        line.trim_start_matches('\t')
+                    let (line, line_end) =
+                        here_document_line(source, line_begin, strip_tabs, expand);
+                    let comparison_delimiter = if strip_tabs {
+                        delimiter.trim_start_matches('\t')
                     } else {
-                        line
+                        delimiter.as_str()
                     };
-                    if line == delimiter {
+                    if here_document_terminator_end(&line, comparison_delimiter)
+                        .filter(|terminator_end| {
+                            *terminator_end == line.len()
+                                || inside_command_substitution(source, line_begin)
+                        })
+                        .is_some()
+                    {
                         terminated = true;
                         index = if line_end < source.len() {
                             line_end + 1
@@ -6824,7 +7106,7 @@ fn scan_top_level_warnings(
                         };
                         break;
                     }
-                    body_lines += 1;
+                    body_lines += source[line_begin..line_end].matches('\n').count() + 1;
                     if line_end >= source.len() {
                         warnings.push((
                             header_line + body_lines,
@@ -6965,7 +7247,12 @@ fn comsub_warnings(
                     } else {
                         line
                     };
-                    if line == delimiter {
+                    let comparison_delimiter = if strip_tabs {
+                        delimiter.trim_start_matches('\t')
+                    } else {
+                        delimiter.as_str()
+                    };
+                    if here_document_terminator_end(line, comparison_delimiter).is_some() {
                         if line_end >= text.len() {
                             let body = &text[body_start..text.len()];
                             let body_lines = body.matches('\n').count()

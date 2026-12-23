@@ -619,8 +619,8 @@ fn function_heredocs(line: &str) -> (String, Vec<(String, bool)>) {
         return (line.to_owned(), delimiters);
     };
     let prefix = line[..first].trim_end();
-    let redirect = &line[first..];
     let (_, _, end) = crate::shell::heredoc_delimiter(line, first + 2);
+    let redirect = &line[first..end];
     let trailing = line[end..].trim_start();
     if delimiters.len() == 1 && trailing.starts_with(">>") {
         return (
@@ -644,7 +644,68 @@ fn function_heredocs(line: &str) -> (String, Vec<(String, bool)>) {
     } else {
         format!("<<{}", redirect[2..].trim_start())
     };
-    (format!("{prefix}  {variable}{redirect}"), delimiters)
+    let trailing = trailing
+        .strip_prefix(">>")
+        .map(|rest| format!(">> {rest}"))
+        .or_else(|| trailing.strip_prefix(">").map(|rest| format!("> {rest}")))
+        .or_else(|| trailing.strip_prefix("<").map(|rest| format!("< {rest}")))
+        .unwrap_or_else(|| trailing.to_owned());
+    let result = if trailing.is_empty() {
+        format!("{prefix}  {variable}{redirect}")
+    } else {
+        format!("{prefix}  {variable}{trailing} {redirect}")
+    };
+    (result, delimiters)
+}
+
+pub(crate) fn normalize_function_for_export(body: &str) -> String {
+    let ends_with_newline = body.ends_with('\n');
+    let mut source_lines = body.lines();
+    let mut lines = Vec::new();
+    while let Some(line) = source_lines.next() {
+        let (_, delimiters) = function_heredocs(line);
+        let line = if let Some(first) = line
+            .find("<<")
+            .filter(|index| !line[*index..].starts_with("<<<"))
+        {
+            let (_, _, end) = crate::shell::heredoc_delimiter(line, first + 2);
+            let trailing = line[end..].trim_start();
+            if trailing.is_empty() {
+                line.to_owned()
+            } else {
+                let prefix = line[..first].trim_end();
+                let redirect = &line[first..end];
+                let trailing = trailing
+                    .strip_prefix(">>")
+                    .map(|rest| format!(">> {rest}"))
+                    .or_else(|| trailing.strip_prefix('>').map(|rest| format!("> {rest}")))
+                    .or_else(|| trailing.strip_prefix('<').map(|rest| format!("< {rest}")))
+                    .unwrap_or_else(|| trailing.to_owned());
+                format!("{prefix} {trailing} {redirect}")
+            }
+        } else {
+            line.to_owned()
+        };
+        lines.push(line);
+        for (delimiter, strip_tabs) in delimiters {
+            for source_line in source_lines.by_ref() {
+                let comparison = if strip_tabs {
+                    source_line.trim_start_matches('\t')
+                } else {
+                    source_line
+                };
+                lines.push(source_line.to_owned());
+                if comparison == delimiter {
+                    break;
+                }
+            }
+        }
+    }
+    let mut result = lines.join("\n");
+    if ends_with_newline {
+        result.push('\n');
+    }
+    result
 }
 
 #[derive(Clone, Copy)]

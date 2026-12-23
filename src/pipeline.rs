@@ -1416,6 +1416,22 @@ fn run_script_inputs(
                 run_sequence_at(commands, session, inherited, Some(first_line));
             }
             Err(error) => {
+                if matches!(
+                    error,
+                    shell::INCOMPLETE_COMPOUND_COMMAND | "expected here-document terminator"
+                ) && session.mode == RunMode::Script
+                {
+                    let name = diagnostic_name(session, source_file);
+                    for (line, message) in shell::heredoc_eof_warnings(unit, first_line) {
+                        streams.diagnostic(format_args!("{name}: line {line}: {message}"));
+                    }
+                    let end_line = first_line + unit.matches('\n').count();
+                    streams.diagnostic(format_args!(
+                        "{name}: line {end_line}: syntax error: unexpected end of file"
+                    ));
+                    session.status = 2;
+                    return;
+                }
                 if error == "unterminated variable expansion" {
                     let name = diagnostic_name(session, source_file);
                     let start_line =
