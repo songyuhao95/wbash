@@ -42,6 +42,52 @@ impl Drop for TestDirectory {
 }
 
 #[test]
+fn public_date_and_env_support_fixed_values_and_child_status() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "date -u -d @0 +%Y-%m-%d; env -i WBASH_TEST=value"])
+        .env("WBASH_MUST_NOT_LEAK", "inherited")
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"1970-01-01\nWBASH_TEST=value\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+
+    let date = directory.entry("date");
+    let invalid = Command::new(&date)
+        .args(["-u", "-d", "not a valid date"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success(), "{invalid:?}");
+    assert!(invalid.stdout.is_empty() && !invalid.stderr.is_empty());
+    let env_command = directory.entry("env");
+    let child = Command::new(&env_command)
+        .args([
+            "-i",
+            "WBASH_TEST=value",
+            env!("CARGO_BIN_EXE_wbash"),
+            "-c",
+            "exit 23",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(child.status.code(), Some(23), "{child:?}");
+    assert!(
+        child.stdout.is_empty() && child.stderr.is_empty(),
+        "{child:?}"
+    );
+
+    for (command, executable) in [("date", date), ("env", env_command)] {
+        let help = Command::new(executable).arg("--help").output().unwrap();
+        assert_eq!(help.status.code(), Some(0), "{help:?}");
+        assert!(help.stderr.is_empty());
+        let help = String::from_utf8(help.stdout).unwrap();
+        assert!(help.contains(command) && help.contains("--help"), "{help}");
+    }
+}
+
+#[test]
 fn public_help_describes_startup_without_executing_a_script() {
     let directory = TestDirectory::new();
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))

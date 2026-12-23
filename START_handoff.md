@@ -1,6 +1,6 @@
 # START_handoff — wbash 项目唯一权威交接文档
 
-> 生成时间：2026-12-22（Asia/Shanghai）  
+> 更新日期：2026-12-23（Asia/Shanghai）
 > 项目根目录：`D:\syh_code\dsh-shell`  
 > 文档地位：本文件是 wbash 唯一的权威项目文档、架构说明、开发规则与交接文档。`README.md` 只是入口指针，不承载状态或验收口径。发现新事实时先更新本文件，再开展下一批工作。
 
@@ -16,20 +16,20 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 Shell 内建命令 `--help` 后的验收结果。
+本表记录 `date`、`env` 接入后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **373 通过 / 0 失败** |
+| Windows x64 release 串行测试 | **374 通过 / 0 失败** |
 | 固定 CentOS 全量差分矩阵 | **865 / 866 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **51 组已登记，全部通过，剩余 28 组** |
 | 上游差分组 | **51 / 51 通过** |
-| 发布工具入口 | **118 / 118 通过**（`scripts/verify-package.py`） |
+| 发布工具入口 | **120 / 120 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `8d969207e951851ecf4c77437604608ac9bf10ceeb36978ce00b01a0e060f33e` |
+| 最后一次发布包 SHA-256 | `07875c88912fe6897ad5b6420648c77ca4f314c308d8efcf197445fe49870bc5` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -170,6 +170,7 @@ python .\scripts\centos-reference.py `
 5. **其他大特性**：`coproc`、作业状态通知/`fg`/`bg`、历史扩展、`export -f`、完整 `trap` 语义、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
 
 ### 6.4 已实现命令的深水区现状（本次周期新增/完善）
+- **`date`、`env`** 接入 uutils 0.13.0，支持 Shell 调用、独立入口和 `--help`。公共测试覆盖 UTC 固定时间、无效日期、清空环境及子命令退出码；发布校验覆盖固定输出与帮助。
 - **`expr`、`seq`、`sleep`、`yes`** 接入现有 uutils 0.13.0 分派，支持 Shell 调用、独立 `.exe` 和 `--help`。差分覆盖表达式优先级、模式捕获和零值退出码，递减补零序列，多个小数等待时长，以及 `yes` 管道读端提前关闭。Windows 上 `yes` 在读端关闭后静默返回 `0`，SIGPIPE 退出状态属于后续信号兼容范围。
 - **`ps`**：原生 Windows 实现；`-e/-A/-a`、`-p`、`-q`、`--ppid`、`-C`、`-o/--format`、`--no-headers`、`-f`、`-h`、`--sort=KEY`/`-r`；字段 `pid/ppid/sid/sess/session/nlwp(thcount)/pri/rss/vsz/etime/time/comm/command(args)`；ToolHelp + OpenProcess/QueryFullProcessImageNameW/GetProcessTimes/ProcessIdToSessionId/GetProcessMemoryInfo；`ps.exe` 独立入口已打包。限制：Windows 语义子集，无 Unix UID/TTY/进程组；受保护进程内存可能为 0；未实现全部 procps 选项。
 - **`printf`**：GNU `printf` 组已登记；支持标准整数/字符串/字符/`%b`/`%q`、`%f/%F/%e/%E/%g/%G`、长度修饰符、`%n`、`%(fmt)T`（TZ/DST、-1/-2、字段/嵌套括号）、主要诊断/行号/缓冲顺序。限制：`%a/%A`、更广多字节/时间长尾等仍可继续补齐。
@@ -194,7 +195,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-22，Shell 内建命令通过 `--help` 输出用法、说明和示例。测试覆盖同名函数、`builtin`、重定向与独立入口。固定矩阵保持 865/866，唯一失败为 `acl-named`。其他工具的帮助覆盖仍需审查。
+- 2026-12-23，`date`、`env` 接入后，Windows 串行测试 374/374、发布入口 120/120、固定矩阵 865/866，GNU 51/51 通过。唯一失败为环境 ACL 限制 `acl-named`；fmt 和 Clippy 通过。
 
 ## 9. 接手第一步
 
@@ -232,7 +233,7 @@ python .\scripts\centos-reference.py `
 ### 已确定的范围
 
 - 脚本兼容覆盖 `set -e`、`set -u`、`set -x`、`trap`、`exec`、动态文件描述符、`type`、`command`、函数规范化打印、`nameref`、`read`、`printf`、`jobs` 和 `coproc`，继续推进相关 GNU Bash 4.4 测试组。`errexit` 的执行规则见第 6.3 节。
-- 已新增 `sleep`、`seq`、`expr`、`yes`。尚需实现 `date`、`env`、`uname`、`id`、`clear`、`timeout`、`watch`、`bc`、`pgrep`、`pkill`、`top`、`nohup`、`jq`、`ssh` 和 `scp`。每个命令用 `--help` 查看详细用法。
+- 已新增 `sleep`、`seq`、`expr`、`yes`、`date`、`env`。尚需实现 `uname`、`id`、`clear`、`timeout`、`watch`、`bc`、`pgrep`、`pkill`、`top`、`nohup`、`jq`、`ssh` 和 `scp`。每个命令用 `--help` 查看详细用法。
 - Windows 交互覆盖 Tab 自动补全、历史搜索、中文路径、终端输入输出、快捷键和 Windows Terminal 集成。用 ConPTY 和 Windows 原生入口验收。
 
 ### 待定的实现决策

@@ -64,11 +64,13 @@ CASES = {
     "cmp": (["rows", "other"], b""),
     "comm": (["other", "rows"], b""),
     "csplit": (["rows", "2"], b""),
+    "date": (["-u", "-d", "@0", "+%Y-%m-%d"], b""),
     "cpio": (["-oHnewc", "--quiet"], b"rows\nchild dir\nchild dir/file\n"),
     "dd": (["status=none", "of=copy"], b"a\0b"),
     "dirname": ([r"child dir\file.txt"], b""),
     "dos2unix": (["-q", "child dir/file"], b""),
     "egrep": (["ok|skip", "rows"], b""),
+    "env": (["-i", "WBASH_TEST=value"], b""),
     "expand": (["-t", "4"], b"a\tb\n"),
     "expr": (["2", "+", "3", "*", "4"], b""),
     "seq": (["-s", ",", "-w", "12", "-2", "6"], b""),
@@ -598,8 +600,8 @@ printf 'parent:<%s>\n' "$SOURCED"'''],
             expected_status = 1 if name in ("diff", "cmp", "sdiff") else 0
             assert shell.returncode == standalone.returncode == expected_status, (name, shell, standalone)
             assert shell.stderr == standalone.stderr == b"", (name, shell.stderr, standalone.stderr)
-            if name in ("expr", "seq", "sleep", "yes"):
-                expected_output = {"expr": b"14\n", "seq": b"12,10,08,06\n", "sleep": b""}
+            if name in ("date", "env", "expr", "seq", "sleep", "yes"):
+                expected_output = {"date": b"1970-01-01\n", "env": b"WBASH_TEST=value\n", "expr": b"14\n", "seq": b"12,10,08,06\n", "sleep": b""}
                 if name in expected_output:
                     assert shell.stdout == standalone.stdout == expected_output[name], (name, shell, standalone)
                     help_shell = run([driver, "-c", f"{name} --help"], shell_dir, b"")
