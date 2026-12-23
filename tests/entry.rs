@@ -65,6 +65,41 @@ fn public_help_describes_startup_without_executing_a_script() {
 }
 
 #[test]
+fn shell_builtin_help_uses_command_resolution_and_redirects() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            "read --help >read-help; command --help >command-help; builtin trap --help >trap-help; echo() { printf 'function:%s\\n' \"$1\"; }; echo --help; builtin echo --help >echo-help",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"function:--help\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    for (filename, command) in [
+        ("read-help", "read"),
+        ("command-help", "command"),
+        ("trap-help", "trap"),
+        ("echo-help", "echo"),
+    ] {
+        let help = fs::read_to_string(directory.path().join(filename)).unwrap();
+        assert!(help.starts_with(command), "{help}");
+        assert!(
+            help.contains("Usage:") && help.contains("Example:"),
+            "{help}"
+        );
+    }
+    let standalone = directory.entry("echo");
+    let result = Command::new(standalone).arg("--help").output().unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stdout).starts_with("echo -"));
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
 fn public_command_string_keeps_stdin_and_returns_the_command_status() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args(["-c", "cat; exit 23"])

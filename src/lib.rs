@@ -36,6 +36,7 @@ mod sed;
 mod shell;
 mod shell_arithmetic;
 mod shell_builtins;
+mod shell_help;
 mod shell_state;
 mod shell_text;
 #[cfg(windows)]
@@ -212,6 +213,15 @@ fn run(test_driver: bool) -> i32 {
         .to_ascii_lowercase();
 
     if entry != "wbash" {
+        if arguments.as_slice().len() == 1
+            && arguments[0] == "--help"
+            && shell_help::contains(&entry)
+        {
+            return match shell_help::write(&entry, &mut std::io::stdout().lock()) {
+                Ok(_) => 0,
+                Err(_) => 1,
+            };
+        }
         if grep::handles(&entry) {
             return pipeline::grep(&entry, &arguments);
         }

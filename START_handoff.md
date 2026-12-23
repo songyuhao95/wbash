@@ -16,12 +16,12 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 `wbash --help` 启动说明后的验收结果。
+本表记录 Shell 内建命令 `--help` 后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **372 通过 / 0 失败** |
+| Windows x64 release 串行测试 | **373 通过 / 0 失败** |
 | 固定 CentOS 全量差分矩阵 | **865 / 866 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **51 组已登记，全部通过，剩余 28 组** |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **118 / 118 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `b70d46140e13658c0e40676d4d8ce8f17e6d2096f80f60fd1b6aa18f6748c87e` |
+| 最后一次发布包 SHA-256 | `8d969207e951851ecf4c77437604608ac9bf10ceeb36978ce00b01a0e060f33e` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -194,7 +194,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-22，`wbash --help` 提供启动方式、选项和示例。公共入口测试、Windows 串行测试与固定矩阵通过既定门槛。全命令帮助仍待覆盖。
+- 2026-12-22，Shell 内建命令通过 `--help` 输出用法、说明和示例。测试覆盖同名函数、`builtin`、重定向与独立入口。固定矩阵保持 865/866，唯一失败为 `acl-named`。其他工具的帮助覆盖仍需审查。
 
 ## 9. 接手第一步
 

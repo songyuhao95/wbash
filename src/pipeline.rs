@@ -3617,6 +3617,11 @@ fn start_prepared(
             }
         }
     }
+    if program == "command"
+        && let Some(result) = shell_help(program, arguments, &mut streams)
+    {
+        return result;
+    }
     if program.to_str() == Some("command") {
         let mut index = 0;
         let mut mode = None;
@@ -4223,6 +4228,13 @@ fn execute_prepared(
     mut streams: Streams,
     session: &mut Session<'_>,
 ) -> StageResult {
+    if !program
+        .to_str()
+        .is_some_and(|name| session.state.functions.contains_key(name))
+        && let Some(result) = shell_help(program, arguments, &mut streams)
+    {
+        return result;
+    }
     if program == "builtin" {
         let arguments = arguments
             .strip_prefix(&[OsString::from("--")])
@@ -4230,6 +4242,9 @@ fn execute_prepared(
         let Some((name, rest)) = arguments.split_first() else {
             return StageResult::Status(0);
         };
+        if let Some(result) = shell_help(name, rest, &mut streams) {
+            return result;
+        }
         return execute_prepared(name, rest, source_prefix, in_pipeline, streams, session);
     }
     if program == "exec" && session.state.restricted {
@@ -4639,6 +4654,27 @@ fn execute_prepared(
         }
     };
     spawn(session, &mut streams, program, &executable, arguments)
+}
+
+fn shell_help(
+    program: &OsStr,
+    arguments: &[OsString],
+    streams: &mut Streams,
+) -> Option<StageResult> {
+    let name = program.to_str()?;
+    if arguments != ["--help"] || !crate::shell_help::contains(name) {
+        return None;
+    }
+    let result = match streams.output.as_mut() {
+        Some(output) => crate::shell_help::write(name, output),
+        None => crate::shell_help::write(name, &mut io::stdout().lock()),
+    };
+    let status = match result {
+        Ok(true) => 0,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
+        _ => 1,
+    };
+    Some(StageResult::Status(status))
 }
 
 fn start_source(
