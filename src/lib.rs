@@ -314,27 +314,27 @@ fn run(test_driver: bool) -> i32 {
 
 fn print_wbash_help() {
     println!(
-        r#"wbash - Windows native Bash-compatible shell
+        r#"wbash - Windows 原生 Bash 兼容 Shell
 
 Usage:
-  wbash                          Open an interactive terminal
+  wbash                           打开交互终端
   wbash -c command [name [arg...]]
-  wbash -s [arg...]               Read a script from standard input
-  wbash [--] script [arg...]      Run a script file
+  wbash -s [arg...]               从标准输入读取脚本
+  wbash [--] script [arg...]      执行脚本文件
 
 Options:
-  -c command  Execute command text. The optional name becomes $0.
-  -s          Read commands from standard input.
-  -e          Exit after an unhandled command failure.
-  -u          Report expansion of unset variables as an error.
-  -x          Trace commands to standard error.
-  -E          Inherit ERR traps in functions and subshells.
-  -a          Mark assigned variables for export.
-  -f          Disable pathname expansion.
-  -o name     Enable a named option, such as pipefail.
-  --posix     Enable POSIX shell behavior.
-  --          End option processing.
-  --help      Display this help and exit.
+  -c command  执行命令字符串，可选名称成为 $0。
+  -s          从标准输入读取命令。
+  -e          遇到未处理的命令失败时退出。
+  -u          将未定义变量的展开视为错误。
+  -x          将命令跟踪输出到标准错误。
+  -E          让函数和子 Shell 继承 ERR 处理器。
+  -a          自动导出赋值的变量。
+  -f          关闭路径名展开。
+  -o name     启用命名选项，例如 pipefail。
+  --posix     启用 POSIX 模式。
+  --          结束选项解析。
+  --help      显示此帮助并退出。
 
 Examples:
   wbash -c 'printf "%s\n" hello'

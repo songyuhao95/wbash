@@ -3605,6 +3605,13 @@ fn start_prepared(
     let Some((program, arguments)) = words.split_first() else {
         return StageResult::Status(empty_status);
     };
+    if !program
+        .to_str()
+        .is_some_and(|name| session.state.functions.contains_key(name))
+        && let Some(result) = shell_help(program, arguments, &mut streams)
+    {
+        return result;
+    }
     let mut saved = Vec::with_capacity(assignments.len());
     for (name, value, append) in assignments {
         match session.state.push_temporary_assignment(name, value, append) {
@@ -3616,11 +3623,6 @@ fn start_prepared(
                 return expansion_failed(&mut streams, error, session);
             }
         }
-    }
-    if program == "command"
-        && let Some(result) = shell_help(program, arguments, &mut streams)
-    {
-        return result;
     }
     if program.to_str() == Some("command") {
         let mut index = 0;

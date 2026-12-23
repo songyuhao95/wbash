@@ -619,6 +619,15 @@ printf 'parent:<%s>\n' "$SOURCED"'''],
             for path in (shell_dir, standalone_dir):
                 path.mkdir()
                 populate(path)
+            shell_help = run([driver, "-c", f"{name} --help"], shell_dir, b"")
+            standalone_help = run([directory / f"{name}.exe", "--help"], standalone_dir, b"")
+            assert shell_help.returncode == standalone_help.returncode == 0, (name, shell_help, standalone_help)
+            assert shell_help.stderr == standalone_help.stderr == b"", (name, shell_help, standalone_help)
+            assert shell_help.stdout == standalone_help.stdout, (name, shell_help, standalone_help)
+            help_text = shell_help.stdout.decode("utf-8")
+            assert help_text.startswith(f"{name} - ") and all(
+                marker in help_text for marker in ("Usage:", "--help", "Example:")
+            ), (name, help_text)
             if name == "gzip":
                 (shell_dir / "rows.gz").unlink()
                 (standalone_dir / "rows.gz").unlink()

@@ -16,12 +16,12 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 Windows 原生行编辑与补全接入后的验收结果。
+本表记录全命令中文帮助接入后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **387 通过 / 0 失败**，1 项原有测试忽略 |
+| Windows x64 release 串行测试 | **388 通过 / 0 失败**，1 项原有测试忽略 |
 | 固定 CentOS 全量差分矩阵 | **865 / 866 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **51 组已登记，全部通过，剩余 28 组** |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `278354b9bee1643ff3d6056d7edb779fa6e00c76122738c59f6c9ff3cb2433f4` |
+| 最后一次发布包 SHA-256 | `d23a968894268dc4c2b512e1c793160b52c4f154cd4c223701cb0f3ad47317f0` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -129,6 +129,7 @@ python .\scripts\centos-reference.py `
 | `src/main.rs`、`src/lib.rs` | 程序入口；`builtin(name)` 工具分派、`Utility` 签名（`&[OsString]` + 输入/输出/错误流 → i32）；`run()` 初始化 `printf_time` 的 Shell 启动时间；内部工作进程标记包括 builtin、session builtin、stage、expansion、source 等。 |
 | `src/interactive.rs` | 控制台读取、历史、次级提示、非交互入口、启动参数；`wbash-test-driver -c` 单行解析、`--wbash-test-session` 逐行夹具。 |
 | `src/line_editor.rs`、`src/commands.txt` | Windows 原生行编辑、Tab 补全、历史搜索和快捷键；发布工具清单同时供打包与命令补全使用。 |
+| `src/shell_help.rs`、`src/help_zh.txt` | 命令帮助目录和输出逻辑，供 Shell 内建与独立入口共用。 |
 | `src/shell.rs` | 词法、复合命令、输入单元边界、引用与 Shell 词展开；区分引用/未引用字段边界；`eval`/POSIX 模式解析细节。 |
 | `src/shell_text.rs` | Shell 文本、原始字节与 Win32 参数转换；内部私用区编码不可解码字节；`FieldSeparators` 等 locale 敏感工具。 |
 | `src/glob.rs`、`src/shell_arithmetic.rs` | 模式匹配、locale 字符类、路径展开、GLOBIGNORE/globstar/nullglob/failglob；带副作用整数表达式与数组下标求值。 |
@@ -177,6 +178,8 @@ python .\scripts\centos-reference.py `
 
 ### 6.4 已实现命令的深水区现状（本次周期新增/完善）
 
+- **命令帮助**通过 `命令 --help` 显示中文用途、常用选项和示例。133 个发布入口与现有 Shell 内建共用帮助目录，发布校验逐一比较 Shell 和独立入口的输出。同名函数仍优先执行。各命令的其他选项和平台限制以实现为准。
+
 - **Windows 行编辑**使用原生控制台输入事件和屏幕缓冲区，支持 Tab 补全命令、变量、Unicode 文件与目录，支持上下键浏览历史和 Ctrl+R 反向搜索。常用编辑键包括 Home、End、方向键和 Ctrl+A/E/B/F/U/K/W。Ctrl+C 取消当前输入，空行 Ctrl+D 退出。多行命令和 here-document 使用次级提示符。Windows Terminal 启动失败时回退到原生控制台。Tab 连按可列出多个候选项。补全使用当前 Shell 的别名、函数、变量和 PATH，命令清单与打包共用。完整 Bash 可编程补全仍待实现。
 - **`bc`** 支持流式输入、文件、变量赋值、十进制运算、精度控制、平方根和 `-l` 数学函数。指数、精度和部分数学参数设有资源上限。当前仍缺少用户定义函数、数组、循环、条件语句和完整进制转换；`-s/-w/-i` 尚未实现完整 GNU 行为。继续补充语言语义与参考测试。
 - **`jq`** 通过 jaq 编译和执行 JSON 过滤器。支持文件和标准输入、原始输入输出、聚合、常用格式选项、变量绑定、`$ARGS`、`$ENV`、`input/inputs` 和退出状态。GNU jq 与 jaq 的过滤器细节可能有差异，模块搜索等功能仍需补充。
@@ -212,7 +215,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-23，Windows 原生行编辑接入后，Windows 串行测试 387/387、发布入口 133/133、固定矩阵 865/866，GNU 51/51 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
+- 2026-12-23，全命令中文帮助接入后，Windows 串行测试 388/388、发布入口 133/133、固定矩阵 865/866，GNU 51/51 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
 
 ## 9. 接手第一步
 
