@@ -1,6 +1,6 @@
 # START_handoff — wbash 项目唯一权威交接文档
 
-> 更新日期：2026-12-23（Asia/Shanghai）
+> 更新日期：2026-12-24（Asia/Shanghai）
 > 项目根目录：`D:\syh_code\dsh-shell`  
 > 文档地位：本文件是 wbash 唯一的权威项目文档、架构说明、开发规则与交接文档。`README.md` 只是入口指针，不承载状态或验收口径。发现新事实时先更新本文件，再开展下一批工作。
 
@@ -16,20 +16,20 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录函数作用域、重定向、规范化打印与递归栈修复后的验收结果。
+本表记录动态描述符、相关诊断和函数打印修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **422 通过 / 0 失败**，1 项测试忽略 |
-| 固定 CentOS 全量差分矩阵 | **870 / 871 通过** |
+| Windows x64 release 串行测试 | **425 通过 / 0 失败**，1 项测试忽略 |
+| 固定 CentOS 全量差分矩阵 | **871 / 872 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **56 组已登记，全部通过，剩余 23 组** |
-| 上游差分组 | **56 / 56 通过** |
+| GNU Bash 4.4 默认 79 组 | **57 组已登记，全部通过，剩余 22 组** |
+| 上游差分组 | **57 / 57 通过** |
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `ba5bd02c2c8ca46faed82d962344c335b1425b70efca7962c4f033aeb79bf464` |
+| 最后一次发布包 SHA-256 | `dea69523c998b142fd1bf2e41c46e4a7b99208814b332a96fd3106852e816d73` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -115,7 +115,7 @@ python .\scripts\centos-reference.py `
 ```
 
 - 结果解析：`target\centos-reference-run\report.json`，键为用例名，含两侧状态、stdout/stderr/base64 与文件断言。`upstream-run-*` 即 GNU 组。
-- 期望为 **870** 项中通过 **869** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。
+- 期望为 **872** 项中通过 **871** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。
 - GNU 归档固定 SHA-256 由两个脚本校验；`WBASH_GUEST_TIMEOUT`（秒，默认 180）可调大慢机超时；比较阶段临时清理失败不影响结论。
 - 矩阵必须使用**最新源码重建的发布包**运行，否则测到旧二进制。
 - 试跑单个 GNU 组时，从 `bash-4.4.tar.gz` 解出完整 `tests/` 到临时目录，设 `THIS_SH`、`BASH_TSTOUT`、`TMPDIR`、`TEMP/TMP`，按组设置 `BASH_ENV` helper；`scripts/centos-reference.py::upstream_bash_tests` 是正式夹具与 helper 的唯一权威来源。临时试跑脚本和辅助文件留在构建目录。
@@ -162,19 +162,20 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 56 组
+### 6.1 GNU 已登记并全部通过的 57 组
+`vredir` 组已通过。
 `cond` 组已通过。
 `coproc` 组已通过。
 `ifs-posix` 组已通过。
 `func` 组已通过。
 `alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`tilde`、`tilde2`、`type`。
 
-### 6.2 剩余 23 组
-- 小修复/中等（7）：`cprint`、`exp-tests`、`heredoc`、`intl`、`redir`、`test`、`vredir`。
+### 6.2 剩余 22 组
+- 小修复/中等（6）：`cprint`、`exp-tests`、`heredoc`、`intl`、`redir`、`test`。
 - 大特性（16）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`jobs`、`nameref`、`new-exp`、`posixpipe`、`trap`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
-1. **非 0/1/2 描述符与动态 fd**：支持数字描述符、`{fd}` 分配、复制、移动和关闭，支持数组元素及 `read -u`、`mapfile`。Shell 子进程通过显式继承的 Win32 句柄恢复描述符，覆盖子 Shell、命令替换、管道、后台任务和脚本。原生 Windows 程序没有 POSIX fd 编号映射。`varredir_close`、完整诊断及描述符上限仍待完善。GNU `vredir` 试跑尚有函数打印、行号和上限差异，未登记。
+1. **非 0/1/2 描述符与动态 fd**：支持数字描述符、`{fd}` 分配、复制、移动和关闭，支持数组元素及 `read -u`、`mapfile`。Shell 子进程通过显式继承的 Win32 句柄恢复描述符，覆盖子 Shell、命令替换、管道、后台任务和脚本。原生 Windows 程序没有 POSIX fd 编号映射。GNU `vredir` 已通过。`ulimit -n` 的软硬限制由 Shell 状态保存并用于动态描述符分配。其他资源限制和数字描述符的完整上限语义仍待完善。Bash 4.4 未提供 `varredir_close` 选项。
 2. **Shell 选项行为引擎**支持 `set -e`、`set -o errexit`、`wbash -ce` 和 `set -euo pipefail`。失败退出遵循 `if`/`while`/`until` 的条件、`&&`/`||` 的短路判断和 `!` 的例外规则，子 Shell 和命令替换按各自执行上下文处理。`inherit_errexit` 和 POSIX 模式可让命令替换继承 `-e`。前台管道按阶段记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，结束后恢复管道输入。`set -x`、`set -o xtrace` 和 `wbash -x` 支持输出展开后的命令、赋值、算术、条件和循环跟踪。跟踪默认写入标准错误。`PS4` 可引用 Shell 变量，命令替换与 `eval` 按嵌套层级重复前缀首字符。`BASH_XTRACEFD` 可将跟踪导向脚本中由 `exec` 持久打开的描述符，取消变量会关闭它并恢复默认跟踪目标。`shopt`、`lastpipe`、`set-e` 和 `set-x` 已纳入固定矩阵。额外描述符跨 worker 或交互输入继承、全部 `PS4` 提示符转义和完整作业控制仍待完善。
 3. **`type`/函数系统**：关键字、内建、别名和哈希查找分类已接入。函数打印覆盖常见循环、here-document、嵌套函数、复合命令及 ANSI-C 引用。`type` 和 `func` 组已通过。复杂语法格式和 here-doc 行续行解析（如 `EO\`）仍需推进 `heredoc` 等组。
 4. **`nameref`**：已有基础引用与诊断，但整数组/元素目标、循环引用、`declare -n` 与数组组合仍大量差异，未登记。
@@ -233,7 +234,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-23，函数作用域与重定向修复后，Windows 串行测试 422 通过、1 忽略，发布入口 133/133，固定矩阵 870/871，GNU 56/56 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
+- 2026-12-24，动态描述符与函数打印修复后，Windows 串行测试 425 通过、1 忽略，发布入口 133/133，固定矩阵 871/872，GNU 57/57 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
 
 ## 9. 接手第一步
 

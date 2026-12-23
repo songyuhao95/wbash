@@ -526,6 +526,43 @@ pub(crate) fn normalize_function_words(source: &str) -> String {
         let character = source[index..].chars().next().unwrap();
         if !escaped
             && quote.is_none()
+            && character == '{'
+            && (index == 0 || source[..index].ends_with(char::is_whitespace))
+            && let Some(end) = source[index + 1..].find('}')
+        {
+            let end = index + 1 + end;
+            let name = &source[index + 1..end];
+            let valid = crate::shell::valid_variable_name(name)
+                || crate::shell::array_parameter(name)
+                    .is_some_and(|(name, _)| crate::shell::valid_variable_name(name));
+            let operator = &source[end + 1..];
+            if valid && operator.starts_with(['<', '>']) {
+                result.push_str(&source[index..=end]);
+                if let Some(rest) = operator.strip_prefix("<&-") {
+                    result.push_str(">&-");
+                    index = source.len() - rest.len();
+                } else if operator.starts_with("<&")
+                    || operator.starts_with(">&")
+                    || operator.starts_with("<<")
+                {
+                    index = end + 1;
+                } else {
+                    let length = if operator.starts_with(">>") || operator.starts_with(">|") {
+                        2
+                    } else {
+                        1
+                    };
+                    result.push_str(&operator[..length]);
+                    index = end + 1 + length;
+                    if !source[index..].starts_with(char::is_whitespace) {
+                        result.push(' ');
+                    }
+                }
+                continue;
+            }
+        }
+        if !escaped
+            && quote.is_none()
             && source[index..].starts_with("$'")
             && let Some((value, consumed)) = crate::shell::decode_ansi_c_quote(&source[index + 2..])
         {
@@ -594,12 +631,20 @@ fn function_heredocs(line: &str) -> (String, Vec<(String, bool)>) {
             delimiters,
         );
     }
+    let (prefix, variable) = prefix
+        .rsplit_once(char::is_whitespace)
+        .filter(|(_, word)| {
+            word.strip_prefix('{')
+                .and_then(|word| word.strip_suffix('}'))
+                .is_some_and(crate::shell::valid_variable_name)
+        })
+        .map_or((prefix, ""), |(prefix, variable)| (prefix, variable));
     let redirect = if let Some(rest) = redirect.strip_prefix("<<-") {
         format!("<<-{}", rest.trim_start())
     } else {
         format!("<<{}", redirect[2..].trim_start())
     };
-    (format!("{prefix}  {redirect}"), delimiters)
+    (format!("{prefix}  {variable}{redirect}"), delimiters)
 }
 
 #[derive(Clone, Copy)]

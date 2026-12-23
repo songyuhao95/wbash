@@ -123,6 +123,68 @@ fn variable_descriptors_reserve_reuse_and_close_slots() {
 }
 
 #[test]
+fn open_file_limits_apply_to_dynamic_descriptors_and_survive_subshells() {
+    let fixture = Fixture::new();
+    let result = fixture.shell(concat!(
+        "ulimit -Sn 12; exec {first}>first; exec {second}>second; ",
+        "printf '%s %s\\n' \"$first\" \"$second\"; ",
+        "(ulimit -Sn 6; exec {missing}</dev/null; echo \"${missing-unset}\"); ",
+        "ulimit -Sn; exec {first}>&-; exec {reused}>reused; echo \"$reused\""
+    ));
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"10 11\nunset\n12\n10\n");
+    let errors = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        errors.contains("redirection error: cannot duplicate fd: Invalid argument"),
+        "{errors}"
+    );
+    assert!(errors.contains("/dev/null: Invalid argument"), "{errors}");
+    let result = fixture.shell("ulimit -n 6; ulimit -Sn 7; echo $?");
+    assert_eq!(result.stdout, b"1\n");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("cannot modify limit"));
+}
+
+#[test]
+fn closing_an_unset_dynamic_descriptor_reports_the_script_location() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("close.sh"),
+        "unset fd\nset -u\nexec {fd}>&-\necho after\n",
+    )
+    .unwrap();
+    let result = Command::new(WBASH)
+        .current_dir(&fixture.0)
+        .arg("./close.sh")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"after\n");
+    assert_eq!(
+        result.stderr,
+        b"./close.sh: line 3: fd: ambiguous redirect\n"
+    );
+}
+
+#[test]
+fn dynamic_redirect_function_printing_uses_bash_forms() {
+    let fixture = Fixture::new();
+    let result = fixture.shell(concat!(
+        "bar() { exec {fd}>$file; exec {fd}<&-; }; ",
+        "declare -f bar; ",
+        "doc() { exec {fd}<<EOF\ntext\nEOF\n}; declare -f doc"
+    ));
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        concat!(
+            "bar () \n{ \n    exec {fd}> $file;\n    exec {fd}>&-\n}\n",
+            "doc () \n{ \n    exec  {fd}<<EOF\ntext\nEOF\n\n}\n"
+        )
+    );
+}
+
+#[test]
 fn exec_only_preserves_explicit_descriptor_changes_and_failed_allocation_releases_slot() {
     let fixture = Fixture::new();
     let result = fixture.shell(concat!(

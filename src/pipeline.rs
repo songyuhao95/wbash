@@ -33,6 +33,26 @@ pub const SOURCE_FLAG: &str = "--wbash-run-source";
 struct RestrictedRedirectError(String);
 
 #[derive(Debug)]
+enum RedirectFailure {
+    Located(String),
+    Allocation {
+        target: String,
+        reason: &'static str,
+    },
+}
+
+impl std::fmt::Display for RedirectFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Located(message) => formatter.write_str(message),
+            Self::Allocation { target, reason } => write!(formatter, "{target}: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for RedirectFailure {}
+
+#[derive(Debug)]
 struct InvalidConditionalRegex;
 
 impl std::fmt::Display for InvalidConditionalRegex {
@@ -173,7 +193,13 @@ impl Streams {
             Redirect::File(fd, mode, words) => {
                 let path = self.redirect_operand(&fd, words, session, substitution_status)?;
                 let file = Self::open(mode, &path, session)?;
-                self.install_redirect(fd, file, session, substitution_status)?;
+                self.install_redirect(
+                    fd,
+                    file,
+                    session,
+                    substitution_status,
+                    &path.to_string_lossy(),
+                )?;
             }
             Redirect::HereDocument(fd, body, expand) => {
                 let body = if expand {
@@ -187,7 +213,7 @@ impl Streams {
                 let mut file = tempfile::tempfile()?;
                 file.write_all(&shell_text::bytes(&body))?;
                 file.seek(SeekFrom::Start(0))?;
-                self.install_redirect(fd, file, session, substitution_status)?;
+                self.install_redirect(fd, file, session, substitution_status, "here document")?;
             }
             Redirect::HereString(fd, word) => {
                 let body = session.resolve_word(word, true, substitution_status, self)?;
@@ -195,7 +221,7 @@ impl Streams {
                 file.write_all(&shell_text::bytes(&body.text))?;
                 file.write_all(b"\n")?;
                 file.seek(SeekFrom::Start(0))?;
-                self.install_redirect(fd, file, session, substitution_status)?;
+                self.install_redirect(fd, file, session, substitution_status, "here string")?;
             }
             Redirect::Duplicate(fd, output, words) => {
                 let label = words
@@ -211,7 +237,9 @@ impl Streams {
                             .value(session.state)
                             .and_then(|value| value.to_str()?.parse().ok())
                             .ok_or_else(|| {
-                                io::Error::other(format!("{name}: ambiguous redirect"))
+                                io::Error::other(RedirectFailure::Located(format!(
+                                    "{name}: ambiguous redirect"
+                                )))
                             })?,
                     };
                     self.close(fd)?;
@@ -221,11 +249,13 @@ impl Streams {
                 let moved = operand_text.ends_with('-');
                 let target = operand_text.strip_suffix('-').unwrap_or(&operand_text);
                 if !target.is_empty() && target.bytes().all(|byte| byte.is_ascii_digit()) {
-                    let target = target
-                        .parse::<u32>()
-                        .map_err(|_| io::Error::other(format!("{label}: Bad file descriptor")))?;
+                    let target = target.parse::<u32>().map_err(|_| {
+                        io::Error::other(RedirectFailure::Located(format!(
+                            "{label}: Bad file descriptor"
+                        )))
+                    })?;
                     let file = self.duplicate(target, &label, session.state)?;
-                    self.install_redirect(fd, file, session, substitution_status)?;
+                    self.install_redirect(fd, file, session, substitution_status, &label)?;
                     if moved {
                         self.close(target)?;
                     }
@@ -297,7 +327,11 @@ impl Streams {
                 .map_or_else(clone_errors, File::try_clone),
             _ => self
                 .extra_file(fd, state)
-                .ok_or_else(|| io::Error::other(format!("{label}: Bad file descriptor")))?
+                .ok_or_else(|| {
+                    io::Error::other(RedirectFailure::Located(format!(
+                        "{label}: Bad file descriptor"
+                    )))
+                })?
                 .try_clone(),
         }
     }
@@ -308,19 +342,30 @@ impl Streams {
         file: File,
         session: &mut Session<'_>,
         substitution_status: &mut Option<i32>,
+        target: &str,
     ) -> io::Result<()> {
         match fd {
             RedirectFd::Number(fd) => self.install(fd, file),
             RedirectFd::Variable(name) => {
-                let fd = (10..=i32::MAX as u32)
+                let limit = session.state.open_file_limit.soft.min(i32::MAX as u64) as u32;
+                let fd = (10..limit)
                     .find(|fd| self.extra_file(*fd, session.state).is_none())
-                    .ok_or_else(|| io::Error::other("cannot allocate file descriptor"))?;
+                    .ok_or_else(|| {
+                        io::Error::other(RedirectFailure::Allocation {
+                            target: target.to_owned(),
+                            reason: if limit <= 10 {
+                                "Invalid argument"
+                            } else {
+                                "Too many open files"
+                            },
+                        })
+                    })?;
                 let variable = session.descriptor_variable(&name, self, substitution_status)?;
                 if let Err(error) = variable.assign(session.state, &fd.to_string()) {
                     session.runtime_diagnostic(self, &error);
-                    return Err(io::Error::other(format!(
+                    return Err(io::Error::other(RedirectFailure::Located(format!(
                         "{name}: cannot assign fd to variable"
-                    )));
+                    ))));
                 }
                 self.closed_extra.remove(&fd);
                 session.state.descriptors.insert(fd, file);
@@ -2826,6 +2871,30 @@ impl<'a> Session<'a> {
     fn expansion_error(&mut self, streams: &mut Streams, error: &io::Error) -> i32 {
         if error.kind() == io::ErrorKind::Interrupted {
             return 130;
+        }
+        if let Some(failure) = error
+            .get_ref()
+            .and_then(|error| error.downcast_ref::<RedirectFailure>())
+        {
+            match failure {
+                RedirectFailure::Located(_)
+                    if self.source_file.is_some() || self.mode == RunMode::Script =>
+                {
+                    self.runtime_diagnostic(streams, failure);
+                }
+                RedirectFailure::Located(_) => streams.error(format_args!("{failure}")),
+                RedirectFailure::Allocation { reason, .. } => {
+                    let name = self.diagnostic_location().map_or_else(
+                        || "wbash".into(),
+                        |(name, _)| shell_text::to_native(name).to_string_lossy().into_owned(),
+                    );
+                    streams.diagnostic(format_args!(
+                        "{name}: redirection error: cannot duplicate fd: {reason}"
+                    ));
+                    self.runtime_diagnostic(streams, failure);
+                }
+            }
+            return 1;
         }
         if let Some(restricted) = error
             .get_ref()

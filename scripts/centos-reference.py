@@ -4129,6 +4129,7 @@ def upstream_bash_tests(archive_path):
         "coproc": ["coproc.tests", "coproc.right"],
         "type": ["type.tests", "type.right", *(f"type{index}.sub" for index in range(1, 5))],
         "func": ["func.tests", "func.right", *(f"func{index}.sub" for index in range(1, 5))],
+        "vredir": ["run-vredir", "vredir.tests", "vredir.right", *(f"vredir{index}.sub" for index in range(1, 8))],
         "appendop": ["appendop.tests", "appendop.right", "appendop1.sub", "appendop2.sub"],
         "arith": [
             "arith.tests",
@@ -4790,6 +4791,7 @@ zecho() {
             windows_environment={
                 "THIS_SH": "wbash", "BASH_TSTOUT": f"{group}.output",
                 **({"TMPDIR": "."} if group == "func" else {}),
+                **({"TMPDIR": "."} if group == "vredir" else {}),
                 **({
                     "BASH_ENV": "./array-helper", "TMPDIR": "{cwd_posix}/array-tmp",
                 } if group == "array" else {}),

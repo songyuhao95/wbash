@@ -372,12 +372,112 @@ fn wait_input_ready(handle: Option<usize>, milliseconds: u32, poll_only: bool) -
     }
 }
 
+#[derive(Deserialize, Serialize)]
+pub(crate) struct OpenFileLimit {
+    pub(crate) soft: u64,
+    hard: u64,
+}
+
+impl Default for OpenFileLimit {
+    fn default() -> Self {
+        Self {
+            soft: 1024,
+            hard: 1_048_576,
+        }
+    }
+}
+
+impl OpenFileLimit {
+    fn execute(
+        &mut self,
+        arguments: &[OsString],
+        output: &mut dyn Write,
+        errors: &mut dyn Write,
+    ) -> i32 {
+        let mut soft = false;
+        let mut hard = false;
+        let mut open_files = false;
+        let mut remaining = arguments;
+        while let Some((argument, rest)) = remaining.split_first() {
+            if argument == "--" {
+                remaining = rest;
+                break;
+            }
+            let Some(flags) = argument
+                .to_str()
+                .and_then(|value| value.strip_prefix('-'))
+                .filter(|flags| !flags.is_empty())
+            else {
+                break;
+            };
+            for flag in flags.chars() {
+                match flag {
+                    'S' => soft = true,
+                    'H' => hard = true,
+                    'n' => open_files = true,
+                    _ => {
+                        let _ = writeln!(errors, "ulimit: -{flag}: invalid option");
+                        return 2;
+                    }
+                }
+            }
+            remaining = rest;
+        }
+        if !open_files || remaining.len() > 1 {
+            let _ = writeln!(errors, "ulimit: usage: ulimit [-SH] -n [limit]");
+            return 2;
+        }
+        if !soft && !hard {
+            soft = true;
+            hard = !remaining.is_empty();
+        }
+        let Some(value) = remaining.first() else {
+            let limit = if hard && !soft { self.hard } else { self.soft };
+            if limit == u64::MAX {
+                let _ = writeln!(output, "unlimited");
+            } else {
+                let _ = writeln!(output, "{limit}");
+            }
+            return 0;
+        };
+        let limit = if value == "unlimited" {
+            Some(u64::MAX)
+        } else {
+            value.to_str().and_then(|value| value.parse::<u64>().ok())
+        };
+        let Some(limit) = limit else {
+            let _ = writeln!(
+                errors,
+                "ulimit: {}: invalid number",
+                value.to_string_lossy()
+            );
+            return 1;
+        };
+        if limit > self.hard || (hard && !soft && limit < self.soft) {
+            let _ = writeln!(
+                errors,
+                "ulimit: open files: cannot modify limit: Invalid argument"
+            );
+            return 1;
+        }
+        if soft {
+            self.soft = limit;
+        }
+        if hard {
+            self.hard = limit;
+        }
+        0
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 pub struct ShellState {
     pub aliases: Aliases,
     pub history: History,
     #[serde(default)]
     pub(crate) commands: CommandCache,
+    #[serde(default)]
+    pub(crate) open_file_limit: OpenFileLimit,
     #[serde(default)]
     pub(crate) bindings: VariableBindings,
     #[serde(default)]
@@ -854,6 +954,7 @@ pub fn has_session_builtin(program: &str) -> bool {
             | "trap"
             | "kill"
             | "shopt"
+            | "ulimit"
             | "jobs"
             | "fg"
             | "bg"
@@ -904,7 +1005,7 @@ impl ShellState {
             .split_whitespace()
             .map(str::to_owned)
             .collect();
-        commands.extend("alias unalias declare export let read readonly set shift unset hash history getopts mapfile readarray local type trap kill shopt jobs fg bg wait typeset builtin break command continue eval exit exec return source test true false complete compgen compopt . [ :".split_whitespace().map(str::to_owned));
+        commands.extend("alias unalias declare export let read readonly set shift unset hash history getopts mapfile readarray local type trap kill shopt ulimit jobs fg bg wait typeset builtin break command continue eval exit exec return source test true false complete compgen compopt . [ :".split_whitespace().map(str::to_owned));
         commands.extend(self.aliases.newest_first().map(|(name, _)| name.to_owned()));
         commands.extend(self.functions.keys().cloned());
         let mut variables: Vec<_> = self
@@ -2148,6 +2249,7 @@ impl ShellState {
             "trap" => self.trap(arguments, output, errors),
             "kill" => self.kill_builtin(arguments, output, errors),
             "shopt" => self.shopt(arguments, output, errors, location),
+            "ulimit" => self.open_file_limit.execute(arguments, output, errors),
             "jobs" => self.jobs(arguments, output, errors),
             "fg" | "bg" => self.foreground_background(program == "fg", arguments, output, errors),
             "wait" => self.wait(arguments, output, errors),
