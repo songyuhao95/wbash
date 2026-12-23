@@ -50,6 +50,7 @@ pub(crate) struct BuiltinDiagnostics<'a> {
     pub(crate) errors: &'a mut dyn Write,
     pub(crate) extra: &'a mut std::collections::BTreeMap<u32, std::fs::File>,
     pub(crate) read_handle: Option<usize>,
+    pub(crate) terminals: BTreeSet<u32>,
 }
 
 impl BuiltinDiagnostics<'_> {
@@ -1304,20 +1305,30 @@ impl ShellState {
     }
 
     pub(crate) fn variable_is_set(&self, name: &str) -> bool {
-        if let Some((array_name, index)) = name
-            .strip_suffix(']')
-            .and_then(|name| name.rsplit_once('['))
-            && crate::shell::valid_variable_name(array_name)
-        {
+        let name = self.resolve_reference(name);
+        if let Some((array_name, index)) = crate::shell::array_parameter(&name) {
+            let array_name = self.resolve_reference(array_name);
+            if matches!(index, "@" | "*") {
+                return self
+                    .array_entries(&array_name)
+                    .is_some_and(|entries| !entries.is_empty())
+                    || self
+                        .associative_array_entries(&array_name)
+                        .is_some_and(|mut entries| entries.next().is_some())
+                    || self.variable(&array_name).is_some();
+            }
+            if self.is_associative_array(&array_name) {
+                return self.associative_array_element(&array_name, index).is_some();
+            }
             let Ok(index) = index.parse::<i64>() else {
                 return false;
             };
-            if self.is_indexed_array(array_name) {
-                return self.array_element(array_name, index).is_some();
+            if self.is_indexed_array(&array_name) {
+                return self.array_element(&array_name, index).is_some();
             }
-            return index == 0 && self.variable(array_name).is_some();
+            return index == 0 && self.variable(&array_name).is_some();
         }
-        self.variable(name).is_some()
+        self.variable(&name).is_some()
     }
 
     pub(crate) fn array_entries(&self, name: &str) -> Option<Vec<(usize, OsString)>> {
@@ -1965,9 +1976,14 @@ impl ShellState {
         let location = diagnostics.location;
         let errors = &mut *diagnostics.errors;
         Ok(match program {
-            "test" | "[" => {
-                crate::shell_builtins::test_in_session(self, program, arguments, location, errors)
-            }
+            "test" | "[" => crate::shell_builtins::test_in_session(
+                self,
+                program,
+                arguments,
+                location,
+                &diagnostics.terminals,
+                errors,
+            ),
             "cd" => crate::shell_builtins::cd_in_session(self, arguments, output, errors, location),
             "declare" | "local" | "typeset" => self.declare(arguments, output, &mut diagnostics),
             "read" => {
@@ -4268,6 +4284,12 @@ impl ShellState {
 
     pub(crate) fn nameref_target(&self, name: &str) -> Option<String> {
         self.binding(name)?.nameref.clone()
+    }
+
+    pub(crate) fn nameref_is_set(&self, name: &str) -> bool {
+        self.binding(name)
+            .and_then(|binding| binding.nameref.as_deref())
+            .is_some_and(|target| !target.is_empty())
     }
 
     fn print_namerefs(&self, output: &mut dyn Write) -> i32 {

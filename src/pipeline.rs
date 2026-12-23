@@ -104,6 +104,37 @@ impl DescriptorVariable<'_> {
 }
 
 impl Streams {
+    fn terminal_descriptors(&self, state: &ShellState) -> BTreeSet<u32> {
+        let mut terminals = BTreeSet::new();
+        if self
+            .input
+            .as_ref()
+            .map_or_else(|| io::stdin().is_terminal(), File::is_terminal)
+        {
+            terminals.insert(0);
+        }
+        if self
+            .output
+            .as_ref()
+            .map_or_else(|| io::stdout().is_terminal(), File::is_terminal)
+        {
+            terminals.insert(1);
+        }
+        if self
+            .errors
+            .as_ref()
+            .map_or_else(|| io::stderr().is_terminal(), File::is_terminal)
+        {
+            terminals.insert(2);
+        }
+        for fd in self.extra.keys().chain(state.descriptors.keys()) {
+            if self.extra_file(*fd, state).is_some_and(File::is_terminal) {
+                terminals.insert(*fd);
+            }
+        }
+        terminals
+    }
+
     fn try_clone(&self) -> io::Result<Self> {
         Ok(Self {
             input: self.input.as_ref().map(File::try_clone).transpose()?,
@@ -389,6 +420,11 @@ impl Streams {
         arguments: &[OsString],
         session: &mut Session<'_>,
     ) -> i32 {
+        let terminals = if matches!(program, "test" | "[") {
+            self.terminal_descriptors(session.state)
+        } else {
+            BTreeSet::new()
+        };
         let closed_extra = std::mem::take(&mut self.closed_extra);
         for (fd, file) in &session.state.descriptors {
             if !closed_extra.contains(fd)
@@ -468,6 +504,7 @@ impl Streams {
                 errors,
                 extra,
                 read_handle,
+                terminals,
             };
             let result =
                 session
@@ -1901,8 +1938,10 @@ fn evaluate_conditional_term(
         .iter()
         .map(|argument| shell_text::to_native(argument).into_owned())
         .collect::<Vec<_>>();
-    let matched = crate::shell_builtins::evaluate_conditional_test(&resolved, session.state)
-        .map_err(io::Error::other)?;
+    let terminals = streams.terminal_descriptors(session.state);
+    let matched =
+        crate::shell_builtins::evaluate_conditional_test(&resolved, session.state, &terminals)
+            .map_err(io::Error::other)?;
     Ok(matched ^ negate)
 }
 

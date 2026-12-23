@@ -530,6 +530,21 @@ fn test_builtins_work_in_an_interactive_shell() {
 }
 
 #[test]
+fn terminal_tests_follow_redirected_descriptors_in_a_console() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("input"), b"content").unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("test -t 0 < input || printf 'input-redirected\\n'; [[ -t 1 ]] > output || printf 'output-redirected\\n'; exec 9> extra; test -t 9 || printf 'extra-redirected\\n'; exec 9>&-\r");
+    shell.expect("input-redirected");
+    shell.expect("output-redirected");
+    shell.expect("extra-redirected");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn sourced_files_expand_interactive_aliases() {
     let directory = tempfile::tempdir().unwrap();
     fs::write(directory.path().join("alias.sh"), b"say\n").unwrap();

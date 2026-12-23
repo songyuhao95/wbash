@@ -16,12 +16,12 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 IFS、`read` 与 `test` 状态检查修复后的验收结果。
+本表记录 `test` 文件判断和终端描述符修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **414 通过 / 0 失败**，1 项测试忽略 |
+| Windows x64 release 串行测试 | **416 通过 / 0 失败**，1 项测试忽略 |
 | 固定 CentOS 全量差分矩阵 | **869 / 870 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **55 组已登记，全部通过，剩余 24 组** |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `f3dd7bd6bb3184e5ba4e7a02d6c18505b84926cf2643e81881f36feb45327b07` |
+| 最后一次发布包 SHA-256 | `1a75b8f08d7c69025b15f482ff531083e643430d1b5bcf5001d5d931e8136aa0` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -182,7 +182,7 @@ python .\scripts\centos-reference.py `
 ### 6.4 已实现命令的深水区现状（本次周期新增/完善）
 
 - **IFS 与 `read`** 保留混合空白和非空白分隔符产生的空字段，处理位置参数及数组展开。`read` 的最后一个变量保留应有的剩余分隔符和转义空白。GNU `ifs-posix` 与 `read` 组均通过。
-- **`test`、`[`** 在 Shell 中读取当前选项、变量与 nameref 状态，支持 `-o/-v/-R`。`-O/-G` 通过 Windows 文件安全描述符与当前令牌比较所有者和主组。
+- **`test`、`[`** 在 Shell 中读取当前选项、变量与 nameref 状态，支持 `-o/-v/-R`，包括数组元素和已设置的数组引用。`-O/-G` 比较 Windows 文件安全描述符和当前令牌。`-r/-w/-x` 检查 Windows 访问权限，`-x` 也支持目录。`-t` 根据当前重定向和额外描述符检查终端。`-c/-p` 检查 Windows 设备类型，`-N` 比较访问和修改时间。Windows 不提供 Unix 块设备、套接字和特殊权限位，`-b/-S/-u/-g/-k` 返回假。GNU `test` 组仍未登记。
 - **工作进程快照** 在命令替换和管道完成后释放对应快照，避免长脚本持续累积。
 
 - **条件表达式**支持 `[[ ... ]]` 的算术比较、短路求值、扩展模式与 `nocasematch`。正则匹配更新 `BASH_REMATCH`，保留引用与字符类语义，非法正则返回 2。已通过 GNU `cond` 组。正则实现仍受底层引擎和 Windows locale 支持范围限制。
@@ -229,7 +229,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-23，IFS、`read`、`test` 与交互输出修复后，Windows 串行测试 414 通过、1 忽略，发布入口 133/133，固定矩阵 869/870，GNU 55/55 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。ConPTY 函数测试连续 15 次通过。
+- 2026-12-23，`test` 文件判断和终端描述符修复后，Windows 串行测试 416 通过、1 忽略，发布入口 133/133，固定矩阵 869/870，GNU 55/55 通过。唯一失败为环境 ACL 限制 `acl-named`，fmt 和 Clippy 通过。
 
 ## 9. 接手第一步
 

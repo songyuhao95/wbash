@@ -6943,6 +6943,30 @@ fn test_and_bracket_read_current_shell_options_and_variables() {
 }
 
 #[test]
+fn test_variable_and_file_flags_follow_shell_and_windows_state() {
+    let directory = TestDirectory::new();
+    fs::write(directory.path().join("file"), b"content").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            r#"values[3]=present; declare -A mapping; mapping[key]=value
+declare -n element='values[3]'; declare -n empty
+for name in 'values[3]' 'values[2]' 'values[@]' 'mapping[key]' 'mapping[missing]' element; do
+  test -v "$name"; printf '%s ' "$?"
+done
+test -R element; printf '%s ' "$?"; test -R empty; printf '%s\n' "$?"
+for flag in -b -g -k -S -u -N; do test "$flag" missing; printf '%s ' "$?"; done
+test -c /dev/null; printf '%s ' "$?"; test -p file; printf '%s\n' "$?""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"0 1 0 0 1 0 0 1\n1 1 1 1 1 1 0 1\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn conditional_regex_captures_quotes_and_statuses() {
     let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

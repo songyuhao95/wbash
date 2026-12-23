@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -307,7 +308,7 @@ pub fn test(
     _output: &mut dyn Write,
     errors: &mut dyn Write,
 ) -> i32 {
-    test_expression("test", arguments, errors, None, None)
+    test_expression("test", arguments, errors, TestContext::default(), None)
 }
 
 pub fn bracket(
@@ -324,7 +325,7 @@ pub fn bracket(
         let _ = writeln!(errors, "[: missing `]'");
         return 2;
     }
-    test_expression("[", expression, errors, None, None)
+    test_expression("[", expression, errors, TestContext::default(), None)
 }
 
 pub(crate) fn test_in_session(
@@ -332,6 +333,7 @@ pub(crate) fn test_in_session(
     name: &str,
     arguments: &[OsString],
     location: Option<(&OsStr, usize)>,
+    terminals: &BTreeSet<u32>,
     errors: &mut dyn Write,
 ) -> i32 {
     let arguments = if name == "[" {
@@ -347,7 +349,16 @@ pub(crate) fn test_in_session(
     } else {
         arguments
     };
-    test_expression(name, arguments, errors, Some(state), location)
+    test_expression(
+        name,
+        arguments,
+        errors,
+        TestContext {
+            state: Some(state),
+            terminals: Some(terminals),
+        },
+        location,
+    )
 }
 
 fn write_test_error(
@@ -371,10 +382,10 @@ fn test_expression(
     name: &str,
     arguments: &[OsString],
     errors: &mut dyn Write,
-    state: Option<&ShellState>,
+    context: TestContext<'_>,
     location: Option<(&OsStr, usize)>,
 ) -> i32 {
-    match evaluate_test(arguments, state) {
+    match evaluate_test(arguments, context) {
         Ok(value) => i32::from(!value),
         Err(error) => {
             write_test_error(name, &error, location, errors);
@@ -386,8 +397,22 @@ fn test_expression(
 pub(crate) fn evaluate_conditional_test(
     arguments: &[OsString],
     state: &ShellState,
+    terminals: &BTreeSet<u32>,
 ) -> Result<bool, String> {
-    evaluate_test(arguments, Some(state)).map_err(|error| error.to_string())
+    evaluate_test(
+        arguments,
+        TestContext {
+            state: Some(state),
+            terminals: Some(terminals),
+        },
+    )
+    .map_err(|error| error.to_string())
+}
+
+#[derive(Clone, Copy, Default)]
+struct TestContext<'a> {
+    state: Option<&'a ShellState>,
+    terminals: Option<&'a BTreeSet<u32>>,
 }
 
 enum TestError<'a> {
@@ -438,18 +463,18 @@ impl fmt::Display for TestError<'_> {
 
 type TestResult<'a> = Result<bool, TestError<'a>>;
 
-fn evaluate_test<'a>(operands: &'a [OsString], state: Option<&ShellState>) -> TestResult<'a> {
+fn evaluate_test<'a>(operands: &'a [OsString], context: TestContext<'_>) -> TestResult<'a> {
     match operands {
         [] => Ok(false),
         [value] => Ok(!value.is_empty()),
-        [operator, value] => two_argument_test(operator, value, state),
+        [operator, value] => two_argument_test(operator, value, context),
         [left, operator, right] => {
             let operator_text = operator.to_str().unwrap_or_default();
             match operator_text {
                 "-a" => Ok(!left.is_empty() && !right.is_empty()),
                 "-o" => Ok(!left.is_empty() || !right.is_empty()),
                 operator if is_binary_test(operator) => binary_test(left, operator, right),
-                _ if left == "!" => two_argument_test(operator, right, state).map(|value| !value),
+                _ if left == "!" => two_argument_test(operator, right, context).map(|value| !value),
                 _ if left.as_encoded_bytes().starts_with(b"(")
                     && right.as_encoded_bytes().starts_with(b")") =>
                 {
@@ -459,13 +484,13 @@ fn evaluate_test<'a>(operands: &'a [OsString], state: Option<&ShellState>) -> Te
             }
         }
         [negation, rest @ ..] if operands.len() == 4 && negation == "!" => {
-            evaluate_test(rest, state).map(|value| !value)
+            evaluate_test(rest, context).map(|value| !value)
         }
         [open, operator, value, close] if open == "(" && close == ")" => {
-            two_argument_test(operator, value, state)
+            two_argument_test(operator, value, context)
         }
         _ => {
-            let mut parser = TestParser(operands, state);
+            let mut parser = TestParser(operands, context);
             let result = parser.parse_or()?;
             if parser.0.is_empty() {
                 Ok(result)
@@ -476,7 +501,7 @@ fn evaluate_test<'a>(operands: &'a [OsString], state: Option<&ShellState>) -> Te
     }
 }
 
-struct TestParser<'a, 'state>(&'a [OsString], Option<&'state ShellState>);
+struct TestParser<'a, 'context>(&'a [OsString], TestContext<'context>);
 
 impl<'a> TestParser<'a, '_> {
     fn parse_or(&mut self) -> TestResult<'a> {
@@ -555,7 +580,26 @@ impl<'a> TestParser<'a, '_> {
 fn is_file_test(operator: &str) -> bool {
     matches!(
         operator,
-        "-e" | "-a" | "-f" | "-d" | "-s" | "-r" | "-w" | "-x" | "-t" | "-L" | "-h" | "-O" | "-G"
+        "-e" | "-a"
+            | "-b"
+            | "-c"
+            | "-d"
+            | "-f"
+            | "-g"
+            | "-h"
+            | "-k"
+            | "-L"
+            | "-N"
+            | "-O"
+            | "-G"
+            | "-p"
+            | "-r"
+            | "-s"
+            | "-S"
+            | "-t"
+            | "-u"
+            | "-w"
+            | "-x"
     )
 }
 
@@ -566,8 +610,9 @@ fn is_unary_test(operator: &str) -> bool {
 fn two_argument_test<'a>(
     operator: &'a OsStr,
     value: &OsStr,
-    state: Option<&ShellState>,
+    context: TestContext<'_>,
 ) -> TestResult<'a> {
+    let state = context.state;
     match operator.to_str() {
         Some("!" | "-z") => Ok(value.is_empty()),
         Some("-n") => Ok(!value.is_empty()),
@@ -582,8 +627,10 @@ fn two_argument_test<'a>(
         })),
         Some("-R") => Ok(value
             .to_str()
-            .is_some_and(|name| state.is_some_and(|state| state.nameref_target(name).is_some()))),
-        Some(operator) if is_file_test(operator) => Ok(file_test(operator, value)),
+            .is_some_and(|name| state.is_some_and(|state| state.nameref_is_set(name)))),
+        Some(operator) if is_file_test(operator) => {
+            Ok(file_test(operator, value, context.terminals))
+        }
         _ => Err(TestError::UnaryOperator(operator)),
     }
 }
@@ -607,39 +654,56 @@ fn is_binary_test(operator: &str) -> bool {
     )
 }
 
-fn file_test(operator: &str, value: &OsStr) -> bool {
-    let path = windows_path(value);
+fn file_test(operator: &str, value: &OsStr, terminals: Option<&BTreeSet<u32>>) -> bool {
+    let path = if value == "/dev/null" {
+        std::path::PathBuf::from("NUL")
+    } else {
+        windows_path(value)
+    };
     match operator {
         "-e" | "-a" => path.exists(),
+        "-b" | "-S" | "-u" | "-g" | "-k" => false,
+        "-c" | "-p" => {
+            use std::os::windows::fs::OpenOptionsExt;
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_CHAR, FILE_TYPE_PIPE, GetFileType};
+
+            std::fs::OpenOptions::new()
+                .access_mode(0)
+                .open(path)
+                .is_ok_and(|file| {
+                    let kind = unsafe { GetFileType(file.as_raw_handle()) };
+                    kind == if operator == "-c" { FILE_TYPE_CHAR } else { FILE_TYPE_PIPE }
+                })
+        }
         "-f" => path.is_file(),
         "-d" => path.is_dir(),
         "-s" => std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0),
+        "-N" => std::fs::metadata(path).is_ok_and(|metadata| {
+            matches!((metadata.accessed(), metadata.modified()), (Ok(accessed), Ok(modified)) if accessed <= modified)
+        }),
         "-r" | "-w" => {
-            let mut options = std::fs::OpenOptions::new();
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::OpenOptionsExt;
-                use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
-                options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-            }
-            options
-                .read(operator == "-r")
-                .write(operator == "-w")
-                .open(path)
-                .is_ok()
+            use windows_sys::Win32::Storage::FileSystem::{FILE_READ_DATA, FILE_WRITE_DATA};
+            let access = if operator == "-r" { FILE_READ_DATA } else { FILE_WRITE_DATA };
+            crate::windows_permissions::open_security(&path, access, true).is_ok()
         }
         "-x" => {
-            path.is_file()
-                && path.extension().is_some_and(|extension| {
+            use windows_sys::Win32::Storage::FileSystem::FILE_EXECUTE;
+            let executable = path.is_dir()
+                || path.is_file() && path.extension().is_some_and(|extension| {
                     extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("com")
-                })
+                });
+            executable && crate::windows_permissions::open_security(&path, FILE_EXECUTE, true).is_ok()
         }
-        "-t" => match parse_shell_integer(value) {
-            Some(0) => io::stdin().is_terminal(),
-            Some(1) => io::stdout().is_terminal(),
-            Some(2) => io::stderr().is_terminal(),
-            _ => false,
-        },
+        "-t" => parse_shell_integer(value).is_some_and(|fd| match terminals {
+            Some(terminals) => u32::try_from(fd).is_ok_and(|fd| terminals.contains(&fd)),
+            None => match fd {
+                0 => io::stdin().is_terminal(),
+                1 => io::stdout().is_terminal(),
+                2 => io::stderr().is_terminal(),
+                _ => false,
+            },
+        }),
         "-L" | "-h" => {
             std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
         }
