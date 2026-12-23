@@ -383,6 +383,8 @@ pub struct ShellState {
     #[serde(default)]
     pub(crate) functions: HashMap<String, String>,
     #[serde(default)]
+    pub(crate) exported_functions: BTreeSet<String>,
+    #[serde(default)]
     pub(crate) completion_specs: BTreeMap<String, crate::completion::CompletionSpec>,
     #[serde(default)]
     pub(crate) active_completion: Option<BTreeSet<String>>,
@@ -1121,6 +1123,7 @@ impl ShellState {
             return;
         }
         self.bash_arrays_initialized = true;
+        self.import_functions();
         if self.random_seed.get() == 0 {
             self.random_seed.set(1);
         }
@@ -1177,6 +1180,48 @@ impl ShellState {
 
     pub(crate) fn shell_pid(&self) -> u32 {
         self.shell_pid.unwrap_or_else(std::process::id)
+    }
+
+    fn import_functions(&mut self) {
+        for (key, value) in std::env::vars_os() {
+            let Some(name) = key
+                .to_str()
+                .and_then(|key| key.strip_prefix("BASH_FUNC_"))
+                .and_then(|key| key.strip_suffix("%%"))
+            else {
+                continue;
+            };
+            let value = shell_text::from_native(&value);
+            if let Some(body) = value
+                .to_str()
+                .and_then(|value| crate::shell::parse_exported_function(name, value))
+            {
+                self.functions.insert(name.to_owned(), body);
+                self.exported_functions.insert(name.to_owned());
+            } else {
+                unsafe { std::env::remove_var(&key) };
+            }
+        }
+    }
+
+    fn sync_function_environment(&self, name: &str) {
+        let key = format!("BASH_FUNC_{name}%%");
+        if self.exported_functions.contains(name)
+            && let Some(body) = self.functions.get(name)
+        {
+            let value = format!("() {{\n{body}\n}}");
+            unsafe { std::env::set_var(key, shell_text::to_native(OsStr::new(&value))) };
+        } else {
+            unsafe { std::env::remove_var(key) };
+        }
+    }
+
+    pub(crate) fn define_function(&mut self, name: String, body: String, line: usize) {
+        self.function_lines.insert(name.clone(), line);
+        self.functions.insert(name.clone(), body);
+        if self.exported_functions.contains(&name) {
+            self.sync_function_environment(&name);
+        }
     }
 
     pub(crate) fn initialize_directory_variables(&mut self) {
@@ -4016,6 +4061,21 @@ impl ShellState {
             return self.set_namerefs(operands, nameref == Some(true), diagnostics);
         }
         if function || function_names {
+            if function
+                && let Some(enabled) = export
+                && !print
+                && !operands.is_empty()
+            {
+                let mut status = 0;
+                for operand in operands {
+                    let name = operand.to_string_lossy();
+                    if let Err(error) = self.set_function_export(&name, enabled) {
+                        diagnostics.report(format_args!("{name}: {error}"));
+                        status = 1;
+                    }
+                }
+                return status;
+            }
             return self.print_function_definitions(operands, function_names, output, diagnostics);
         }
         if operands.is_empty() && case.enabled != 0 && !local {
@@ -4788,6 +4848,49 @@ impl ShellState {
         output: &mut dyn Write,
         errors: &mut dyn Write,
     ) -> i32 {
+        let mut index = 0;
+        let mut functions = false;
+        let mut enabled = true;
+        while let Some(option) = arguments.get(index).and_then(|argument| argument.to_str()) {
+            if option == "--" {
+                index += 1;
+                break;
+            }
+            if !option.starts_with('-')
+                || option.len() < 2
+                || !option[1..]
+                    .bytes()
+                    .all(|flag| matches!(flag, b'f' | b'n' | b'p'))
+            {
+                break;
+            }
+            functions |= option[1..].contains('f');
+            enabled &= !option[1..].contains('n');
+            index += 1;
+        }
+        if functions {
+            let operands = &arguments[index..];
+            if operands.is_empty() {
+                for name in &self.exported_functions {
+                    if let Some(body) = self.functions.get(name)
+                        && (write_function_definition(name, body, output).is_err()
+                            || writeln!(output, "declare -fx {name}").is_err())
+                    {
+                        return 1;
+                    }
+                }
+                return 0;
+            }
+            let mut status = 0;
+            for operand in operands {
+                let name = operand.to_string_lossy();
+                if let Err(error) = self.set_function_export(&name, enabled) {
+                    let _ = writeln!(errors, "export: {name}: {error}");
+                    status = 1;
+                }
+            }
+            return status;
+        }
         let arguments = arguments
             .strip_prefix(&[OsString::from("--")])
             .unwrap_or(arguments);
@@ -4820,6 +4923,22 @@ impl ShellState {
             self.set_export_attribute(self.variable_scope(name), name, true);
         }
         status
+    }
+
+    fn set_function_export(&mut self, name: &str, enabled: bool) -> Result<(), &'static str> {
+        if !crate::shell::valid_exported_function_name(name) {
+            return Err("cannot export");
+        }
+        if !self.functions.contains_key(name) {
+            return Err("not a function");
+        }
+        if enabled {
+            self.exported_functions.insert(name.to_owned());
+            self.sync_function_environment(name);
+        } else if self.exported_functions.remove(name) {
+            self.sync_function_environment(name);
+        }
+        Ok(())
     }
 
     fn print_exported(
@@ -4946,7 +5065,7 @@ impl ShellState {
         let mut status = 0;
         for argument in arguments {
             let raw = argument.to_string_lossy();
-            let name = if nameref_mode {
+            let name = if nameref_mode || function_mode {
                 raw.into_owned()
             } else if let Some((array_name, index)) = crate::shell::array_parameter(&raw) {
                 format!("{}[{index}]", self.resolve_reference(array_name))
@@ -4962,6 +5081,9 @@ impl ShellState {
             if function_mode {
                 self.functions.remove(name.as_str());
                 self.function_lines.remove(name.as_str());
+                if self.exported_functions.remove(name.as_str()) {
+                    self.sync_function_environment(&name);
+                }
             } else if let Some((array_name, index)) = crate::shell::array_parameter(&name) {
                 if self.check_writable(array_name).is_err() {
                     diagnostics.report(format_args!(

@@ -6967,6 +6967,66 @@ test -c /dev/null; printf '%s ' "$?"; test -p file; printf '%s\n' "$?""#,
 }
 
 #[test]
+fn exported_functions_are_inherited_updated_and_removed() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .env("WBASH_TEST_SHELL", env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"greet() { printf 'first\n'; }; foo-a() { printf 'hyphen\n'; }
+export -f greet foo-a
+"$WBASH_TEST_SHELL" -c 'greet; foo-a'
+greet() { printf 'updated\n'; }; "$WBASH_TEST_SHELL" -c 'greet'
+export -nf greet; "$WBASH_TEST_SHELL" -c 'type -t greet' || printf 'unexported\n'
+unset -f foo-a; "$WBASH_TEST_SHELL" -c 'type -t foo-a' || printf 'removed\n'
+declare -fx greet; "$WBASH_TEST_SHELL" -c 'greet'"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"first\nhyphen\nupdated\nunexported\nremoved\nupdated\n"
+    );
+}
+
+#[test]
+fn imported_function_environment_never_executes_trailing_commands() {
+    let directory = TestDirectory::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .env("BASH_FUNC_valid%%", "() { printf 'valid\\n'; }")
+        .env("BASH_FUNC_invalid%%", "() { :; }; printf unsafe > marker")
+        .args(["-c", "valid; type -t invalid || printf 'rejected\\n'"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"valid\nrejected\n");
+    assert!(!directory.path().join("marker").exists());
+}
+
+#[test]
+fn exported_functions_preserve_heredocs_in_child_shells() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .env("WBASH_TEST_SHELL", env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"render() {
+cat <<'END'
+}
+literal $value
+END
+}
+export -f render
+"$WBASH_TEST_SHELL" -c render"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"}\nliteral $value\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn conditional_regex_captures_quotes_and_statuses() {
     let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

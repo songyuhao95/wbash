@@ -3919,11 +3919,7 @@ fn start(
                 }
             }
             crate::shell::CompoundCommand::FunctionDefinition { name, body } => {
-                session
-                    .state
-                    .function_lines
-                    .insert(name.clone(), session.line);
-                session.state.functions.insert(name, body);
+                session.state.define_function(name, body, session.line);
                 0
             }
             crate::shell::CompoundCommand::Coproc { name, source } => {

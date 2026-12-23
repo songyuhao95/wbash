@@ -5384,6 +5384,45 @@ fn coproc_compound_at(
     Ok(Some((end, name, cursor)))
 }
 
+pub(crate) fn valid_exported_function_name(name: &str) -> bool {
+    let mut characters = name.chars();
+    characters
+        .next()
+        .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
+        && characters.all(|character| {
+            character == '_'
+                || character == '-'
+                || character == '.'
+                || character.is_ascii_alphanumeric()
+        })
+}
+
+pub(crate) fn parse_exported_function(name: &str, value: &str) -> Option<String> {
+    if !valid_exported_function_name(name) || !value.starts_with("() {") {
+        return None;
+    }
+    let source = format!("{name}{value}");
+    let mut pipelines = script_commands_with_extglob(&source, false).ok()?;
+    if pipelines.len() != 1 {
+        return None;
+    }
+    let pipeline = pipelines.pop()?;
+    if pipeline.background || pipeline.inverted || pipeline.stages.len() != 1 {
+        return None;
+    }
+    let stage = pipeline.stages.into_iter().next()?;
+    if !stage.redirects.is_empty()
+        || !stage.words.is_empty()
+        || !stage.prefix_assignments.is_empty()
+    {
+        return None;
+    }
+    match stage.compound? {
+        CompoundCommand::FunctionDefinition { name: parsed, body } if parsed == name => Some(body),
+        _ => None,
+    }
+}
+
 fn function_definition_at(
     source: &str,
     start: usize,
@@ -5428,7 +5467,10 @@ fn function_definition_at(
     }
     cursor += first.len_utf8();
     while let Some(character) = source[cursor..].chars().next()
-        && (character == '_' || character.is_ascii_alphanumeric())
+        && (character == '_'
+            || character == '-'
+            || character == '.'
+            || character.is_ascii_alphanumeric())
     {
         cursor += character.len_utf8();
     }
