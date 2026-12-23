@@ -6444,6 +6444,81 @@ fn jobs_lists_background_commands_until_they_are_waited() {
 }
 
 #[test]
+fn job_specs_are_shared_by_jobs_kill_and_wait() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "sleep 2.1 &\nfirst=$!\nsleep 2.2 &\nsecond=$!\njobs -p %1 %2\nprintf '%s\\n%s\\n' \"$first\" \"$second\"\nkill -0 %?2.1\nprintf 'unique:%s\\n' \"$?\"\nkill -0 %sleep 2>/dev/null\nprintf 'ambiguous:%s\\n' \"$?\"\nkill -0 %-\nprintf 'previous:%s\\n' \"$?\"\nwait %1\nprintf 'first:%s\\n' \"$?\"\nwait %2\nprintf 'second:%s\\n' \"$?\"",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let stdout = std::str::from_utf8(&result.stdout).unwrap();
+    let lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(lines.len(), 9, "{stdout:?}");
+    assert_eq!(lines[0], lines[2]);
+    assert_eq!(lines[1], lines[3]);
+    assert_eq!(
+        &lines[4..],
+        [
+            "unique:0",
+            "ambiguous:1",
+            "previous:0",
+            "first:0",
+            "second:0"
+        ]
+        .as_slice()
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn wait_returns_job_status_and_wait_without_ids_returns_success() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "(sleep 0.1; exit 7) &\nwait %1\nprintf 'job:%s\\n' \"$?\"\n(exit 9) &\nwait\nprintf 'all:%s\\n' \"$?\"\nwait -n\nprintf 'none:%s\\n' \"$?\"",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"job:7\nall:0\nnone:127\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn wait_n_returns_the_first_completed_job_after_listing() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "(sleep 2; exit 4) &\n(sleep 0.1; exit 7) &\njobs -r >/dev/null\nwait -n\nprintf 'next:%s\\n' \"$?\"\nwait %1\nprintf 'remaining:%s\\n' \"$?\"",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"next:7\nremaining:4\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn jobs_x_replaces_job_specs_and_wait_caches_pid_status() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "(sleep 0.1; exit 7) &\npid=$!\njobs -x printf '%s\\n' %1\nprintf '%s\\n' \"$pid\"\nwait \"$pid\"\nwait \"$pid\"\nprintf 'cached:%s\\n' \"$?\"\n(exit 0) &\njobs -p %1 >/dev/null\nwait",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let stdout = std::str::from_utf8(&result.stdout).unwrap();
+    let lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(lines.len(), 3, "{stdout:?}");
+    assert_eq!(lines[0], lines[1]);
+    assert_eq!(lines[2], "cached:7");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn double_bracket_conditionals_match_patterns_regex_files_and_boolean_logic() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

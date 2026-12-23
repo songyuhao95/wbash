@@ -2499,16 +2499,18 @@ impl<'a> Session<'a> {
             inherited,
         )?;
         let pid = process.id();
-        self.state.next_job_id += 1;
+        let id = crate::job_control::available_job_id(&self.state.background_jobs);
+        self.state.completed_jobs.remove(&pid);
         self.state.last_background_pid = Some(pid);
         self.state
             .background_jobs
             .push(crate::children::BackgroundJob {
-                id: self.state.next_job_id,
+                id,
                 pid,
                 command: source.to_owned(),
                 process,
                 status: None,
+                notified: false,
             });
         Ok(())
     }
@@ -4248,6 +4250,41 @@ fn execute_prepared(
             return result;
         }
         return execute_prepared(name, rest, source_prefix, in_pipeline, streams, session);
+    }
+    if program == "jobs"
+        && !session.state.functions.contains_key("jobs")
+        && let Ok(options) = crate::job_control::jobs_options(arguments)
+        && options.execute
+    {
+        let mut operands = arguments[options.first_operand..].to_vec();
+        for operand in &mut operands {
+            if let Some(specification) = operand.to_str()
+                && specification.starts_with('%')
+            {
+                match crate::job_control::resolve_job(&session.state.background_jobs, specification)
+                {
+                    Ok(index) => {
+                        *operand = session.state.background_jobs[index].pid.to_string().into()
+                    }
+                    Err(crate::job_control::JobSpecError::Ambiguous) => {
+                        streams
+                            .diagnostic(format_args!("jobs: {specification}: ambiguous job spec"));
+                    }
+                    Err(crate::job_control::JobSpecError::NotFound) => {}
+                }
+            }
+        }
+        let Some((command, arguments)) = operands.split_first() else {
+            return StageResult::Status(0);
+        };
+        return execute_prepared(
+            command,
+            arguments,
+            source_prefix,
+            in_pipeline,
+            streams,
+            session,
+        );
     }
     if program == "exec" && session.state.restricted {
         session.runtime_diagnostic(&mut streams, &"exec: restricted");

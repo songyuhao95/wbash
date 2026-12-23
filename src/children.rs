@@ -121,4 +121,5 @@ pub struct BackgroundJob {
     pub command: String,
     pub process: Process,
     pub status: Option<i32>,
+    pub notified: bool,
 }

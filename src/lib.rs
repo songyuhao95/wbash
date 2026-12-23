@@ -21,6 +21,7 @@ mod history;
 mod iconv;
 mod install;
 mod interactive;
+mod job_control;
 mod jq;
 mod less;
 #[cfg(windows)]

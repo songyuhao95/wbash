@@ -14,6 +14,7 @@ use crate::{
     command_cache::CommandCache,
     glob::PatternLocale,
     history::History,
+    job_control::{self, JobSpecError},
     shell::{UnboundParameter, valid_variable_name},
     shell_text,
 };
@@ -248,6 +249,19 @@ pub(crate) fn signal_spec(specification: &str) -> Option<i32> {
         .map(|(_, number)| *number)
 }
 
+fn write_job_error(
+    errors: &mut dyn Write,
+    builtin: &str,
+    specification: &str,
+    error: JobSpecError,
+) {
+    let message = match error {
+        JobSpecError::NotFound => "no such job",
+        JobSpecError::Ambiguous => "ambiguous job spec",
+    };
+    let _ = writeln!(errors, "{builtin}: {specification}: {message}");
+}
+
 fn write_signal_table(output: &mut dyn Write) {
     for chunk in SIGNALS.chunks(4) {
         for (index, (name, number)) in chunk.iter().enumerate() {
@@ -409,7 +423,7 @@ pub struct ShellState {
     #[serde(skip)]
     pub(crate) descriptors: BTreeMap<u32, std::fs::File>,
     #[serde(skip)]
-    pub(crate) next_job_id: usize,
+    pub(crate) completed_jobs: BTreeMap<u32, i32>,
     #[serde(skip)]
     pub(crate) random_seed: Cell<i64>,
     #[serde(skip)]
@@ -2538,32 +2552,27 @@ impl ShellState {
         let exit_code = 128 + signal as u32;
         let mut status = 0;
         for target in targets {
-            if target == "%" || target == "%%" || target == "%+" {
-                let Some(job) = self.background_jobs.last_mut() else {
-                    let _ = writeln!(errors, "kill: {target}: no such job");
-                    status = 1;
-                    continue;
+            if target.starts_with('%') {
+                let index = match job_control::resolve_job(&self.background_jobs, target) {
+                    Ok(index) => index,
+                    Err(error) => {
+                        write_job_error(errors, "kill", target, error);
+                        status = 1;
+                        continue;
+                    }
                 };
-                if signal != 0
-                    && let Err(error) = job.process.terminate(exit_code)
+                let job = &mut self.background_jobs[index];
+                if job.status.is_none()
+                    && let Ok(Some(status)) = job.process.try_wait()
                 {
-                    let _ = writeln!(errors, "kill: {target}: {error}");
-                    status = 1;
+                    job.status = Some(status);
+                    job.notified = false;
                 }
-                continue;
-            }
-            if let Some(job_number) = target.strip_prefix('%')
-                && let Ok(job_number) = job_number.parse::<usize>()
-            {
-                let Some(job) = self
-                    .background_jobs
-                    .iter_mut()
-                    .find(|job| job.id == job_number)
-                else {
-                    let _ = writeln!(errors, "kill: {target}: no such job");
+                if job.status.is_some() {
+                    let _ = writeln!(errors, "kill: {target}: no such process");
                     status = 1;
                     continue;
-                };
+                }
                 if signal != 0
                     && let Err(error) = job.process.terminate(exit_code)
                 {
@@ -3180,46 +3189,116 @@ impl ShellState {
         _output: &mut dyn Write,
         errors: &mut dyn Write,
     ) -> i32 {
-        if arguments.is_empty() {
-            let jobs = std::mem::take(&mut self.background_jobs);
-            let mut status = 0;
-            for mut job in jobs {
-                status = match job.process.wait() {
-                    Ok(Some(status)) => status,
-                    Ok(None) => 130,
-                    Err(error) => {
-                        let _ = writeln!(errors, "wait: {}: {error}", job.pid);
-                        127
-                    }
-                };
+        let mut first = 0;
+        let mut any = false;
+        while let Some(argument) = arguments.get(first).and_then(|argument| argument.to_str()) {
+            if argument == "--" {
+                first += 1;
+                break;
             }
-            return status;
+            if argument == "-n" {
+                any = true;
+                first += 1;
+            } else if argument.starts_with('-') && argument.len() > 1 {
+                let _ = writeln!(errors, "wait: {argument}: invalid option");
+                return 2;
+            } else {
+                break;
+            }
+        }
+        if any {
+            loop {
+                for job in &mut self.background_jobs {
+                    if job.status.is_none()
+                        && let Ok(Some(status)) = job.process.try_wait()
+                    {
+                        job.status = Some(status);
+                        job.notified = false;
+                    }
+                }
+                if let Some(index) = self
+                    .background_jobs
+                    .iter()
+                    .position(|job| job.status.is_some() && !job.notified)
+                {
+                    return self.wait_job(index, errors);
+                }
+                if !self.background_jobs.iter().any(|job| job.status.is_none()) {
+                    return 127;
+                }
+                if crate::children::interrupted() {
+                    return 130;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        if first == arguments.len() {
+            while !self.background_jobs.is_empty() {
+                if self.wait_job(0, errors) == 130 && crate::children::interrupted() {
+                    return 130;
+                }
+            }
+            self.completed_jobs.clear();
+            return 0;
         }
         let mut status = 0;
-        for argument in arguments {
-            let Some(pid) = argument
-                .to_str()
-                .and_then(|value| value.parse::<u32>().ok())
-            else {
-                let _ = writeln!(errors, "wait: {}: not a child", argument.to_string_lossy());
-                status = 127;
+        for argument in &arguments[first..] {
+            let argument = argument.to_string_lossy();
+            if let Ok(pid) = argument.parse::<u32>()
+                && let Some(completed) = self.completed_jobs.get(&pid)
+            {
+                status = *completed;
                 continue;
-            };
-            let Some(index) = self.background_jobs.iter().position(|job| job.pid == pid) else {
-                let _ = writeln!(errors, "wait: {pid}: not a child");
-                status = 127;
-                continue;
-            };
-            let mut job = self.background_jobs.remove(index);
-            status = match job.process.wait() {
-                Ok(Some(status)) => status,
-                Ok(None) => 130,
-                Err(error) => {
-                    let _ = writeln!(errors, "wait: {pid}: {error}");
-                    127
+            }
+            let job = if argument.starts_with('%') {
+                match job_control::resolve_job(&self.background_jobs, &argument) {
+                    Ok(index) => Some(index),
+                    Err(error) => {
+                        write_job_error(errors, "wait", &argument, error);
+                        None
+                    }
+                }
+            } else {
+                match argument.parse::<u32>() {
+                    Ok(pid) => {
+                        let found = self.background_jobs.iter().position(|job| job.pid == pid);
+                        if found.is_none() {
+                            let _ = writeln!(errors, "wait: {pid}: not a child");
+                        }
+                        found
+                    }
+                    Err(_) => {
+                        let _ = writeln!(errors, "wait: {argument}: not a pid or valid job spec");
+                        status = 1;
+                        continue;
+                    }
                 }
             };
+            status = job.map_or(127, |index| self.wait_job(index, errors));
+            if crate::children::interrupted() {
+                return 130;
+            }
         }
+        status
+    }
+
+    fn wait_job(&mut self, index: usize, errors: &mut dyn Write) -> i32 {
+        let job = &mut self.background_jobs[index];
+        let status = match job
+            .status
+            .map_or_else(|| job.process.wait(), |status| Ok(Some(status)))
+        {
+            Ok(Some(status)) => {
+                self.completed_jobs.insert(job.pid, status);
+                status
+            }
+            Ok(None) => return 130,
+            Err(error) => {
+                let _ = writeln!(errors, "wait: {}: {error}", job.pid);
+                127
+            }
+        };
+        self.background_jobs.remove(index);
         status
     }
 
@@ -3229,39 +3308,94 @@ impl ShellState {
         output: &mut dyn Write,
         errors: &mut dyn Write,
     ) -> i32 {
-        if !arguments.is_empty() {
-            let _ = writeln!(
-                errors,
-                "jobs: options and job specifications are not supported"
-            );
-            return 2;
-        }
-        let count = self.background_jobs.len();
-        for (index, job) in self.background_jobs.iter_mut().enumerate() {
+        let options = match job_control::jobs_options(arguments) {
+            Ok(options) => options,
+            Err(job_control::JobsOptionError::Invalid(option)) => {
+                let _ = writeln!(errors, "jobs: -{option}: invalid option");
+                return 2;
+            }
+            Err(job_control::JobsOptionError::ConflictingFormat) => {
+                let _ = writeln!(errors, "jobs: no other options allowed with `-x'");
+                return 1;
+            }
+        };
+        let form = options.format;
+        let state = options.state;
+        let first = options.first_operand;
+        for job in &mut self.background_jobs {
             if job.status.is_none() {
                 match job.process.try_wait() {
-                    Ok(status) => job.status = status,
+                    Ok(Some(status)) => {
+                        job.status = Some(status);
+                        job.notified = false;
+                    }
+                    Ok(None) => {}
                     Err(error) => {
                         let _ = writeln!(errors, "jobs: {}: {error}", job.pid);
-                        continue;
                     }
                 }
             }
-            let marker = if index + 1 == count {
+        }
+        let (current, previous) = job_control::job_markers(&self.background_jobs);
+        let mut selected = Vec::new();
+        let mut status = 0;
+        if first == arguments.len() {
+            selected.extend(0..self.background_jobs.len());
+        } else {
+            for argument in &arguments[first..] {
+                let argument = argument.to_string_lossy();
+                match job_control::resolve_job(&self.background_jobs, &argument) {
+                    Ok(index) if !selected.contains(&index) => selected.push(index),
+                    Ok(_) => {}
+                    Err(error) => {
+                        write_job_error(errors, "jobs", &argument, error);
+                        status = 1;
+                    }
+                }
+            }
+        }
+        for index in selected {
+            let job = &mut self.background_jobs[index];
+            if (job.status.is_some() && job.notified)
+                || (state == 'r' && job.status.is_some())
+                || state == 's'
+                || (form == 'n' && job.notified)
+            {
+                continue;
+            }
+            let marker = if Some(index) == current {
                 '+'
-            } else if index + 2 == count {
+            } else if Some(index) == previous {
                 '-'
             } else {
                 ' '
             };
-            let state = job
-                .status
-                .map_or_else(|| "Running".to_owned(), |status| format!("Done ({status})"));
-            if writeln!(output, "[{}]{marker} {state}\t{}", job.id, job.command).is_err() {
+            let result = if form == 'p' {
+                writeln!(output, "{}", job.pid)
+            } else {
+                let label = match job.status {
+                    None => "Running".to_owned(),
+                    Some(0) => "Done".to_owned(),
+                    Some(status) => format!("Exit {status}"),
+                };
+                if form == 'l' {
+                    writeln!(
+                        output,
+                        "[{}]{marker} {:5} {label:<16} {}",
+                        job.id, job.pid, job.command
+                    )
+                } else {
+                    writeln!(output, "[{}]{marker} {label:<16} {}", job.id, job.command)
+                }
+            };
+            if result.is_err() {
                 return 1;
             }
+            if form != 'p' {
+                job.notified = true;
+            }
         }
-        0
+        status
     }
 
     pub(crate) fn shopt_enabled(&self, option: &str) -> bool {
