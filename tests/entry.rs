@@ -43,6 +43,44 @@ impl Drop for TestDirectory {
 
 #[test]
 #[cfg(windows)]
+fn public_id_and_clear_use_windows_identity_and_terminal_sequences() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "id -u; id -g; id -G; id -un; clear -x"])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    let text = String::from_utf8(result.stdout).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 5);
+    assert!(lines[0].parse::<u32>().is_ok() && lines[1].parse::<u32>().is_ok());
+    assert!(
+        lines[2]
+            .split_whitespace()
+            .all(|value| value.parse::<u32>().is_ok())
+    );
+    assert!(!lines[3].is_empty());
+    assert_eq!(lines[4], "\x1b[H\x1b[2J");
+
+    let id = directory.entry("id");
+    let zero = Command::new(&id).args(["-uz"]).output().unwrap();
+    assert_eq!(zero.status.code(), Some(0), "{zero:?}");
+    assert_eq!(zero.stdout, format!("{}\0", lines[0]).as_bytes());
+    let invalid = Command::new(&id).args(["-u", "-g"]).output().unwrap();
+    assert!(!invalid.status.success() && !invalid.stderr.is_empty());
+    for (name, executable) in [("id", id), ("clear", directory.entry("clear"))] {
+        let help = Command::new(executable).arg("--help").output().unwrap();
+        assert_eq!(help.status.code(), Some(0), "{help:?}");
+        assert!(help.stderr.is_empty());
+        let help = String::from_utf8(help.stdout).unwrap();
+        assert!(help.contains(name) && help.contains("Usage:") && help.contains("--help"));
+    }
+}
+
+#[test]
+#[cfg(windows)]
 fn public_uname_and_timeout_report_platform_and_child_status() {
     let directory = TestDirectory::new();
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))

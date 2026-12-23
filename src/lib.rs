@@ -2,6 +2,7 @@ mod aliases;
 mod awk;
 mod checksum;
 mod children;
+mod clear;
 mod cmp;
 mod command_cache;
 mod compression;
@@ -54,6 +55,8 @@ mod which;
 mod windows_acl;
 #[cfg(windows)]
 mod windows_attributes;
+#[cfg(windows)]
+mod windows_identity;
 #[cfg(windows)]
 mod windows_metadata;
 #[cfg(windows)]
@@ -579,6 +582,7 @@ fn has_utility(name: &str) -> bool {
 fn builtin(command: &str) -> Option<Utility> {
     match command {
         "cat" => Some(files::cat),
+        "clear" => Some(clear::clear),
         "hexdump" => Some(hexdump::hexdump),
         "strings" => Some(strings::strings),
         "xxd" => Some(xxd::xxd),
@@ -689,6 +693,8 @@ fn builtin(command: &str) -> Option<Utility> {
         "test" => Some(shell_builtins::test),
         "[" => Some(shell_builtins::bracket),
         "printf" => Some(printf::printf),
+        #[cfg(windows)]
+        "id" => Some(windows_identity::id),
         #[cfg(windows)]
         "ps" => Some(ps::ps),
         "printenv" => Some(|args, _, output, _| shell_builtins::printenv(args, output)),

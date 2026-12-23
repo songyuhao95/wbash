@@ -50,6 +50,7 @@ CASES = {
     "base64": ([], b"a\0b"),
     "basename": ([r"child dir\file.txt", ".txt"], b""),
     "cksum": (["rows"], b""),
+    "clear": (["-x"], b""),
     "chmod": (["u-w", "rows"], b""),
     "chown": (["--reference=rows", "other"], b""),
     "chgrp": (["--reference=rows", "other"], b""),
@@ -88,6 +89,7 @@ CASES = {
     "xzcat": ([], lzma.compress(b"a\0b\r\n")),
     "hexdump": (["-C"], b"\x00\xff\r\nabc"),
     "iconv": (["-f", "ISO-8859-1", "-t", "UTF-16LE"], b"\x80\xe9"),
+    "id": (["-u"], b""),
     "install": (["-D", "rows", "child dir/bin/copy"], b""),
     "updatedb": (["-l0", "-U", "tree", "-o", "lookup.db"], b""),
     "locate": (["-d", "lookup.db", "-b", "file"], b""),
@@ -614,6 +616,16 @@ printf 'parent:<%s>\n' "$SOURCED"'''],
                 assert help_shell.stderr == help_standalone.stderr == b"", (help_shell, help_standalone)
                 assert help_shell.stdout == help_standalone.stdout, (help_shell, help_standalone)
                 assert name.encode() in help_shell.stdout and b"--help" in help_shell.stdout, help_shell
+            if name in ("id", "clear"):
+                if name == "id":
+                    assert shell.stdout == standalone.stdout and shell.stdout.strip().isdigit(), (shell, standalone)
+                else:
+                    assert shell.stdout == standalone.stdout == b"\x1b[H\x1b[2J", (shell, standalone)
+                help_shell = run([driver, "-c", f"{name} --help"], shell_dir, b"")
+                help_standalone = run([directory / f"{name}.exe", "--help"], standalone_dir, b"")
+                assert help_shell.returncode == help_standalone.returncode == 0, (help_shell, help_standalone)
+                assert help_shell.stderr == help_standalone.stderr == b"", (help_shell, help_standalone)
+                assert help_shell.stdout == help_standalone.stdout and b"Usage:" in help_shell.stdout and b"--help" in help_shell.stdout, help_shell
             if name == "mktemp":
                 for result, path in ((shell, shell_dir), (standalone, standalone_dir)):
                     filename = result.stdout.decode().strip()
