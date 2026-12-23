@@ -23,6 +23,8 @@ mod interactive;
 mod less;
 mod line_endings;
 mod locate;
+#[cfg(windows)]
+mod nohup;
 mod pager;
 mod pipeline;
 mod printf;
@@ -708,6 +710,8 @@ fn builtin(command: &str) -> Option<Utility> {
         "[" => Some(shell_builtins::bracket),
         "printf" => Some(printf::printf),
         "watch" => Some(watch::watch),
+        #[cfg(windows)]
+        "nohup" => Some(nohup::nohup),
         #[cfg(windows)]
         "id" => Some(windows_identity::id),
         #[cfg(windows)]

@@ -43,6 +43,62 @@ impl Drop for TestDirectory {
 
 #[test]
 #[cfg(windows)]
+fn public_nohup_preserves_status_and_survives_shell_exit() {
+    let directory = TestDirectory::new();
+    let nohup = directory.entry("nohup");
+    let shell = env!("CARGO_BIN_EXE_wbash");
+    let result = Command::new(&nohup)
+        .args(["printf", "%s", "中文路径"])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, "中文路径".as_bytes());
+    let failed = Command::new(&nohup)
+        .args(["cmd.exe", "/d", "/c", "exit", "7"])
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(7), "{failed:?}");
+    let missing = Command::new(&nohup)
+        .arg("wbash-no-such-command")
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(127), "{missing:?}");
+    let mut parent = Command::new(shell)
+        .args([
+            "-c",
+            "nohup \"$1\" -c \"$2\"",
+            "wbash",
+            shell,
+            "printf ready > ready; sleep 2; printf done > done",
+        ])
+        .current_dir(directory.path())
+        .env_remove("BASH_ENV")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let wait_for = |path: &Path| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !path.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        path.exists()
+    };
+    let ready = wait_for(&directory.path().join("ready"));
+    let _ = parent.kill();
+    let _ = parent.wait();
+    assert!(ready, "detached command did not start");
+    assert!(
+        wait_for(&directory.path().join("done")),
+        "detached command stopped with its shell"
+    );
+    assert_eq!(fs::read(directory.path().join("done")).unwrap(), b"done");
+}
+
+#[test]
+#[cfg(windows)]
 fn public_watch_repeats_commands_and_reports_failures() {
     let directory = TestDirectory::new();
     let watch = directory.entry("watch");

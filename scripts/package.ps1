@@ -19,7 +19,7 @@ $executable = Join-Path $targetDirectory "$architecture/release/wbash.exe"
 [IO.Directory]::CreateDirectory($outputDirectory) | Out-Null
 $commands = 'cat', 'head', 'tail', 'grep', 'sed', 'awk',
             'cd', 'pwd', 'echo', 'printf', 'cut', 'sort', 'uniq',
-            'wc', 'tr', 'tee', 'find', 'xargs', 'expr', 'seq', 'sleep', 'yes', 'date', 'env', 'uname', 'timeout', 'id', 'clear', 'pgrep', 'pkill', 'ssh', 'scp', 'watch',
+            'wc', 'tr', 'tee', 'find', 'xargs', 'expr', 'seq', 'sleep', 'yes', 'date', 'env', 'uname', 'timeout', 'id', 'clear', 'pgrep', 'pkill', 'ssh', 'scp', 'watch', 'nohup',
             'ls', 'ps', 'touch', 'mkdir', 'rmdir', 'cp', 'mv', 'rm',
             'du', 'df', 'diff', 'sdiff', 'diff3', 'patch',
             'base32', 'base64', 'basename', 'cksum', 'comm', 'csplit',

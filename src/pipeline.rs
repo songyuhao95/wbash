@@ -4601,7 +4601,7 @@ fn execute_prepared(
         && let Some(utility) = builtin(name)
     {
         if in_pipeline
-            || matches!(name, "stat" | "ssh" | "scp" | "watch")
+            || matches!(name, "stat" | "ssh" | "scp" | "watch" | "nohup")
             || find_exec(name, arguments)
             || children::has_console()
         {
