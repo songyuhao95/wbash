@@ -74,6 +74,18 @@ fn shell_history_tracks_script_commands_and_fc_substitutions() {
 }
 
 #[test]
+fn shell_history_expands_previous_commands_in_script_mode() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "set -o history\nset -H\necho one\n!!\n"])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"one\necho one\none\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 #[cfg(windows)]
 fn public_bc_runs_arbitrary_precision_decimal_expressions() {
     let directory = TestDirectory::new();

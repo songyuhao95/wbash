@@ -1037,9 +1037,13 @@ impl ShellState {
         let history_path = self.variable("HISTFILE");
         let history_control = self.variable("HISTCONTROL");
         let history_ignore = self.variable("HISTIGNORE");
+        let history_size = self.variable("HISTSIZE");
+        let history_file_size = self.variable("HISTFILESIZE");
         self.history.set_path(history_path.as_deref());
         self.history
             .set_filters(history_control.as_deref(), history_ignore.as_deref());
+        self.history
+            .set_limits(history_size.as_deref(), history_file_size.as_deref());
     }
 
     pub(crate) fn close_coprocess(&mut self, pid: u32) {
@@ -2443,7 +2447,7 @@ impl ShellState {
             "printf" => self.printf_builtin(arguments, input, output, errors, location),
             "history" => {
                 self.sync_history_configuration();
-                self.history.execute(arguments, output, errors)
+                self.history.execute(arguments, output, errors, location)
             }
             "fc" => {
                 self.fc_command = None;
@@ -6365,7 +6369,10 @@ fn set(
                 b'e' => "errexit",
                 b'x' => "xtrace",
                 b'E' => "errtrace",
-                b'H' => continue,
+                b'H' => {
+                    state.set_option("histexpand", enabled);
+                    continue;
+                }
                 b'r' => {
                     enable_restricted(state);
                     continue;

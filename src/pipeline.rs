@@ -671,6 +671,7 @@ impl Streams {
                     | "dirs"
                     | "pushd"
                     | "popd"
+                    | "history"
             )
             .then(|| {
                 session
@@ -1453,6 +1454,51 @@ fn run_stdin_inputs(session: &mut Session<'_>) {
                 let record_history = session.state.set_option_enabled("history");
                 let cmdhist = session.state.shopt_enabled("cmdhist");
                 let lithist = session.state.shopt_enabled("lithist");
+                if let Err(error) = session.state.history.ensure_loaded() {
+                    streams.error(format_args!("cannot read history: {error}"));
+                }
+                let (unit, history_print_only, history_expanded) =
+                    match expand_history_unit(&unit, session, None, first_line, &mut streams) {
+                        Some(expanded) => expanded,
+                        None => {
+                            session.status = 1;
+                            if script.seekable {
+                                pending_offset += consumed as u64;
+                                pending.clear();
+                            } else {
+                                pending.drain(..consumed);
+                            }
+                            first_line += unit.matches('\n').count();
+                            continue;
+                        }
+                    };
+                let commands = if unit == pending[..consumed] {
+                    commands
+                } else {
+                    let aliases = if session.state.shopt_enabled("expand_aliases") {
+                        &session.state.aliases
+                    } else {
+                        &no_aliases
+                    };
+                    match shell::commands_with_extglob(
+                        &crate::shell_text::encode(&unit),
+                        aliases,
+                        session.state.shopt_enabled("extglob"),
+                    ) {
+                        Ok(commands) => commands,
+                        Err(error) => {
+                            session.status = script_syntax_error(
+                                error,
+                                unit.trim_end_matches(['\r', '\n']),
+                                first_line,
+                                session,
+                                &mut streams,
+                                None,
+                            );
+                            return;
+                        }
+                    }
+                };
                 if script.seekable {
                     if let Err(error) = script.seek_to(pending_offset + consumed as u64) {
                         streams.error(format_args!("wbash: {error}"));
@@ -1470,7 +1516,12 @@ fn run_stdin_inputs(session: &mut Session<'_>) {
                         diagnostic_name(session, None)
                     ));
                 }
-                run_sequence_at(commands, session, None, Some(first_line));
+                if history_expanded {
+                    write_history_expansion(&mut streams, &unit);
+                }
+                if !history_print_only {
+                    run_sequence_at(commands, session, None, Some(first_line));
+                }
                 if record_history && !unit.trim().is_empty() {
                     let command = session
                         .state
@@ -1611,15 +1662,59 @@ fn run_script_inputs(
                 let record_history = session.state.set_option_enabled("history");
                 let cmdhist = session.state.shopt_enabled("cmdhist");
                 let lithist = session.state.shopt_enabled("lithist");
-                for (line, message) in shell::heredoc_eof_warnings(unit, first_line) {
+                if let Err(error) = session.state.history.ensure_loaded() {
+                    streams.error(format_args!("cannot read history: {error}"));
+                }
+                let (unit, history_print_only, history_expanded) =
+                    match expand_history_unit(unit, session, source_file, first_line, streams) {
+                        Some(expanded) => expanded,
+                        None => {
+                            session.status = 1;
+                            first_line += unit.matches('\n').count();
+                            continue;
+                        }
+                    };
+                let commands = if unit == unread[..unread.len() - input.len()] {
+                    commands
+                } else {
+                    let aliases = if session.state.shopt_enabled("expand_aliases") {
+                        &session.state.aliases
+                    } else {
+                        &no_aliases
+                    };
+                    match shell::commands_with_extglob(
+                        &crate::shell_text::encode(&unit),
+                        aliases,
+                        session.state.shopt_enabled("extglob"),
+                    ) {
+                        Ok(commands) => commands,
+                        Err(error) => {
+                            session.status = script_syntax_error(
+                                error,
+                                unit.trim_end_matches(['\r', '\n']),
+                                first_line,
+                                session,
+                                streams,
+                                source_file,
+                            );
+                            return;
+                        }
+                    }
+                };
+                for (line, message) in shell::heredoc_eof_warnings(&unit, first_line) {
                     streams.diagnostic(format_args!(
                         "{}: line {line}: {message}",
                         diagnostic_name(session, source_file)
                     ));
                 }
                 ran_command |= !commands.is_empty();
+                if history_expanded {
+                    write_history_expansion(streams, &unit);
+                }
                 let inherited = source_file.is_some().then_some(&*streams);
-                run_sequence_at(commands, session, inherited, Some(first_line));
+                if !history_print_only {
+                    run_sequence_at(commands, session, inherited, Some(first_line));
+                }
                 if record_history && !unit.trim().is_empty() {
                     let command = session
                         .state
@@ -1814,6 +1909,49 @@ fn diagnostic_name(session: &Session<'_>, source_file: Option<&OsStr>) -> String
         None => shell_text::to_native(&session.state.invocation.name)
             .to_string_lossy()
             .into_owned(),
+    }
+}
+
+fn expand_history_unit(
+    unit: &str,
+    session: &mut Session<'_>,
+    source_file: Option<&OsStr>,
+    first_line: usize,
+    streams: &mut Streams,
+) -> Option<(String, bool, bool)> {
+    if !session.state.set_option_enabled("histexpand") {
+        return Some((unit.to_owned(), false, false));
+    }
+    match session
+        .state
+        .history
+        .expand_command_with_posix(unit, session.state.posix)
+    {
+        Ok(expansion) => Some((expansion.command, expansion.print_only, expansion.expanded)),
+        Err(event) => {
+            let name = diagnostic_name(session, source_file);
+            streams.diagnostic(format_args!(
+                "{name}: line {first_line}: {event}: {}",
+                if event == "!'" {
+                    "event not found"
+                } else {
+                    "history expansion failed"
+                }
+            ));
+            None
+        }
+    }
+}
+
+fn write_history_expansion(streams: &mut Streams, command: &str) {
+    let command = command.trim_end_matches(['\r', '\n']);
+    match streams.output.as_mut() {
+        Some(output) => {
+            let _ = writeln!(output, "{command}");
+        }
+        None => {
+            let _ = writeln!(io::stdout().lock(), "{command}");
+        }
     }
 }
 

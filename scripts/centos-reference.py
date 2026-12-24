@@ -3794,11 +3794,11 @@ def run_guest(qemu, output):
 
 
 def trap_reference_diff(output):
-    return re.fullmatch(
-        rb"[0-9]+d[0-9]+\n< \+\[8\] (?:cat|echo 3|false)\n"
-        rb"[0-9]+a[0-9]+\n> \+\[8\] (?:cat|echo 3|false)\n?",
-        output,
-    ) is not None
+    line = rb"\+\[8\] (?:cat|echo 3|false)"
+    removed = rb"[0-9]+d[0-9]+\n< " + line
+    added = rb"[0-9]+a[0-9]+\n> " + line
+    return re.fullmatch(rb"(?:" + removed + rb"\n" + added + rb"|"
+                        + added + rb"\n" + removed + rb")\n?", output) is not None
 
 
 def platform_checks(case, guest, native, directory):
