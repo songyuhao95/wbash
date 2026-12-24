@@ -1493,6 +1493,19 @@ fn run_stdin_inputs(session: &mut Session<'_>) {
                     let name = diagnostic_name(session, None);
                     let start_line = first_line + shell::comsub_failure_line().unwrap_or(1) - 1;
                     let end_line = first_line + unit.matches('\n').count();
+                    if consumed < pending.len() {
+                        streams.diagnostic(format_args!(
+                            "{name}: command substitution: line {start_line}: syntax error near unexpected token `)'"
+                        ));
+                        streams.diagnostic(format_args!(
+                            "{name}: command substitution: line {start_line}: `{}`'",
+                            unit.trim_end_matches(['\r', '\n'])
+                        ));
+                        session.status = 2;
+                        first_line += unit.matches('\n').count();
+                        pending = pending[consumed..].to_owned();
+                        continue;
+                    }
                     streams.diagnostic(format_args!(
                         "{name}: line {start_line}: unexpected EOF while looking for matching \u{60})'"
                     ));
@@ -1624,6 +1637,18 @@ fn run_script_inputs(
                     let name = diagnostic_name(session, source_file);
                     let start_line = first_line + shell::comsub_failure_line().unwrap_or(1) - 1;
                     let end_line = first_line + unit.matches('\n').count();
+                    if !input.is_empty() {
+                        streams.diagnostic(format_args!(
+                            "{name}: command substitution: line {start_line}: syntax error near unexpected token `)'"
+                        ));
+                        streams.diagnostic(format_args!(
+                            "{name}: command substitution: line {start_line}: `{}`'",
+                            unit.trim_end_matches(['\r', '\n'])
+                        ));
+                        session.status = 2;
+                        first_line += unit.matches('\n').count();
+                        continue;
+                    }
                     streams.diagnostic(format_args!(
                         "{name}: line {start_line}: unexpected EOF while looking for matching \u{60})'"
                     ));
@@ -2397,6 +2422,11 @@ fn run_case(compound: CaseCommand, streams: &mut Streams, session: &mut Session<
 }
 
 fn run_for(compound: ForCommand, streams: &mut Streams, session: &mut Session<'_>) -> i32 {
+    if !compound.variable_valid {
+        let message = format!("`{}': not a valid identifier", compound.variable);
+        session.runtime_diagnostic(streams, &message);
+        return 1;
+    }
     let values = if let Some(words) = compound.words {
         let mut values = Vec::new();
         for word in words {
@@ -3461,7 +3491,12 @@ impl<'a> Session<'a> {
             Ok(commands) if commands.is_empty() => return Ok((String::new(), 0)),
             Ok(_) => {}
             Err(error) => {
-                self.abort_sequence = true;
+                if !matches!(
+                    error,
+                    shell::INCOMPLETE_COMPOUND_COMMAND | shell::MISSING_FOR_DO
+                ) {
+                    self.abort_sequence = true;
+                }
                 return Err(io::Error::other(format!("command substitution: {error}")));
             }
         }
@@ -5643,6 +5678,14 @@ fn execute_prepared(
             arguments,
         );
         return StageResult::Status(status);
+    }
+    if program == "logout" {
+        if session.state.set_option_enabled("login_shell") {
+            session.exit_requested = !in_pipeline;
+            return StageResult::Status(session.status);
+        }
+        session.runtime_diagnostic(&mut streams, &"logout: not login shell: use `exit'");
+        return StageResult::Status(1);
     }
     if let Some(name @ ("break" | "continue")) = program.to_str() {
         let status = streams.utility(

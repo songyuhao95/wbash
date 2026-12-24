@@ -492,6 +492,10 @@ impl OpenFileLimit {
     }
 }
 
+fn default_umask() -> u32 {
+    0o022
+}
+
 #[derive(Default, Deserialize, Serialize)]
 pub struct ShellState {
     pub aliases: Aliases,
@@ -554,6 +558,8 @@ pub struct ShellState {
     /// `set -r`: restricted shell mode.
     #[serde(default)]
     pub(crate) restricted: bool,
+    #[serde(default = "default_umask")]
+    pub(crate) umask: u32,
     #[serde(default)]
     pub(crate) bash_arrays_initialized: bool,
     #[serde(default)]
@@ -981,6 +987,7 @@ pub fn has_session_builtin(program: &str) -> bool {
             | "declare"
             | "export"
             | "let"
+            | "logout"
             | "read"
             | "readonly"
             | "set"
@@ -998,6 +1005,7 @@ pub fn has_session_builtin(program: &str) -> bool {
             | "kill"
             | "shopt"
             | "ulimit"
+            | "umask"
             | "jobs"
             | "fg"
             | "bg"
@@ -1306,6 +1314,9 @@ impl ShellState {
     pub(crate) fn initialize_bash(&mut self, source: Option<&OsStr>) {
         if self.bash_arrays_initialized {
             return;
+        }
+        if self.umask == 0 {
+            self.umask = default_umask();
         }
         self.bash_arrays_initialized = true;
         self.import_functions();
@@ -2449,6 +2460,9 @@ impl ShellState {
             "kill" => self.kill_builtin(arguments, output, errors, location),
             "shopt" => self.shopt(arguments, output, errors, location),
             "ulimit" => self.open_file_limit.execute(arguments, output, errors),
+            "umask" => {
+                crate::shell_builtins::umask_in_session(self, arguments, output, errors, location)
+            }
             "jobs" => self.jobs(arguments, output, errors, location),
             "fg" | "bg" => {
                 self.foreground_background(program == "fg", arguments, output, errors, location)

@@ -2015,6 +2015,7 @@ pub struct IfCommand {
 #[derive(Clone)]
 pub struct ForCommand {
     pub variable: String,
+    pub variable_valid: bool,
     pub words: Option<Vec<Word>>,
     pub trace_words: String,
     pub body: Vec<Pipeline>,
@@ -4018,10 +4019,8 @@ fn parse_for(
     let Some(Token::Word(variable)) = header.first() else {
         return Err("expected a variable name after 'for'");
     };
-    let Some(variable) = variable.variable_name() else {
-        return Err("invalid loop variable name");
-    };
-    let variable = variable.to_owned();
+    let variable_valid = variable.variable_name().is_some();
+    let variable = variable.text.clone();
     let mut trace_words = "\"$@\"".to_owned();
     let words = match header_tokens.get(1) {
         Some(Token::Reserved(ReservedWord::In, range)) => {
@@ -4061,6 +4060,7 @@ fn parse_for(
 
     Ok(CompoundCommand::For(ForCommand {
         variable,
+        variable_valid,
         words,
         trace_words,
         body,

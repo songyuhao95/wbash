@@ -320,6 +320,177 @@ fn directory_usage(command: &str, usage: &str, errors: &mut dyn Write) {
     let _ = writeln!(errors, "{command}: usage: {command} {usage}");
 }
 
+pub(crate) fn umask_in_session(
+    state: &mut ShellState,
+    arguments: &[OsString],
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+    location: Option<(&OsStr, usize)>,
+) -> i32 {
+    let mut symbolic = false;
+    let mut print_command = false;
+    let mut mode = None;
+    for argument in arguments {
+        let text = argument.to_string_lossy();
+        if text == "--" {
+            continue;
+        }
+        if text == "-S" {
+            symbolic = true;
+        } else if text == "-p" {
+            print_command = true;
+        } else if text.starts_with('-') {
+            write_builtin_message(
+                errors,
+                location,
+                "umask",
+                format_args!("{text}: invalid option"),
+            );
+            let _ = writeln!(errors, "umask: usage: umask [-p] [-S] [mode]");
+            return 2;
+        } else if mode.is_some() {
+            write_builtin_message(errors, location, "umask", "too many arguments");
+            return 2;
+        } else {
+            mode = Some(text.into_owned());
+        }
+    }
+    let Some(mode) = mode else {
+        if symbolic {
+            let allowed = (!state.umask) & 0o777;
+            let _ = writeln!(
+                output,
+                "u={},g={},o={}",
+                permission_letters((allowed >> 6) & 7),
+                permission_letters((allowed >> 3) & 7),
+                permission_letters(allowed & 7)
+            );
+        } else if print_command {
+            let _ = writeln!(output, "umask {:03o}", state.umask & 0o777);
+        } else {
+            let _ = writeln!(output, "{:03o}", state.umask & 0o777);
+        }
+        return 0;
+    };
+    let next = if mode.bytes().all(|byte| byte.is_ascii_digit()) {
+        if !mode.bytes().all(|byte| matches!(byte, b'0'..=b'7')) {
+            write_builtin_message(
+                errors,
+                location,
+                "umask",
+                format_args!("{mode}: octal number out of range"),
+            );
+            return 1;
+        }
+        let Ok(value) = u32::from_str_radix(&mode, 8) else {
+            write_builtin_message(
+                errors,
+                location,
+                "umask",
+                format_args!("{mode}: octal number out of range"),
+            );
+            return 1;
+        };
+        if value > 0o777 {
+            write_builtin_message(
+                errors,
+                location,
+                "umask",
+                format_args!("{mode}: octal number out of range"),
+            );
+            return 1;
+        }
+        value
+    } else {
+        match parse_umask_symbolic(&mode, state.umask) {
+            Ok(value) => value,
+            Err(UmaskSymbolicError::Character(character)) => {
+                write_builtin_message(
+                    errors,
+                    location,
+                    "umask",
+                    format_args!("`{character}': invalid symbolic mode character"),
+                );
+                return 1;
+            }
+            Err(UmaskSymbolicError::Operator(character)) => {
+                write_builtin_message(
+                    errors,
+                    location,
+                    "umask",
+                    format_args!("`{character}': invalid symbolic mode operator"),
+                );
+                return 1;
+            }
+        }
+    };
+    state.umask = next;
+    0
+}
+
+fn permission_letters(bits: u32) -> String {
+    let mut result = String::new();
+    if bits & 4 != 0 {
+        result.push('r');
+    }
+    if bits & 2 != 0 {
+        result.push('w');
+    }
+    if bits & 1 != 0 {
+        result.push('x');
+    }
+    result
+}
+
+enum UmaskSymbolicError {
+    Character(char),
+    Operator(char),
+}
+
+fn parse_umask_symbolic(text: &str, current_mask: u32) -> Result<u32, UmaskSymbolicError> {
+    let mut allowed = (!current_mask) & 0o777;
+    for clause in text.split(',') {
+        let Some(operator_index) = clause.find(['+', '-', '=']) else {
+            return Err(UmaskSymbolicError::Operator(':'));
+        };
+        let who = &clause[..operator_index];
+        let operator = clause.as_bytes()[operator_index] as char;
+        let symbols = &clause[operator_index + 1..];
+        let selected = if who.is_empty() {
+            0o777
+        } else {
+            let mut selected = 0;
+            for character in who.chars() {
+                selected |= match character {
+                    'u' => 0o700,
+                    'g' => 0o070,
+                    'o' => 0o007,
+                    'a' => 0o777,
+                    character => return Err(UmaskSymbolicError::Character(character)),
+                };
+            }
+            selected
+        };
+        let mut bits = 0;
+        for character in symbols.chars() {
+            bits |= match character {
+                'r' => 0o444,
+                'w' => 0o222,
+                'x' => 0o111,
+                character => return Err(UmaskSymbolicError::Character(character)),
+            };
+        }
+        let bits = bits & selected;
+        match operator {
+            '+' => allowed |= bits,
+            '-' => allowed &= !bits,
+            '=' => allowed = (allowed & !selected) | bits,
+            character => return Err(UmaskSymbolicError::Operator(character)),
+        }
+    }
+    Ok((!allowed) & 0o777)
+}
+
 pub(crate) fn dirs_in_session(
     state: &mut ShellState,
     arguments: &[OsString],

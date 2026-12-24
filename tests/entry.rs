@@ -8237,7 +8237,6 @@ fn invalid_for_syntax_is_rejected_before_running_earlier_commands() {
     for (source, status) in [
         ("touch marker; for item in one; printf bad; done", 1),
         ("touch marker; for item in one; do printf bad", 1),
-        ("touch marker; for 1item in one; do printf bad; done", 2),
         (
             "touch marker; for item in one; do printf first; done extra",
             2,
@@ -8253,6 +8252,70 @@ fn invalid_for_syntax_is_rejected_before_running_earlier_commands() {
         assert!(result.stdout.is_empty(), "{source}: {result:?}");
         assert!(!result.stderr.is_empty(), "{source}: {result:?}");
     }
+}
+
+#[test]
+fn invalid_for_variable_reports_and_continues() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            "touch marker; for 1item in one; do printf bad; done; printf after",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert!(directory.path().join("marker").exists());
+    assert_eq!(result.stdout, b"after");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("`1item': not a valid identifier"));
+}
+
+#[test]
+fn umask_supports_numeric_symbolic_and_print_modes() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args(["-c", "umask 022; umask; umask -S; umask -p"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"022\nu=rwx,g=rx,o=rx\numask 022\n");
+}
+
+#[test]
+fn logout_reports_non_login_shell_without_exiting_script() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args(["-c", "logout; printf after"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"after");
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("logout: not login shell: use `exit'"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn umask_rejects_invalid_modes_without_changing_value() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args(["-c", "umask 022; umask 09; umask; umask g=u; umask"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"022\n022\n");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("09: octal number out of range"), "{stderr}");
+    assert!(
+        stderr.contains("`u': invalid symbolic mode character"),
+        "{stderr}"
+    );
 }
 
 #[test]
