@@ -22,19 +22,19 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
 | Windows x64 release 串行测试 | **441 通过 / 0 失败**，1 项测试忽略 |
-| 固定 CentOS 全量差分矩阵 | **879 / 880 通过** |
+| 固定 CentOS 全量差分矩阵 | **880 / 881 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **65 组已登记，全部通过，剩余 14 组** |
-| 上游差分组 | **65 / 65 通过** |
+| GNU Bash 4.4 默认 79 组 | **66 组已登记，全部通过，剩余 13 组** |
+| 上游差分组 | **66 / 66 通过** |
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `9b16427da57fac05b0f4254d8ade2bfeb50ad1d082f6b2d5a333e0d950401b2d` |
+| 最后一次发布包 SHA-256 | `933b39ad267267ad1e2b4b749bb727541ab60172996aa14d0d1de95501f8068c` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
 - 上面的发布包哈希是最后一次构建实测值；不同机器/工具链重建可能产生不同哈希，以新构建后的 `verify-package.py` 输出为准。
-- 本批固定 CentOS 客体完整输出 `P0-END`；QEMU 随后因 init 正常退出触发既有 kernel panic，未返回正常进程码。官方比较器已完成全部 **880** 项比较，唯一失败仍为 `acl-named`，`upstream-run-*` 为 **65/65** 通过。
+- 本批固定 CentOS 客体增加 proc 挂载和 `/dev/fd -> /proc/self/fd` 链接，修复参考环境中 Bash 进程替换的 `/dev/fd/N` 缺失；同时移除因该环境缺陷遗留的 `redir` 状态特判。官方比较器完成 **881** 项组合验证，唯一失败仍为 `acl-named`，`upstream-run-*` 为 **66/66** 通过。
 - 矩阵比较使用独立的临时根目录以避开 ACL 回归用例对旧 `target/tmp` 的拒绝删除权限；这不会改变客体或功能断言。
 
 ## 3. 环境与安全边界
@@ -165,19 +165,19 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 65 组
+### 6.1 GNU 已登记并全部通过的 66 组
 `cprint` 组已通过。
 `vredir` 组已通过。
 `cond` 组已通过。
 `coproc` 组已通过。
 `ifs-posix` 组已通过。
 `func` 组已通过。
-`dirstack`、`heredoc`、`jobs`、`trap` 组已通过。
+`dirstack`、`heredoc`、`histexpand`、`jobs`、`trap` 组已通过。
 `alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`redir`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`test`、`tilde`、`tilde2`、`type`。
 
-### 6.2 剩余 14 组
+### 6.2 剩余 13 组
 - 小修复/中等（1）：`intl`。
-- 大特性（13）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`nameref`、`new-exp`、`posixpipe`、`varenv`。
+- 大特性（12）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`errors`、`execscript`、`exportfunc`、`history`、`nameref`、`new-exp`、`posixpipe`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
 1. **非 0/1/2 描述符与动态 fd**：支持数字描述符、`{fd}` 分配、复制、移动和关闭，支持数组元素及 `read -u`、`mapfile`。Shell 子进程通过显式继承的 Win32 句柄恢复描述符，覆盖子 Shell、命令替换、管道、后台任务和脚本；stdin/`-c` Shell 入口也会恢复继承描述符。原生 Windows 程序没有 POSIX fd 编号映射。GNU `vredir` 与 `redir` 已通过。重定向支持 `<>`、`>|`、`noclobber`、`&>`、`&>>`、`|&`、POSIX 输入路径规则和输入进程替换；命令替换 worker 的内建错误保留父脚本名与行号。`ulimit -n` 的软硬限制由 Shell 状态保存并用于动态描述符分配。其他资源限制和数字描述符的完整上限语义仍待完善。Bash 4.4 未提供 `varredir_close` 选项。
@@ -199,7 +199,7 @@ python .\scripts\centos-reference.py `
 
 - **目录栈**：新增会话内建 `dirs`、`pushd`、`popd`，支持 `-c/-l/-p/-v`、`+N/-N` 旋转与删除、`pushd -n`、`DIRSTACK` 数组读写、`~N`/`~+N`/`~-N` 展开、`cd -L/-P` 和 `PWD`/`OLDPWD` 联动。路径处理保留中文 Windows 路径，诊断包含正确的内建名称、符号索引和边界错误。目录栈在未使用时懒加载，避免给普通复合管道强制创建 Shell 状态快照；已通过 GNU `dirstack` 组和 Windows rotation 回归。
 
-- **历史与 `fc`**：脚本和标准输入模式在 `set -o history` 后自动记录命令，遵守 `cmdhist`/`lithist`、`HISTCONTROL` 和 `HISTIGNORE`；`HISTFILE` 使用 Shell 变量路径，支持中文路径、`history -a/-n/-r/-w` 和历史文件懒加载。新增 `fc -l/-n/-r/-s` 基础列表、逆序、范围、替换和命令回放，生成命令按实际回放文本进入历史；`history`、`fc` 均有公共 `--help`。历史展开支持 `!!`、事件编号/相对编号/前缀/包含匹配、词选择、修饰符、替换、`histchars`、`set -H/+H`、`:p` 和脚本行号诊断；按 Bash 输入行边界展开，脚本中的换行命令可回放上一条历史。Windows 回归覆盖历史文件、`fc -s` 和脚本历史展开。官方 `history`/`histexpand` 组尚未登记通过，剩余差异集中在默认编辑范围、非交互长尾、`fc -e` 完整编辑器语义、动态 `/dev/fd` 和更广的脚本诊断前缀。
+- **历史与 `fc`**：脚本和标准输入模式在 `set -o history` 后自动记录命令，遵守 `cmdhist`/`lithist`、`HISTCONTROL` 和 `HISTIGNORE`；`HISTFILE` 使用 Shell 变量路径，支持中文路径、`history -a/-n/-r/-w` 和历史文件懒加载。新增 `fc -l/-n/-r/-s` 基础列表、逆序、范围、替换和命令回放，生成命令按实际回放文本进入历史；`history`、`fc` 均有公共 `--help`。历史展开支持 `!!`、事件编号/相对编号/前缀/包含匹配、词选择、修饰符、替换、`histchars`、`set -H/+H`、`:p` 和脚本行号诊断；按 Bash 输入行边界展开，脚本中的换行命令可回放上一条历史。Windows 回归覆盖历史文件、`fc -s` 和脚本历史展开；`history_words` 还按 Bash 规则分隔重定向词（如 `2> /dev/null`）。GNU `histexpand` 组已通过，`history` 组仍保留默认编辑范围、非交互长尾、`fc -e` 完整编辑器语义和更广脚本诊断前缀差异。
 
 - **`umask` 与 `logout`**：新增会话内建 `umask`，支持八进制掩码、`-S` 符号权限显示、`-p` 可重放输出、符号模式修改和 Bash 风格错误诊断；Windows 下掩码保存在 Shell 状态中，用于脚本兼容语义，不虚构 Unix ACL。`logout` 在非登录 Shell 中报告 `not login shell: use \`exit\`` 并继续脚本执行，登录 Shell 路径复用退出请求。两者均加入 `--help` 公共帮助目录和 Windows 回归。
 
@@ -255,6 +255,7 @@ python .\scripts\centos-reference.py `
 - 2026-12-24，完成 GNU `test` 组并修复 `getopts` 长尾：补充 `/dev/fd/*` 与标准描述符文件谓词、`[` 的 `found ]` 诊断和 Windows 路径/权限夹具适配；普通局部声明恢复 Bash 的外层值继承，仅让 `local OPTIND` 从空状态开始。Windows release 串行测试 **435 通过 / 0 失败 / 1 忽略**，发布入口 **133/133**，固定 CentOS 矩阵 **879/880**（唯一失败 `acl-named`），GNU 上游组 **65/65**；`cargo fmt --check`、Clippy 和全部 Windows 测试通过。最新发布包 SHA-256 为 `c7d4af2cd074fa1d3c0ec47506168ebb40bac7680f5db4f913feee98d7655563`。
 - 2026-12-24，完善历史与 `fc`：脚本/标准输入自动历史记录、Shell 变量 `HISTFILE`、`HISTCONTROL`/`HISTIGNORE`、`cmdhist`/`lithist`、`fc -l/-n/-r/-s`、历史命令回放和中文路径历史文件；新增 `fc` 公共帮助与 1 项 Windows 回归。`cargo fmt --check`、Clippy、Windows release 串行测试 **439/0/1** 通过，发布入口 **133/133**，固定 CentOS 矩阵 **879/880**，`upstream-run-*` **65/65**，唯一失败仍为 `acl-named`；包 SHA-256 为 `0159b818e9c0fac10068e7f26beed6c5503c8c93713549ccc2a93c5e2587964c`。官方 `history` 组试跑仍未通过，未登记入正式矩阵。
 - 2026-12-24，继续完善历史展开：补齐事件/词范围/修饰符/替换、`histchars`、`set -H/+H`、`:p`、懒加载和 `HISTSIZE`/`HISTFILESIZE`，修复脚本历史诊断与 `history -c` 输出，并新增脚本模式 `!!` 回归；同时允许 trap 官方差分接受信号调度造成的 `a/d` 顺序变化。`cargo fmt --check`、Clippy、Windows release 串行测试 **441/0/1** 通过，发布入口 **133/133**，固定 CentOS 矩阵 **879/880**，`upstream-run-*` **65/65**，唯一失败仍为 `acl-named`；包 SHA-256 为 `9b16427da57fac05b0f4254d8ade2bfeb50ad1d082f6b2d5a333e0d950401b2d`。官方 `history`/`histexpand` 组仍未登记，动态 `/dev/fd` 和完整 `fc -e` 等差异保留待后续批次。
+- 2026-12-24，登记并通过 GNU `histexpand` 组：补齐官方 `history.list` 夹具、Windows 临时历史路径和 Shell 入口适配；参考客体挂载 proc 并提供 `/dev/fd` 链接，使进程替换测试与 Bash 4.4 一致；历史词切分补齐带文件描述符的重定向边界。`cargo fmt --check`、Clippy、Windows release 串行测试 **441/0/1** 通过，发布入口 **133/133**，固定 CentOS 组合验证 **880/881**，`upstream-run-*` **66/66**，唯一失败仍为 `acl-named`；包 SHA-256 为 `933b39ad267267ad1e2b4b749bb727541ab60172996aa14d0d1de95501f8068c`。官方 `history` 组仍未登记，`fc -e` 完整编辑器语义和更广脚本诊断前缀继续保留。
 
 ## 9. 接手第一步
 

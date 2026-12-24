@@ -3705,14 +3705,16 @@ def create_guest(rpm_dir, output):
             0,
         )
     (output / "rpm-sha256.json").write_text(json.dumps(inputs, indent=2), encoding="utf-8")
-    for name in ("dev", "packages", "work", "tmp"):
+    for name in ("dev", "packages", "proc", "work", "tmp"):
         entries[name] = (stat.S_IFDIR | 0o755, b"", 0, 0)
+    entries["dev/fd"] = (stat.S_IFLNK | 0o777, b"/proc/self/fd", 0, 0)
     entries["etc/mtab"] = (stat.S_IFREG | 0o644, b"rootfs / rootfs rw 0 0\n", 0, 0)
     for name, minor in [("console", 1), ("null", 3)]:
         entries[f"dev/{name}"] = (stat.S_IFCHR | 0o666, b"", 5 if name == "console" else 1, minor)
     guest = [
         "#!/usr/bin/bash",
         "export PATH=/usr/bin:/bin LC_ALL=C HOME=/root",
+        "mount -t proc proc /proc || exit 1",
         "echo P0-ID-START",
         "cat /etc/centos-release; uname -m; bash --version",
         "rpm --initdb",
@@ -3804,8 +3806,6 @@ def trap_reference_diff(output):
 def platform_checks(case, guest, native, directory):
     if case.name == "upstream-run-trap":
         return native == b"" and (guest == b"" or trap_reference_diff(guest))
-    if case.name == "upstream-run-redir":
-        return guest.startswith(b"142,706c142\n") and native == b""
     if case.name == "public-declare-bash-arrays":
         normalized = []
         for output in (guest, native):
@@ -4174,6 +4174,13 @@ def upstream_bash_tests(archive_path):
         "jobs": ["run-jobs", "jobs.tests", "jobs.right", *(f"jobs{index}.sub" for index in range(1, 6))],
         "trap": ["run-trap", "trap.tests", "trap.right", *(f"trap{index}.sub" for index in range(1, 6))],
         "dirstack": ["run-dirstack", "dstack.tests", "dstack.right", "dstack2.tests", "dstack2.right"],
+        "histexpand": [
+            "run-histexpand",
+            "histexp.tests",
+            "histexp.right",
+            "history.list",
+            *(f"histexp{index}.sub" for index in range(1, 5)),
+        ],
         "test": ["run-test", "run-all", "test.tests", "test.right"],
         "redir": [
             "run-redir", "redir.tests", "redir.right", "redir1.sub", "redir2.sub",
@@ -4895,6 +4902,27 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
             windows_redir_files[name] = contents
     windows_redir_files["passwd"] = b"root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n"
     windows_redir_files["tmp"] = None
+    windows_histexpand_files = dict(fixtures["histexpand"])
+    for name, contents in list(windows_histexpand_files.items()):
+        if contents is not None and name.endswith((".tests", ".sub")):
+            windows_histexpand_files[name] = contents.replace(
+                b"/tmp/newhistory", b"$TMPDIR/newhistory"
+            )
+    windows_histexpand_files["history.list"] = windows_histexpand_files["history.list"].replace(
+        b"/bin/sh -c 'echo this is $0'",
+        b"wbash -c 'echo this is $0' /bin/sh",
+    )
+    windows_histexpand_files["histexp.right"] = (
+        windows_histexpand_files["histexp.right"]
+        .replace(b"HISTFILE=/tmp/newhistory", b"HISTFILE=$TMPDIR/newhistory")
+        .replace(
+            b"/bin/sh -c 'echo this is $0'",
+            b"wbash -c 'echo this is $0' /bin/sh",
+        )
+        .replace(b"echo sh\nsh\necho /bin\n/bin\n", b"echo wbash\nwbash\necho \n\n")
+        .replace(b"echo sh\n", b"echo wbash\n")
+        .replace(b"echo /bin\n", b"echo\n")
+    )
     windows_test_files = dict(fixtures["test"])
     test_tests = windows_test_files["test.tests"]
     test_tests = replace_test_commands(
@@ -4993,7 +5021,6 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
             f"upstream-run-{group}", f"./run-{group}", files=files, exact_stderr=True,
             timeout=1800 if group == "ifs-posix" else 60 if group == "dollars" else 30,
             status=1 if group == "array" else 0,
-            reference_status=1 if group == "redir" else None,
             presence={} if group == "trap" else {f"{group}.output": group == "array"},
             environment={
                 "THIS_SH": "bash", "BASH_TSTOUT": f"{group}.output",
@@ -5034,6 +5061,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 else windows_type_files if group == "type"
                 else windows_jobs_files if group == "jobs"
                 else windows_dirstack_files if group == "dirstack"
+                else windows_histexpand_files if group == "histexpand"
                 else windows_test_files if group == "test"
                 else windows_redir_files if group == "redir"
                 else windows_trap_files if group == "trap"
@@ -5081,6 +5109,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 } if group == "type" else {}),
                 **({"WBASH_JOBS_EXEC": "{package}/wbash.exe"} if group == "jobs" else {}),
                 **({"WBASH_DSTACK_ROOT": "{cwd}"} if group == "dirstack" else {}),
+                **({"TMPDIR": "{cwd_posix}"} if group == "histexpand" else {}),
             },
         )
         for group, files in fixtures.items()

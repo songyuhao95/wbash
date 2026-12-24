@@ -1041,14 +1041,30 @@ fn history_words(command: &str) -> Vec<String> {
             current.push(character);
             continue;
         }
-        if character.is_whitespace() && quote.is_none() {
-            if !current.is_empty() {
+        if quote.is_none() {
+            if character.is_whitespace() {
+                if !current.is_empty() {
+                    words.push(current.clone());
+                    current.clear();
+                }
+                continue;
+            }
+            let descriptor = !current.is_empty()
+                && current.bytes().all(|byte| byte.is_ascii_digit())
+                && matches!(character, '<' | '>');
+            let duplicate = current.ends_with(['<', '>']) && matches!(character, '<' | '>');
+            let redirect_stderr = current.ends_with(['<', '>']) && character == '&';
+            let redirect_target = current.ends_with(">&") && character.is_ascii_digit();
+            if descriptor || duplicate || redirect_stderr || redirect_target {
+                current.push(character);
+                continue;
+            }
+            if current.ends_with(['<', '>']) || current.ends_with(">&") {
                 words.push(current.clone());
                 current.clear();
             }
-        } else {
-            current.push(character);
         }
+        current.push(character);
     }
     if !current.is_empty() {
         words.push(current);
