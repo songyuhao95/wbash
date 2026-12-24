@@ -11,10 +11,10 @@ use crate::files::windows_path;
 use crate::glob::matches_pattern;
 use crate::shell::home_directory;
 
-const DEFAULT_SIZE: usize = 500;
 const USAGE: &str =
     "history [-c] [-d offset] [n] or history -anrw [filename] or history -ps arg [arg...]";
 
+const DEFAULT_SIZE: usize = 500;
 #[derive(Default, Serialize, Deserialize)]
 pub struct History {
     entries: VecDeque<Entry>,
@@ -52,7 +52,7 @@ struct Entry {
 
 impl History {
     pub fn set_path(&mut self, path: Option<&OsStr>) {
-        let path = path.map(windows_path);
+        let path = path.map(history_file_path);
         if self.path_override != path {
             self.loaded_path = None;
         }
@@ -154,18 +154,22 @@ impl History {
             return;
         }
         let mut normalized = String::new();
-        for (index, line) in command.lines().enumerate() {
-            if index != 0 {
+        let lines = command.lines().collect::<Vec<_>>();
+        for (index, line) in lines.iter().enumerate() {
+            if index
+                .checked_sub(1)
+                .and_then(|index| lines.get(index))
+                .is_some()
+            {
+                let current = line.trim();
+                let needs_separator =
+                    matches!(current, "do" | "then" | "else" | "fi" | "done" | "esac");
+                if needs_separator {
+                    normalized.push(';');
+                }
                 normalized.push(' ');
             }
             normalized.push_str(line);
-            if !line.is_empty()
-                && !line.trim_end().ends_with([';', '|', '&', '{', '}'])
-                && command.lines().nth(index + 1).is_some()
-                && matches!(line.trim(), "do" | "then" | "else" | "{")
-            {
-                normalized.push(';');
-            }
         }
         self.record(&normalized);
     }
@@ -175,6 +179,7 @@ impl History {
         arguments: &[OsString],
         output: &mut dyn Write,
         errors: &mut dyn Write,
+        location: Option<(&OsStr, usize)>,
     ) -> (i32, Option<String>) {
         let mut listing = false;
         let mut numbers = true;
@@ -186,6 +191,16 @@ impl History {
         let mut iter = arguments.iter().map(|value| value.to_string_lossy());
         while let Some(argument) = iter.next() {
             if argument == "--" {
+                operands.extend(iter.map(|value| value.into_owned()));
+                break;
+            }
+            if argument.starts_with('-')
+                && argument.len() > 1
+                && argument[1..]
+                    .chars()
+                    .all(|character| character.is_ascii_digit())
+            {
+                operands.push(argument.into_owned());
                 operands.extend(iter.map(|value| value.into_owned()));
                 break;
             }
@@ -213,7 +228,7 @@ impl History {
                         break;
                     }
                     'v' => {
-                        let _ = writeln!(errors, "fc: -v: invalid option");
+                        write_diagnostic(errors, location, "fc", "-v: invalid option");
                         let _ = writeln!(
                             errors,
                             "fc: usage: fc [-e ename] [-lnr] [first] [last] or fc -s [pat=rep] [command]"
@@ -221,7 +236,12 @@ impl History {
                         return (2, None);
                     }
                     _ => {
-                        let _ = writeln!(errors, "fc: -{flag}: invalid option");
+                        write_diagnostic(
+                            errors,
+                            location,
+                            "fc",
+                            &format!("-{flag}: invalid option"),
+                        );
                         let _ = writeln!(
                             errors,
                             "fc: usage: fc [-e ename] [-lnr] [first] [last] or fc -s [pat=rep] [command]"
@@ -235,71 +255,128 @@ impl History {
             }
         }
         if substitute {
-            let replacement = operands.first().cloned().unwrap_or_default();
-            let Some(separator) = replacement.find('=') else {
-                let _ = writeln!(
-                    errors,
-                    "fc: usage: fc [-e ename] [-lnr] [first] [last] or fc -s [pat=rep] [command]"
-                );
-                return (2, None);
-            };
-            let pattern = &replacement[..separator];
-            let replacement = &replacement[separator + 1..];
-            let specification = operands.get(1).map(String::as_str);
+            let mut replacements = Vec::<(String, String)>::new();
+            let mut specification = None;
+            for operand in &operands {
+                if let Some((pattern, replacement)) = operand.split_once('=') {
+                    replacements.push((pattern.to_owned(), replacement.to_owned()));
+                } else if specification.is_none() {
+                    specification = Some(operand.as_str());
+                } else {
+                    let _ = writeln!(
+                        errors,
+                        "fc: usage: fc [-e ename] [-lnr] [first] [last] or fc -s [pat=rep] [command]"
+                    );
+                    return (2, None);
+                }
+            }
+            if replacements.is_empty() {
+                if let Some((pattern, replacement)) = self.last_substitution.clone() {
+                    replacements.push((pattern, replacement));
+                } else {
+                    let _ = writeln!(
+                        errors,
+                        "fc: usage: fc [-e ename] [-lnr] [first] [last] or fc -s [pat=rep] [command]"
+                    );
+                    return (2, None);
+                }
+            }
             let Some(command) = self.resolve_command(specification) else {
-                let _ = writeln!(errors, "fc: no command found");
+                write_diagnostic(errors, location, "fc", "no command found");
                 return (1, None);
             };
-            let command = command.replace(pattern, replacement);
+            let command = replacements
+                .into_iter()
+                .fold(command, |command, (pattern, replacement)| {
+                    command.replace(&pattern, &replacement)
+                });
+            if let Some((pattern, replacement)) = operands
+                .iter()
+                .filter_map(|operand| operand.split_once('='))
+                .next_back()
+            {
+                self.last_substitution = Some((pattern.to_owned(), replacement.to_owned()));
+            }
             let _ = writeln!(output, "{command}");
             return (0, Some(command));
         }
 
-        let (start, end) = self.resolve_range(&operands);
+        let (start, end) = self.resolve_range(&operands, listing);
         if start >= end || end > self.entries.len() {
-            let _ = writeln!(errors, "fc: history specification out of range");
+            write_diagnostic(errors, location, "fc", "history specification out of range");
             return (1, None);
         }
-        let mut selected = self.entries.range(start..end).collect::<Vec<_>>();
+        let mut selected = self
+            .entries
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(end - start)
+            .map(|(offset, entry)| (start + offset, entry))
+            .collect::<Vec<_>>();
         if reverse {
             selected.reverse();
         }
-        if !listing && editor.as_deref().is_none_or(|name| name == "cat") {
-            for entry in &selected {
+        if !listing && editor.is_none() {
+            for (_, entry) in &selected {
                 let _ = writeln!(output, "{}", entry.command);
             }
             let command = selected
                 .iter()
-                .map(|entry| entry.command.as_str())
+                .map(|(_, entry)| entry.command.as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
             return (0, Some(command));
         }
-        for (offset, entry) in selected.iter().enumerate() {
+        if editor.as_deref() == Some("cat") {
+            let command = selected
+                .iter()
+                .map(|(_, entry)| entry.command.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let _ = writeln!(output, "{command}");
+            let _ = writeln!(output, "{command}");
+            return (0, Some(command));
+        }
+        for (index, entry) in selected {
             if numbers {
-                let number = self.display_base + start as i64 + offset as i64 + 1;
+                let number = self.display_base + index as i64 + 1;
                 let _ = writeln!(output, "{number}\t {}", entry.command);
             } else {
-                let _ = writeln!(output, "{}", entry.command);
+                let _ = writeln!(output, "\t {}", entry.command);
             }
         }
         (0, None)
     }
 
     fn resolve_command(&self, specification: Option<&str>) -> Option<String> {
-        let index = specification
-            .and_then(|value| self.resolve_index(value))
-            .unwrap_or_else(|| self.entries.len().saturating_sub(1));
+        let index = match specification {
+            Some(value) => self.resolve_index(value)?,
+            None => self.entries.len().saturating_sub(1),
+        };
         self.entries.get(index).map(|entry| entry.command.clone())
     }
 
-    fn resolve_range(&self, operands: &[String]) -> (usize, usize) {
+    fn resolve_range(&self, operands: &[String], listing: bool) -> (usize, usize) {
         if operands.is_empty() {
-            return (self.entries.len().saturating_sub(16), self.entries.len());
+            let start = if listing {
+                self.entries.len().saturating_sub(16)
+            } else {
+                self.entries.len().saturating_sub(1)
+            };
+            return (start, self.entries.len());
         }
-        let end = self
-            .resolve_index(&operands[operands.len() - 1])
-            .unwrap_or(self.entries.len().saturating_sub(1));
+        let end = self.resolve_index(&operands[operands.len() - 1]);
+        let Some(end) = end else {
+            return (self.entries.len(), self.entries.len());
+        };
+        if operands.len() == 1 {
+            return if listing {
+                (end, self.entries.len())
+            } else {
+                (end, end.saturating_add(1))
+            };
+        }
         let start = if operands.len() > 1 {
             self.resolve_index(&operands[0]).unwrap_or(end)
         } else {
@@ -384,9 +461,9 @@ impl History {
                     }
                     'd' => {
                         let Some(value) = arguments.next() else {
-                            let _ =
-                                writeln!(errors, "wbash: history: -d: option requires an argument");
-                            return usage(errors);
+                            history_diagnostic(errors, location, "-d: option requires an argument");
+                            let _ = writeln!(errors, "history: usage: {USAGE}");
+                            return 2;
                         };
                         offset = Some(value);
                     }
@@ -395,13 +472,18 @@ impl History {
                             .replace(flag)
                             .is_some_and(|previous| previous != flag)
                         {
-                            let _ = writeln!(errors, "wbash: history: incompatible options");
-                            return usage(errors);
+                            history_diagnostic(
+                                errors,
+                                location,
+                                "cannot use more than one of -anrw",
+                            );
+                            return 2;
                         }
                     }
                     _ => {
-                        let _ = writeln!(errors, "wbash: history: -{flag}: invalid option");
-                        return usage(errors);
+                        history_diagnostic(errors, location, &format!("-{flag}: invalid option"));
+                        let _ = writeln!(errors, "history: usage: {USAGE}");
+                        return 2;
                     }
                 }
             }
@@ -412,9 +494,10 @@ impl History {
                 .ok()
                 .and_then(|number| usize::try_from(number - self.display_base - 1).ok());
             if !index.is_some_and(|index| self.remove(index)) {
-                let _ = writeln!(
+                history_diagnostic(
                     errors,
-                    "wbash: history: {offset}: history position out of range"
+                    location,
+                    &format!("{offset}: history position out of range"),
                 );
                 return 1;
             }
@@ -461,7 +544,7 @@ impl History {
             Some(action) => {
                 let path = operands.first().map_or_else(
                     || self.configured_path(),
-                    |path| Some(windows_path(OsStr::new(path.as_ref()))),
+                    |path| Some(history_file_path(OsStr::new(path.as_ref()))),
                 );
                 let Some(path) = path else {
                     return 0;
@@ -497,15 +580,16 @@ impl History {
                         Ok(0) => 0,
                         Ok(count) => usize::try_from(count.unsigned_abs()).unwrap_or(usize::MAX),
                         Err(_) => {
-                            let _ = writeln!(
+                            history_diagnostic(
                                 errors,
-                                "wbash: history: {count}: numeric argument required"
+                                location,
+                                &format!("{count}: numeric argument required"),
                             );
                             return 1;
                         }
                     },
                     _ => {
-                        let _ = writeln!(errors, "wbash: history: too many arguments");
+                        history_diagnostic(errors, location, "too many arguments");
                         return 1;
                     }
                 };
@@ -1124,9 +1208,35 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn usage(errors: &mut dyn Write) -> i32 {
-    let _ = writeln!(errors, "history: usage: {USAGE}");
-    2
+fn history_diagnostic(errors: &mut dyn Write, location: Option<(&OsStr, usize)>, message: &str) {
+    if let Some((file, line)) = location {
+        let file = crate::shell_text::to_native(file);
+        let _ = writeln!(
+            errors,
+            "{}: line {line}: history: {message}",
+            file.to_string_lossy()
+        );
+    } else {
+        let _ = writeln!(errors, "wbash: history: {message}");
+    }
+}
+
+fn write_diagnostic(
+    errors: &mut dyn Write,
+    location: Option<(&OsStr, usize)>,
+    command: &str,
+    message: &str,
+) {
+    if let Some((file, line)) = location {
+        let file = crate::shell_text::to_native(file);
+        let _ = writeln!(
+            errors,
+            "{}: line {line}: {command}: {message}",
+            file.to_string_lossy()
+        );
+    } else {
+        let _ = writeln!(errors, "wbash: {command}: {message}");
+    }
 }
 
 fn size_limit(name: &str, default: Option<usize>) -> Option<usize> {
@@ -1152,9 +1262,17 @@ fn ignored(command: &str, duplicate: bool, patterns: Option<&str>) -> bool {
 
 fn history_path() -> Option<PathBuf> {
     match env::var_os("HISTFILE") {
-        Some(path) => (!path.is_empty()).then(|| windows_path(&path)),
+        Some(path) => (!path.is_empty()).then(|| history_file_path(&path)),
         None => home_directory().map(|home| PathBuf::from(home).join(".bash_history")),
     }
+}
+
+fn history_file_path(value: &OsStr) -> PathBuf {
+    #[cfg(windows)]
+    if value == OsStr::new("/dev/null") {
+        return PathBuf::from("NUL");
+    }
+    windows_path(value)
 }
 
 fn open_history(path: &Path) -> io::Result<File> {

@@ -2520,7 +2520,7 @@ impl ShellState {
             "fc" => {
                 self.fc_command = None;
                 self.fc_history_command = None;
-                let (status, command) = self.history.fc(arguments, output, errors);
+                let (status, command) = self.history.fc(arguments, output, errors, location);
                 self.fc_history_command = command.clone();
                 self.fc_command = command;
                 status

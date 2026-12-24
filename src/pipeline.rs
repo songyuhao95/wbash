@@ -672,6 +672,7 @@ impl Streams {
                     | "pushd"
                     | "popd"
                     | "history"
+                    | "fc"
             )
             .then(|| {
                 session
@@ -5917,14 +5918,8 @@ fn execute_prepared(
                 && let Some(command) = session.state.fc_command.take()
             {
                 crate::shell::set_parser_posix(session.state.posix);
-                let aliases = if session.state.shopt_enabled("expand_aliases") {
-                    &session.state.aliases
-                } else {
-                    &crate::aliases::Aliases::default()
-                };
-                match crate::shell::commands_with_extglob(
+                match crate::shell::script_commands_with_extglob(
                     &crate::shell_text::encode(&command),
-                    aliases,
                     session.state.shopt_enabled("extglob"),
                 ) {
                     Ok(commands) => {
