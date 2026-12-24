@@ -5045,7 +5045,7 @@ fn start_prepared(
         );
     }
     let persistent = program.to_str().is_some_and(|name| {
-        is_posix_special_builtin(name)
+        is_posix_special_builtin(name) && (name != "eval" || session.state.posix)
             || session.state.posix && session.state.functions.contains_key(name)
     });
     let result = execute_prepared(

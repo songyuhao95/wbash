@@ -8320,11 +8320,32 @@ fn umask_supports_numeric_symbolic_and_print_modes() {
     let directory = TestDirectory::new();
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .current_dir(directory.path())
-        .args(["-c", "umask 022; umask; umask -S; umask -p"])
+        .args(["-c", "umask 022; umask; umask -S; umask -p; umask -p -S"])
         .output()
         .unwrap();
     assert_eq!(result.status.code(), Some(0), "{result:?}");
-    assert_eq!(result.stdout, b"0022\nu=rwx,g=rx,o=rx\numask 0022\n");
+    assert_eq!(
+        result.stdout,
+        b"0022\nu=rwx,g=rx,o=rx\numask 0022\numask -S u=rwx,g=rx,o=rx\n"
+    );
+}
+
+#[test]
+fn eval_prefix_assignments_are_temporary_except_in_posix_mode() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            "AVAR='$BVAR'; BVAR=foo; AVAR=bar eval echo \\$AVAR; printf 'default:%s:%s\\n' \"$AVAR\" \"$BVAR\"; BVAR=xxx eval echo $AVAR; printf 'second:%s:%s\\n' \"$AVAR\" \"$BVAR\"; set -o posix; AVAR=posix eval echo \\$AVAR; printf 'posix:%s\\n' \"$AVAR\"",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"bar\ndefault:$BVAR:foo\nxxx\nsecond:$BVAR:foo\nposix\nposix:posix\n"
+    );
 }
 
 #[test]

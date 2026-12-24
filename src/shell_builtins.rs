@@ -358,13 +358,17 @@ pub(crate) fn umask_in_session(
     let Some(mode) = mode else {
         if symbolic {
             let allowed = (!state.umask) & 0o777;
-            let _ = writeln!(
-                output,
+            let mode = format!(
                 "u={},g={},o={}",
                 permission_letters((allowed >> 6) & 7),
                 permission_letters((allowed >> 3) & 7),
                 permission_letters(allowed & 7)
             );
+            if print_command {
+                let _ = writeln!(output, "umask -S {mode}");
+            } else {
+                let _ = writeln!(output, "{mode}");
+            }
         } else if print_command {
             let _ = writeln!(output, "umask {:04o}", state.umask & 0o777);
         } else {

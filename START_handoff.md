@@ -1,6 +1,6 @@
 # START_handoff — wbash 项目唯一权威交接文档
 
-> 更新日期：2026-12-24（Asia/Shanghai）
+> 更新日期：2026-12-25（Asia/Shanghai）
 > 项目根目录：`D:\syh_code\dsh-shell`  
 > 文档地位：本文件是 wbash 唯一的权威项目文档、架构说明、开发规则与交接文档。`README.md` 只是入口指针，不承载状态或验收口径。发现新事实时先更新本文件，再开展下一批工作。
 
@@ -21,7 +21,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **441 通过 / 0 失败**，1 项测试忽略 |
+| Windows x64 release 串行测试 | **443 通过 / 0 失败**，1 项测试忽略 |
 | 固定 CentOS 全量差分矩阵 | **880 / 881 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **66 组已登记，全部通过，剩余 13 组** |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `d4cb27bc08b15e0b3efa5b730d26244c81bb2b316007eb1c02fd050cc8a9af93` |
+| 最后一次发布包 SHA-256 | `82ab00aed20ecf26b663f4b9ef31431c4a39262b36926231671666c4b719809a` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -259,6 +259,7 @@ python .\scripts\centos-reference.py `
 - 2026-12-24，登记并通过 GNU `histexpand` 组：补齐官方 `history.list` 夹具、Windows 临时历史路径和 Shell 入口适配；参考客体挂载 proc 并提供 `/dev/fd` 链接，使进程替换测试与 Bash 4.4 一致；历史词切分补齐带文件描述符的重定向边界。`cargo fmt --check`、Clippy、Windows release 串行测试 **441/0/1** 通过，发布入口 **133/133**，固定 CentOS 组合验证 **880/881**，`upstream-run-*` **66/66**，唯一失败仍为 `acl-named`；包 SHA-256 为 `933b39ad267267ad1e2b4b749bb727541ab60172996aa14d0d1de95501f8068c`。官方 `history` 组仍未登记，`fc -e` 完整编辑器语义和更广脚本诊断前缀继续保留。
 - 2026-12-24，新增 `enable` 内建并统一禁用内建状态在 `type`、`command`、命令分派和补全中的投影；`umask` 数字输出改为 Bash 四位八进制，`set -p/+p` 接受兼容选项。定向 `enable`/`umask` 回归 **4/4**，`cargo fmt --check`、Clippy、Windows release 串行测试 **441/0/1** 通过，发布入口 **133/133**，固定 CentOS 组合验证 **880/881**，`upstream-run-*` **66/66**，唯一失败仍为环境 ACL 限制 `acl-named`；包 SHA-256 为 `d4cb27bc08b15e0b3efa5b730d26244c81bb2b316007eb1c02fd050cc8a9af93`。
 - 2026-12-24，继续深化历史共享能力：`fc` 支持多重 `pat=rep`、复用上一条替换规则、负数历史规格、默认/逆序范围和 Bash 风格无编号列表；`fc -e cat` 可回放多行命令；历史/`fc` 诊断接入脚本名与行号；Windows 仅将 `/dev/null` 映射到 `NUL` 的历史文件路径，避免影响普通路径语义。定向历史回归 **2/2**，`fmt`、Clippy、Windows release 串行、发布入口 **133/133** 通过，最新包 SHA-256 为 `bb6e7ceb115e2bd95f161ef1de2ff09de8dcb011343746a879edae07e0159638`。官方 `history` 组仍未登记；固定矩阵 CentOS 侧全部通过，Windows 夹具本轮出现 `dirstack` 宿主超时与一次作业启动拒绝访问，重试后仅剩 `acl-named` 与 `dirstack` 宿主超时，未作为新的功能失败登记。
+- 2026-12-25，修复 `eval` 前置赋值作用域：默认模式下 `eval` 的前置赋值仅在本次调用中可见，POSIX 模式下仍按特殊内建规则保留；`umask -p -S` 现在打印可重放的 `umask -S ...` 形式。新增针对性回归 **2/2**；`cargo fmt --check`、Clippy `-D warnings`、Windows release 串行测试 **443/0/1** 通过，发布入口 **133/133**。固定 CentOS 矩阵 **880/881**，唯一失败 `acl-named`，GNU 组 **66/66** 通过；发布包 SHA-256 为 `82ab00aed20ecf26b663f4b9ef31431c4a39262b36926231671666c4b719809a`。完整 GNU `builtins` 组试跑仍失败于多项尚未兼容的 Shell 语义及 Windows 夹具平台差异，因此未登记进正式矩阵；继续推进时需拆解这些差异并保持官方 `.right` 断言。
 
 ## 9. 接手第一步
 
