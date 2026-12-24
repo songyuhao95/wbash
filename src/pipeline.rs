@@ -561,6 +561,9 @@ impl Streams {
                     | "bg"
                     | "wait"
                     | "disown"
+                    | "dirs"
+                    | "pushd"
+                    | "popd"
             )
             .then(|| {
                 session

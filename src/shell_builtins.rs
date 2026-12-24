@@ -8,6 +8,31 @@ use crate::files::windows_path;
 use crate::printf::{EscapeMode, write_escape};
 use crate::shell_state::ShellState;
 
+fn write_builtin_message(
+    errors: &mut dyn Write,
+    location: Option<(&OsStr, usize)>,
+    program: &str,
+    message: impl fmt::Display,
+) {
+    if let Some((name, line)) = location {
+        let _ = writeln!(
+            errors,
+            "{}: line {line}: {program}: {message}",
+            crate::shell_text::to_native(name).to_string_lossy()
+        );
+    } else {
+        let _ = writeln!(errors, "{program}: {message}");
+    }
+}
+
+fn display_io_error(error: &io::Error) -> String {
+    if error.kind() == io::ErrorKind::NotFound {
+        "No such file or directory".to_owned()
+    } else {
+        error.to_string()
+    }
+}
+
 pub fn exit(
     arguments: &[OsString],
     previous_status: i32,
@@ -101,39 +126,67 @@ pub(crate) fn cd_in_session(
     errors: &mut dyn Write,
     location: Option<(&OsStr, usize)>,
 ) -> i32 {
+    cd_in_session_named(state, arguments, output, errors, location, "cd")
+}
+
+fn cd_in_session_named(
+    state: &mut ShellState,
+    arguments: &[OsString],
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+    location: Option<(&OsStr, usize)>,
+    command: &str,
+) -> i32 {
     if state.restricted {
         if let Some((name, line)) = location {
             let _ = writeln!(
                 errors,
-                "{}: line {line}: cd: restricted",
+                "{}: line {line}: {command}: restricted",
                 crate::shell_text::to_native(name).to_string_lossy()
             );
         } else {
-            let _ = writeln!(errors, "cd: restricted");
+            let _ = writeln!(errors, "{command}: restricted");
         }
         return 1;
     }
     let arguments = match arguments {
         [first, rest @ ..] if first == "--" => rest,
-        [first, ..] if first != "-" && first.as_encoded_bytes().starts_with(b"-") => {
-            let _ = writeln!(errors, "cd: unsupported option {}", first.to_string_lossy());
-            return 2;
-        }
         arguments => arguments,
     };
-    let print_path = matches!(arguments, [operand] if operand == "-");
-    let path = match arguments {
+    let mut physical = false;
+    let mut operands = arguments;
+    while let Some(first) = operands.first() {
+        match first.to_string_lossy().as_ref() {
+            "-L" => operands = &operands[1..],
+            "-P" => {
+                physical = true;
+                operands = &operands[1..];
+            }
+            value if value.starts_with('-') && value != "-" => {
+                write_builtin_message(
+                    errors,
+                    location,
+                    command,
+                    format_args!("unsupported option {value}"),
+                );
+                return 2;
+            }
+            _ => break,
+        }
+    }
+    let print_path = matches!(operands, [operand] if operand == "-");
+    let path = match operands {
         [] => state.variable("HOME"),
         [_] if print_path => state.variable("OLDPWD"),
         [path] => Some(path.clone()),
         _ => {
-            let _ = writeln!(errors, "cd: too many arguments");
+            write_builtin_message(errors, location, command, "too many arguments");
             return 1;
         }
     };
     let Some(path) = path else {
         let name = if print_path { "OLDPWD" } else { "HOME" };
-        let _ = writeln!(errors, "cd: {name} not set");
+        write_builtin_message(errors, location, command, format_args!("{name} not set"));
         return 1;
     };
     let previous = state.variable("PWD");
@@ -141,7 +194,12 @@ pub(crate) fn cd_in_session(
     if !path.is_empty()
         && let Err(error) = env::set_current_dir(windows_path(&path))
     {
-        let _ = writeln!(errors, "cd: {}: {error}", path.to_string_lossy());
+        write_builtin_message(
+            errors,
+            location,
+            command,
+            format_args!("{}: {}", path.to_string_lossy(), display_io_error(&error)),
+        );
         return 1;
     }
 
@@ -150,21 +208,391 @@ pub(crate) fn cd_in_session(
         && let Err(error) = writeln!(output, "{}", path.to_string_lossy())
         && error.kind() != io::ErrorKind::BrokenPipe
     {
-        let _ = writeln!(errors, "cd: {error}");
+        write_builtin_message(errors, location, command, error);
         status = 1;
     }
     let oldpwd = state.assign_oldpwd(previous.as_deref());
     let pwd = env::current_dir().and_then(|current| {
+        let current = if physical {
+            crate::files::display_path(&current)
+        } else {
+            current
+        };
         state.assign(
             "PWD",
             &crate::shell_text::encode(&current.to_string_lossy()),
         )
     });
     for error in [oldpwd, pwd].into_iter().filter_map(Result::err) {
-        let _ = writeln!(errors, "cd: {error}");
+        write_builtin_message(errors, location, command, error);
         status = 1;
     }
+    if status == 0 {
+        state.sync_directory_stack_current();
+    }
     status
+}
+
+fn current_directory_text() -> Option<String> {
+    env::current_dir()
+        .ok()
+        .map(|path| crate::shell_text::encode(&path.to_string_lossy()).into_owned())
+}
+
+fn directory_stack_path(value: &str, logical: bool) -> String {
+    if logical {
+        return value.to_owned();
+    }
+    let Some(home) = env::var_os("HOME").map(|value| {
+        crate::shell_text::from_native(&value)
+            .to_string_lossy()
+            .into_owned()
+    }) else {
+        return value.to_owned();
+    };
+    if value == home {
+        "~".to_owned()
+    } else if value.starts_with(&home)
+        && value
+            .as_bytes()
+            .get(home.len())
+            .is_some_and(|separator| *separator == b'/' || *separator == b'\\')
+    {
+        format!("~{}", &value[home.len()..])
+    } else {
+        value.to_owned()
+    }
+}
+
+fn print_directory_stack(
+    values: &[String],
+    logical: bool,
+    per_line: bool,
+    verbose: bool,
+    output: &mut dyn Write,
+) -> i32 {
+    let values: Vec<_> = values
+        .iter()
+        .map(|value| directory_stack_path(value, logical))
+        .collect();
+    let result = if verbose {
+        values
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, value)| writeln!(output, " {index}  {value}"))
+    } else if per_line {
+        values
+            .iter()
+            .try_for_each(|value| writeln!(output, "{value}"))
+    } else {
+        writeln!(output, "{}", values.join(" "))
+    };
+    i32::from(result.is_err())
+}
+
+fn directory_index(argument: &OsStr, length: usize, preserve_sign: bool) -> Result<usize, String> {
+    let text = argument.to_string_lossy();
+    let (from_end, digits) = match text.as_bytes().first() {
+        Some(b'+') => (false, &text[1..]),
+        Some(b'-') => (true, &text[1..]),
+        _ => return Err(format!("{text}: invalid option")),
+    };
+    let index = digits
+        .parse::<usize>()
+        .map_err(|_| format!("{text}: invalid number"))?;
+    let index = if from_end {
+        length.checked_sub(index + 1)
+    } else {
+        Some(index)
+    }
+    .ok_or_else(|| {
+        let display = if preserve_sign { text.as_ref() } else { digits };
+        format!("{display}: directory stack index out of range")
+    })?;
+    if index >= length {
+        let display = if preserve_sign { text.as_ref() } else { digits };
+        return Err(format!("{display}: directory stack index out of range"));
+    }
+    Ok(index)
+}
+
+fn directory_usage(command: &str, usage: &str, errors: &mut dyn Write) {
+    let _ = writeln!(errors, "{command}: usage: {command} {usage}");
+}
+
+pub(crate) fn dirs_in_session(
+    state: &mut ShellState,
+    arguments: &[OsString],
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+    location: Option<(&OsStr, usize)>,
+) -> i32 {
+    let mut logical = false;
+    let mut per_line = false;
+    let mut verbose = false;
+    let mut selector = None;
+    for argument in arguments {
+        let text = argument.to_string_lossy();
+        if text == "--" {
+            continue;
+        }
+        if text.starts_with('-')
+            && text.len() > 1
+            && text[1..].bytes().all(|byte| byte.is_ascii_digit())
+            || text.starts_with('+')
+                && text.len() > 1
+                && text[1..].bytes().all(|byte| byte.is_ascii_digit())
+        {
+            if selector.is_some() {
+                write_builtin_message(
+                    errors,
+                    location,
+                    "dirs",
+                    format_args!("{text}: invalid option"),
+                );
+                directory_usage("dirs", "[-clpv] [+N] [-N]", errors);
+                return 2;
+            }
+            selector = Some(argument.clone());
+        } else if let Some(options) = text.strip_prefix('-') {
+            for option in options.bytes() {
+                match option {
+                    b'c' => {
+                        let Some(current) = current_directory_text() else {
+                            return 1;
+                        };
+                        state.set_directory_stack(vec![current]);
+                        return 0;
+                    }
+                    b'l' => logical = true,
+                    b'p' => per_line = true,
+                    b'v' => verbose = true,
+                    _ => {
+                        write_builtin_message(
+                            errors,
+                            location,
+                            "dirs",
+                            format_args!("{text}: invalid number"),
+                        );
+                        directory_usage("dirs", "[-clpv] [+N] [-N]", errors);
+                        return 2;
+                    }
+                }
+            }
+        } else {
+            write_builtin_message(
+                errors,
+                location,
+                "dirs",
+                format_args!("{text}: invalid option"),
+            );
+            directory_usage("dirs", "[-clpv] [+N] [-N]", errors);
+            return 2;
+        }
+    }
+    let values = state.directory_stack_values();
+    if let Some(selector) = selector {
+        match directory_index(&selector, values.len(), false) {
+            Ok(index) => {
+                if verbose {
+                    let value = directory_stack_path(&values[index], logical);
+                    i32::from(writeln!(output, " {index}  {value}").is_err())
+                } else {
+                    print_directory_stack(&values[index..=index], logical, per_line, false, output)
+                }
+            }
+            Err(message) => {
+                write_builtin_message(errors, location, "dirs", &message);
+                if !message.ends_with("directory stack index out of range") {
+                    directory_usage("dirs", "[-clpv] [+N] [-N]", errors);
+                }
+                1
+            }
+        }
+    } else {
+        print_directory_stack(&values, logical, per_line, verbose, output)
+    }
+}
+
+pub(crate) fn pushd_in_session(
+    state: &mut ShellState,
+    arguments: &[OsString],
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+    location: Option<(&OsStr, usize)>,
+) -> i32 {
+    let mut no_cd = false;
+    let mut operand = None;
+    for argument in arguments {
+        let text = argument.to_string_lossy();
+        if text == "--" {
+            continue;
+        }
+        if text == "-n" {
+            no_cd = true;
+        } else if operand.is_none() {
+            operand = Some(argument.clone());
+        } else {
+            write_builtin_message(errors, location, "pushd", "too many arguments");
+            directory_usage("pushd", "[-n] [+N | -N | dir]", errors);
+            return 1;
+        }
+    }
+    let mut values = state.directory_stack_values();
+    if values.is_empty() {
+        state.sync_directory_stack_current();
+        values = state.directory_stack_values();
+    }
+    let Some(operand) = operand else {
+        if values.len() < 2 {
+            write_builtin_message(errors, location, "pushd", "no other directory");
+            return 1;
+        }
+        values.swap(0, 1);
+        if !no_cd {
+            let target = crate::shell_text::to_native(OsStr::new(&values[0]));
+            let mut sink = io::sink();
+            if cd_in_session_named(
+                state,
+                &[target.into()],
+                &mut sink,
+                errors,
+                location,
+                "pushd",
+            ) != 0
+            {
+                return 1;
+            }
+        }
+        state.set_directory_stack(values);
+        return print_directory_stack(&state.directory_stack_values(), false, false, false, output);
+    };
+    let text = operand.to_string_lossy();
+    if text.starts_with('+') || text.starts_with('-') {
+        let index = match directory_index(&operand, values.len(), true) {
+            Ok(index) => index,
+            Err(message) => {
+                write_builtin_message(errors, location, "pushd", &message);
+                if !message.ends_with("directory stack index out of range") {
+                    directory_usage("pushd", "[-n] [+N | -N | dir]", errors);
+                }
+                return 1;
+            }
+        };
+        if no_cd && index == 0 {
+            return 0;
+        }
+        values.rotate_left(index);
+        if !no_cd {
+            let target = crate::shell_text::to_native(OsStr::new(&values[0]));
+            let mut sink = io::sink();
+            if cd_in_session_named(
+                state,
+                &[target.into()],
+                &mut sink,
+                errors,
+                location,
+                "pushd",
+            ) != 0
+            {
+                return 1;
+            }
+            if let Some(current) = current_directory_text() {
+                values[0] = current;
+            }
+        }
+    } else {
+        if !no_cd {
+            let mut sink = io::sink();
+            if cd_in_session_named(
+                state,
+                std::slice::from_ref(&operand),
+                &mut sink,
+                errors,
+                location,
+                "pushd",
+            ) != 0
+            {
+                return 1;
+            }
+        }
+        let new_directory = if no_cd {
+            text.into_owned()
+        } else {
+            current_directory_text().unwrap_or_else(|| text.into_owned())
+        };
+        let insert_at = if no_cd { 1.min(values.len()) } else { 0 };
+        values.insert(insert_at, new_directory);
+    }
+    state.set_directory_stack(values);
+    print_directory_stack(&state.directory_stack_values(), false, false, false, output)
+}
+
+pub(crate) fn popd_in_session(
+    state: &mut ShellState,
+    arguments: &[OsString],
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+    location: Option<(&OsStr, usize)>,
+) -> i32 {
+    let mut no_cd = false;
+    let mut selector = None;
+    for argument in arguments {
+        let text = argument.to_string_lossy();
+        if text == "--" {
+            continue;
+        }
+        if text == "-n" {
+            no_cd = true;
+        } else if selector.is_none() {
+            selector = Some(argument.clone());
+        } else {
+            write_builtin_message(errors, location, "popd", "too many arguments");
+            directory_usage("popd", "[-n] [+N | -N]", errors);
+            return 1;
+        }
+    }
+    let mut values = state.directory_stack_values();
+    let parsed_selector = selector
+        .as_ref()
+        .map(|selector| directory_index(selector, values.len(), true));
+    if values.len() < 2 {
+        if let Some(Err(message)) = parsed_selector
+            && message.ends_with("invalid number")
+        {
+            write_builtin_message(errors, location, "popd", &message);
+            if !message.ends_with("directory stack index out of range") {
+                directory_usage("popd", "[-n] [+N | -N]", errors);
+            }
+            return 1;
+        }
+        write_builtin_message(errors, location, "popd", "directory stack empty");
+        return 1;
+    }
+    let index = match parsed_selector {
+        Some(Ok(index)) => index,
+        Some(Err(message)) => {
+            write_builtin_message(errors, location, "popd", &message);
+            if !message.ends_with("directory stack index out of range") {
+                directory_usage("popd", "[-n] [+N | -N]", errors);
+            }
+            return 1;
+        }
+        None => 0,
+    };
+    values.remove(index);
+    if !no_cd {
+        let target = crate::shell_text::to_native(OsStr::new(&values[0]));
+        let mut sink = io::sink();
+        if cd_in_session_named(state, &[target.into()], &mut sink, errors, location, "popd") != 0 {
+            return 1;
+        }
+        if let Some(current) = current_directory_text() {
+            values[0] = current;
+        }
+    }
+    state.set_directory_stack(values);
+    print_directory_stack(&state.directory_stack_values(), false, false, false, output)
 }
 
 pub fn pwd(
@@ -173,11 +601,25 @@ pub fn pwd(
     output: &mut dyn Write,
     errors: &mut dyn Write,
 ) -> i32 {
-    if !arguments.is_empty() && arguments != ["--"] {
-        let _ = writeln!(errors, "pwd: unexpected argument");
-        return 2;
+    let mut physical = false;
+    for argument in arguments {
+        match argument.to_string_lossy().as_ref() {
+            "--" | "-L" => {}
+            "-P" => physical = true,
+            _ => {
+                let _ = writeln!(errors, "pwd: unexpected argument");
+                return 2;
+            }
+        }
     }
-    match env::current_dir().and_then(|path| writeln!(output, "{}", path.display())) {
+    match env::current_dir().and_then(|path| {
+        let path = if physical {
+            crate::files::display_path(&path)
+        } else {
+            path
+        };
+        writeln!(output, "{}", path.display())
+    }) {
         Ok(()) => 0,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
         Err(error) => {

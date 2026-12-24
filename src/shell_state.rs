@@ -565,6 +565,8 @@ pub struct ShellState {
     #[serde(default)]
     pub(crate) background_context: bool,
     #[serde(default)]
+    pub(crate) directory_stack: Vec<String>,
+    #[serde(default)]
     pub last_background_pid: Option<u32>,
     #[serde(skip)]
     pub(crate) background_jobs: Vec<BackgroundJob>,
@@ -973,6 +975,9 @@ pub fn has_session_builtin(program: &str) -> bool {
             | "compgen"
             | "compopt"
             | "cd"
+            | "dirs"
+            | "pushd"
+            | "popd"
             | "declare"
             | "export"
             | "let"
@@ -1463,6 +1468,58 @@ impl ShellState {
             .exported = true;
     }
 
+    pub(crate) fn directory_stack_values(&self) -> Vec<String> {
+        let mut values = self.directory_stack.clone();
+        if let Some(indexed) = self
+            .binding_at(VariableScope::GLOBAL, "DIRSTACK")
+            .and_then(|binding| binding.indexed.as_ref())
+        {
+            for (&index, value) in indexed {
+                if values.len() <= index {
+                    values.resize(index + 1, String::new());
+                }
+                values[index] = value.clone();
+            }
+        }
+        if values.is_empty()
+            && let Ok(current) = std::env::current_dir()
+        {
+            values.push(shell_text::encode(&current.to_string_lossy()).into_owned());
+        }
+        values
+    }
+
+    pub(crate) fn set_directory_stack(&mut self, values: Vec<String>) {
+        self.directory_stack = values.clone();
+        let binding = self.binding_mut_at(VariableScope::GLOBAL, "DIRSTACK");
+        binding.indexed = Some(values.into_iter().enumerate().collect());
+        binding.array_assigned = true;
+    }
+
+    pub(crate) fn sync_directory_stack_current(&mut self) {
+        if self.directory_stack.is_empty()
+            && self
+                .binding_at(VariableScope::GLOBAL, "DIRSTACK")
+                .and_then(|binding| binding.indexed.as_ref())
+                .is_none()
+        {
+            return;
+        }
+        let current = std::env::current_dir()
+            .ok()
+            .map(|path| shell_text::encode(&path.to_string_lossy()).into_owned());
+        let Some(current) = current else {
+            return;
+        };
+        let mut values = self.directory_stack_values();
+        if values.is_empty() {
+            values.push(current);
+        } else {
+            values[0] = current;
+        }
+        self.set_directory_stack(values);
+    }
+
     pub(crate) fn assign_oldpwd(&mut self, value: Option<&OsStr>) -> io::Result<()> {
         if let Some(value) = value {
             self.assign("OLDPWD", &value.to_string_lossy())
@@ -1697,7 +1754,7 @@ impl ShellState {
         read: impl FnOnce(&BTreeMap<usize, String>) -> T,
     ) -> Option<T> {
         let values = self.indexed_array(name)?;
-        if values.is_empty()
+        if (values.is_empty() || name == "DIRSTACK")
             && self.variable_scope(name) == VariableScope::GLOBAL
             && let Some(special_values) = self.dynamic_special_array(name)
         {
@@ -1716,12 +1773,10 @@ impl ShellState {
                     .map(|(index, function)| (index, function.clone()))
                     .collect(),
             ),
-            "DIRSTACK" => Some(BTreeMap::from([(
-                0,
-                std::env::current_dir()
-                    .map(|path| shell_text::encode(&path.to_string_lossy()).into_owned())
-                    .unwrap_or_default(),
-            )])),
+            "DIRSTACK" => {
+                let values = self.directory_stack_values();
+                Some(values.into_iter().enumerate().collect())
+            }
             "GROUPS" => Some(
                 self.shell_groups
                     .iter()
@@ -2324,6 +2379,15 @@ impl ShellState {
                 errors,
             ),
             "cd" => crate::shell_builtins::cd_in_session(self, arguments, output, errors, location),
+            "dirs" => {
+                crate::shell_builtins::dirs_in_session(self, arguments, output, errors, location)
+            }
+            "pushd" => {
+                crate::shell_builtins::pushd_in_session(self, arguments, output, errors, location)
+            }
+            "popd" => {
+                crate::shell_builtins::popd_in_session(self, arguments, output, errors, location)
+            }
             "declare" | "local" | "typeset" => self.declare(arguments, output, &mut diagnostics),
             "read" => {
                 let extra = &mut *diagnostics.extra;

@@ -77,13 +77,23 @@ enum ExpansionKind {
     PositionalStar,
     JoinedPositionalStar,
     JoinedPositionalAt,
-    QuoteTransform { name: String, selector: String },
+    QuoteTransform {
+        name: String,
+        selector: String,
+    },
     ParameterCount,
     ParameterLength(String),
     Status,
     ShellPid,
     LastBackgroundPid,
-    Home { after_equals: bool },
+    DirectoryStack {
+        from_end: bool,
+        index: usize,
+        marker: String,
+    },
+    Home {
+        after_equals: bool,
+    },
     Command(String),
     Arithmetic(String),
     BadSubstitution(String),
@@ -667,6 +677,7 @@ impl Word {
                     | ExpansionKind::LastBackgroundPid
                     | ExpansionKind::Command(_)
                     | ExpansionKind::Arithmetic(_)
+                    | ExpansionKind::DirectoryStack { .. }
             );
             let value = match &expansion.kind {
                 ExpansionKind::Variable(name) => {
@@ -1373,6 +1384,26 @@ impl Word {
                     .variable("HOME")
                     .or_else(|| home_directory().map(|value| shell_text::from_native(&value)))
                     .or_else(|| Some("~".into())),
+                ExpansionKind::DirectoryStack {
+                    from_end,
+                    index,
+                    marker,
+                } => {
+                    let entries = context.array_entries("DIRSTACK").unwrap_or_default();
+                    let selected = if *from_end {
+                        entries.len().checked_sub(index + 1)
+                    } else {
+                        Some(*index)
+                    };
+                    selected
+                        .and_then(|selected| {
+                            entries
+                                .into_iter()
+                                .find(|(entry, _)| *entry == selected)
+                                .map(|(_, value)| value)
+                        })
+                        .or_else(|| Some(OsString::from(marker)))
+                }
                 ExpansionKind::Command(source) => {
                     let (output, status) = context.substitute(source, status)?;
                     *substitution_status = Some(status);
@@ -5378,6 +5409,66 @@ fn tokenize_in_mode_with_original(
                     &mut word,
                     &format!("~{sign}"),
                     ExpansionKind::Variable(name.to_owned()),
+                    quote,
+                );
+                active_word = true;
+                literal_word = false;
+            }
+            (Quote::Unquoted, '~')
+                if !active_word && {
+                    let rest = &source[position + 1..];
+                    let offset = usize::from(rest.starts_with('+') || rest.starts_with('-'));
+                    {
+                        let digits = &rest[offset..];
+                        let digit_end = digits
+                            .char_indices()
+                            .take_while(|(_, character)| character.is_ascii_digit())
+                            .last()
+                            .map_or(0, |(index, character)| index + character.len_utf8());
+                        digit_end > 0
+                            && digits[digit_end..].chars().next().is_none_or(|next| {
+                                matches!(
+                                    next,
+                                    '/' | ':'
+                                        | ' '
+                                        | '\t'
+                                        | '\n'
+                                        | ';'
+                                        | '|'
+                                        | '&'
+                                        | '<'
+                                        | '>'
+                                        | ')'
+                                )
+                            })
+                    }
+                } =>
+            {
+                let mut sign = None;
+                if characters
+                    .peek()
+                    .is_some_and(|(_, character)| matches!(character, '+' | '-'))
+                {
+                    sign = Some(characters.next().unwrap().1);
+                }
+                let mut digits = String::new();
+                while characters
+                    .peek()
+                    .is_some_and(|(_, character)| character.is_ascii_digit())
+                {
+                    digits.push(characters.next().unwrap().1);
+                }
+                let index = digits.parse::<usize>().unwrap_or(0);
+                let from_end = sign == Some('-');
+                let marker = format!("~{}{}", sign.unwrap_or(' '), digits).replace("~ ", "~");
+                record_expansion(
+                    &mut word,
+                    &marker,
+                    ExpansionKind::DirectoryStack {
+                        from_end,
+                        index,
+                        marker: marker.clone(),
+                    },
                     quote,
                 );
                 active_word = true;

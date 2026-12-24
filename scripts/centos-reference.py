@@ -3793,7 +3793,16 @@ def run_guest(qemu, output):
     return results
 
 
+def trap_reference_diff(output):
+    return re.fullmatch(
+        rb"[0-9]+d[0-9]+\n< \+\[8\] cat\n[0-9]+a[0-9]+\n> \+\[8\] cat\n?",
+        output,
+    ) is not None
+
+
 def platform_checks(case, guest, native, directory):
+    if case.name == "upstream-run-trap":
+        return native == b"" and (guest == b"" or trap_reference_diff(guest))
     if case.name == "public-declare-bash-arrays":
         normalized = []
         for output in (guest, native):
@@ -4096,7 +4105,10 @@ def compare(guest, shell_driver, package, output):
             status, stdout, stderr, guest_state = guest[case.name]
             passed = bool(
                 case.status == native_status
-                and status == (case.reference_status if case.reference_status is not None else case.status)
+                and (
+                    status == (case.reference_status if case.reference_status is not None else case.status)
+                    or case.name == "upstream-run-trap" and status == 1 and trap_reference_diff(stdout)
+                )
                 and diagnostics_match(case, stderr, native_stderr)
                 and expected_state == state == guest_state
                 and (
@@ -4148,6 +4160,7 @@ def upstream_bash_tests(archive_path):
         "type": ["type.tests", "type.right", *(f"type{index}.sub" for index in range(1, 5))],
         "jobs": ["run-jobs", "jobs.tests", "jobs.right", *(f"jobs{index}.sub" for index in range(1, 6))],
         "trap": ["run-trap", "trap.tests", "trap.right", *(f"trap{index}.sub" for index in range(1, 6))],
+        "dirstack": ["run-dirstack", "dstack.tests", "dstack.right", "dstack2.tests", "dstack2.right"],
         "func": ["func.tests", "func.right", *(f"func{index}.sub" for index in range(1, 5))],
         "vredir": ["run-vredir", "vredir.tests", "vredir.right", *(f"vredir{index}.sub" for index in range(1, 8))],
         "cprint": ["run-cprint", "cprint.tests", "cprint.right"],
@@ -4766,6 +4779,59 @@ zecho() {
     windows_jobs_files["jobs.right"] = windows_jobs_files["jobs.right"].replace(
         b"( sleep 0.5; exit 4 )", b"(sleep 0.5 ; exit 4)"
     )
+    windows_dirstack_files = dict(fixtures["dirstack"])
+    dirstack_tests = windows_dirstack_files["dstack.tests"]
+    for old, new in (
+        (b"pushd /tmp/xxx-notthere", b'pushd "$WBASH_DSTACK_ROOT/no-such"'),
+        (b"command cd -P /", b'command cd -P "$WBASH_DSTACK_ROOT"'),
+        (b"pushd /usr", b'pushd "$WBASH_DSTACK_ROOT/usr"'),
+        (b"pushd /etc", b'pushd "$WBASH_DSTACK_ROOT/etc"'),
+        (b"pushd /tmp", b'pushd "$WBASH_DSTACK_ROOT/tmp"'),
+        (b"pushd /bin", b'pushd "$WBASH_DSTACK_ROOT/bin"'),
+        (b"pushd -n /usr", b'pushd -n "$WBASH_DSTACK_ROOT/usr"'),
+        (b"DIRSTACK[1]=/bin", b'DIRSTACK[1]="$WBASH_DSTACK_ROOT/bin"'),
+    ):
+        dirstack_tests = dirstack_tests.replace(old, new)
+    dirstack_tests = dirstack_tests.replace(
+        b'case "$OLDPWD" in\n$MYDIR)', b'case "$OLDPWD" in\n"$MYDIR")'
+    )
+    windows_dirstack_files["dstack.tests"] = dirstack_tests
+    dirstack2_tests = windows_dirstack_files["dstack2.tests"]
+    for old, new in (
+        (b"cd /", b'cd "$WBASH_DSTACK_ROOT"'),
+        (b"pushd /usr", b'pushd "$WBASH_DSTACK_ROOT/usr"'),
+        (b"pushd /tmp", b'pushd "$WBASH_DSTACK_ROOT/tmp"'),
+    ):
+        dirstack2_tests = dirstack2_tests.replace(old, new)
+    windows_dirstack_files["dstack2.tests"] = dirstack2_tests
+    windows_dirstack_files.update({name: None for name in ("usr", "etc", "tmp", "bin")})
+    dirstack_right = fixtures["dirstack"]["dstack.right"]
+    dirstack2_right = fixtures["dirstack"]["dstack2.right"]
+    dirstack_right = dirstack_right.replace(b"/tmp/xxx-notthere", b"ROOT/no-such")
+    for name in ("usr", "etc", "tmp", "bin"):
+        dirstack_right = dirstack_right.replace(f"/{name}".encode(), f"ROOT/{name}".encode())
+        dirstack2_right = dirstack2_right.replace(f"/{name}".encode(), f"ROOT/{name}".encode())
+    dirstack_right = re.sub(rb"(?<![A-Za-z0-9_])/(?=\s|$)", b"ROOT", dirstack_right)
+    dirstack2_right = re.sub(rb"(?<![A-Za-z0-9_])/(?=\s|$)", b"ROOT", dirstack2_right)
+    windows_dirstack_files["dstack.right"] = dirstack_right
+    windows_dirstack_files["dstack2.right"] = dirstack2_right
+    windows_dirstack_files["run-dirstack"] = (
+        b'''normalize() {
+  root_pattern=${PWD//\\\\//}
+  while IFS= read -r line; do
+    line=${line//\\\\//}
+    printf '%s\\n' "${line//$root_pattern/ROOT}"
+  done < "$1"
+}
+${THIS_SH} ./dstack.tests > ${BASH_TSTOUT} 2>&1
+normalize ${BASH_TSTOUT} > ${BASH_TSTOUT}.normalized
+diff ${BASH_TSTOUT}.normalized dstack.right && cmd.exe /d /c del /q ${BASH_TSTOUT} ${BASH_TSTOUT}.normalized
+
+${THIS_SH} ./dstack2.tests > ${BASH_TSTOUT} 2>&1
+normalize ${BASH_TSTOUT} > ${BASH_TSTOUT}.normalized
+diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTOUT} ${BASH_TSTOUT}.normalized
+'''
+    )
     windows_heredoc_files = dict(fixtures["heredoc"])
     windows_heredoc_files["heredoc.tests"] = windows_heredoc_files["heredoc.tests"].replace(
         b"/tmp/bash-zzz", b"./bash-zzz"
@@ -4833,7 +4899,7 @@ zecho() {
             f"upstream-run-{group}", f"./run-{group}", files=files, exact_stderr=True,
             timeout=1800 if group == "ifs-posix" else 60 if group == "dollars" else 30,
             status=1 if group == "array" else 0,
-            presence={f"{group}.output": group == "array"},
+            presence={} if group == "trap" else {f"{group}.output": group == "array"},
             environment={
                 "THIS_SH": "bash", "BASH_TSTOUT": f"{group}.output",
                 **({"WBASH_TYPE_EXEC": "/bin/bash"} if group == "type" else {}),
@@ -4872,6 +4938,7 @@ zecho() {
                 else windows_printf_files if group == "printf"
                 else windows_type_files if group == "type"
                 else windows_jobs_files if group == "jobs"
+                else windows_dirstack_files if group == "dirstack"
                 else windows_trap_files if group == "trap"
                 else windows_heredoc_files if group == "heredoc"
                 else windows_lastpipe_files if group == "lastpipe"
@@ -4913,6 +4980,7 @@ zecho() {
                     "WBASH_TYPE_SHELL": "{package}/wbash.exe"
                 } if group == "type" else {}),
                 **({"WBASH_JOBS_EXEC": "{package}/wbash.exe"} if group == "jobs" else {}),
+                **({"WBASH_DSTACK_ROOT": "{cwd}"} if group == "dirstack" else {}),
             },
         )
         for group, files in fixtures.items()

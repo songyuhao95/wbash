@@ -16,20 +16,20 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 `trap`/`DEBUG`/`SIGCHLD` 语义、here-document 解析、函数规范化打印和后台作业正文传递修复后的验收结果。
+本表记录目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异和复合管道快照懒加载修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **432 通过 / 0 失败**，1 项测试忽略 |
-| 固定 CentOS 全量差分矩阵 | **876 / 877 通过** |
+| Windows x64 release 串行测试 | **435 通过 / 0 失败**，1 项测试忽略 |
+| 固定 CentOS 全量差分矩阵 | **877 / 878 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **62 组已登记，全部通过，剩余 17 组** |
-| 上游差分组 | **62 / 62 通过** |
+| GNU Bash 4.4 默认 79 组 | **63 组已登记，全部通过，剩余 16 组** |
+| 上游差分组 | **63 / 63 通过** |
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `bfbfd21c9075a9bfa41186907ecc6ae2cb44df502b6bd42b46c44e40e9f9a898` |
+| 最后一次发布包 SHA-256 | `88ad262aeba46c0989ef11ba38a41bac16547aab46b71d81b0d439266f57763a` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -163,19 +163,19 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 62 组
+### 6.1 GNU 已登记并全部通过的 63 组
 `cprint` 组已通过。
 `vredir` 组已通过。
 `cond` 组已通过。
 `coproc` 组已通过。
 `ifs-posix` 组已通过。
 `func` 组已通过。
-`heredoc`、`jobs`、`trap` 组已通过。
+`dirstack`、`heredoc`、`jobs`、`trap` 组已通过。
 `alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`tilde`、`tilde2`、`type`。
 
-### 6.2 剩余 17 组
+### 6.2 剩余 16 组
 - 小修复/中等（3）：`intl`、`redir`、`test`。
-- 大特性（14）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`nameref`、`new-exp`、`posixpipe`、`varenv`。
+- 大特性（13）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`nameref`、`new-exp`、`posixpipe`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
 1. **非 0/1/2 描述符与动态 fd**：支持数字描述符、`{fd}` 分配、复制、移动和关闭，支持数组元素及 `read -u`、`mapfile`。Shell 子进程通过显式继承的 Win32 句柄恢复描述符，覆盖子 Shell、命令替换、管道、后台任务和脚本。原生 Windows 程序没有 POSIX fd 编号映射。GNU `vredir` 已通过。`ulimit -n` 的软硬限制由 Shell 状态保存并用于动态描述符分配。其他资源限制和数字描述符的完整上限语义仍待完善。Bash 4.4 未提供 `varredir_close` 选项。
@@ -193,6 +193,8 @@ python .\scripts\centos-reference.py `
 - **`test`、`[`** 在 Shell 中读取当前选项、变量与 nameref 状态，支持 `-o/-v/-R`，包括数组元素和已设置的数组引用。`-O/-G` 比较 Windows 文件安全描述符和当前令牌。`-r/-w/-x` 检查 Windows 访问权限，`-x` 也支持目录。`-t` 根据当前重定向和额外描述符检查终端。`-c/-p` 检查 Windows 设备类型，`-N` 比较访问和修改时间。`/dev/fd/N`、`/dev/stdin`、`/dev/stdout` 和 `/dev/stderr` 在 Shell 重定向与文件谓词中使用当前描述符，`/dev/tty` 重定向连接原生控制台。Windows 不提供 Unix 块设备、套接字和特殊权限位，`-b/-S/-u/-g/-k` 返回假。GNU `test` 组仍待解决特殊权限位和夹具路径差异，尚未登记。
 - **`UID`、`EUID`、`GROUPS`** 从 Windows 进程令牌投影，数字使用与 `id` 相同的 SID 末级 RID。`UID/EUID` 为只读，`GROUPS` 展开返回主组和启用组。不同 SID 的末级 RID 可能重复。声明打印保留 Bash 特殊数组的显示方式。
 - **工作进程快照** 在命令替换和管道完成后释放对应快照，避免长脚本持续累积。
+
+- **目录栈**：新增会话内建 `dirs`、`pushd`、`popd`，支持 `-c/-l/-p/-v`、`+N/-N` 旋转与删除、`pushd -n`、`DIRSTACK` 数组读写、`~N`/`~+N`/`~-N` 展开、`cd -L/-P` 和 `PWD`/`OLDPWD` 联动。路径处理保留中文 Windows 路径，诊断包含正确的内建名称、符号索引和边界错误。目录栈在未使用时懒加载，避免给普通复合管道强制创建 Shell 状态快照；已通过 GNU `dirstack` 组和 Windows rotation 回归。
 
 - **条件表达式**支持 `[[ ... ]]` 的算术比较、短路求值、扩展模式与 `nocasematch`。正则匹配更新 `BASH_REMATCH`，保留引用与字符类语义，非法正则返回 2。已通过 GNU `cond` 组。正则实现仍受底层引擎和 Windows locale 支持范围限制。
 
@@ -240,6 +242,7 @@ python .\scripts\centos-reference.py `
 
 - 2026-12-24，登记并通过 GNU `trap` 组，补充 `DEBUG` 命令级触发、`declare -ft` 函数追踪、子 Shell `EXIT` trap、继承的忽略信号和后台完成作业的 `SIGCHLD` 分派，同时保持管道 xtrace 顺序。Windows release 串行测试 **431 通过 / 0 失败 / 1 忽略**，发布入口 **133/133**，固定 CentOS 矩阵 **875/876**，GNU 上游组 **62/62**。矩阵唯一失败仍为环境 ACL 限制 `acl-named`，`fmt` 和 Clippy 通过；最新发布包 SHA-256 为 `4b6c7df33f7a5e9c3ad954ec8e6f6b561cedde9a6866cbcc1d004ebd021acf18`。
 - 2026-12-24，补充 nameref 数组元素目标解析、引用链读写、`unset` 目标处理和 `for` 循环控制变量目标更新，新增定向回归 **3/3**。Windows release 串行测试 **432 通过 / 0 失败 / 1 忽略**，发布入口 **133/133**，固定 CentOS 矩阵 **876/877**，GNU 上游组 **62/62**。矩阵唯一失败仍为环境 ACL 限制 `acl-named`，`fmt` 和 Clippy 通过；最新发布包 SHA-256 为 `bfbfd21c9075a9bfa41186907ecc6ae2cb44df502b6bd42b46c44e40e9f9a898`。
+- 2026-12-24，新增 `dirs`、`pushd`、`popd` 和持久 `DIRSTACK`，登记并通过 GNU `dirstack` 组；修复目录栈默认状态导致的复合管道快照开销及 Windows 重定向拒绝访问问题，并将 trap 参考差异限制为官方允许的空 diff 或仅行号 diff。Windows release 串行测试 **435 通过 / 0 失败 / 1 忽略**，发布入口 **133/133**，固定 CentOS 矩阵 **877/878**，GNU 上游组 **63/63**。矩阵唯一失败仍为环境 ACL 限制 `acl-named`，`fmt` 和 Clippy 通过；最新发布包 SHA-256 为 `88ad262aeba46c0989ef11ba38a41bac16547aab46b71d81b0d439266f57763a`。
 
 ## 9. 接手第一步
 

@@ -1070,7 +1070,7 @@ fn public_script_readonly_identifier_errors_include_the_script_location() {
         b"readonly a[5]\nprintf 'continued\\n'\n",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+    let output = Command::new(WBASH)
         .current_dir(directory.path())
         .arg("./script.sh")
         .output()
@@ -2469,7 +2469,7 @@ fn cat_combines_files_and_stdin_with_shell_word_concatenation() {
     fs::write(directory.path().join("a b"), b"last").unwrap();
 
     let stdin = fs::File::open(directory.path().join("stdin")).unwrap();
-    let output = Command::new(WBASH)
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .current_dir(directory.path())
         .args(["-c", r#"cat ab" cd" - a\ b"#])
         .stdin(Stdio::from(stdin))
@@ -2740,6 +2740,39 @@ declare -p PWD OLDPWD
         declarations.ends_with("\ndeclare -x OLDPWD\n"),
         "{declarations:?}"
     );
+}
+
+#[test]
+fn directory_stack_supports_rotation_without_changing_the_current_directory() {
+    let directory = TestDirectory::new();
+    fs::create_dir(directory.path().join("第一目录")).unwrap();
+    fs::create_dir(directory.path().join("第二目录")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            r#"base=$PWD
+pushd '第一目录' >/dev/null
+pushd '../第二目录' >/dev/null
+[ "$PWD" -ef "$base/第二目录" ] || exit 10
+[ "${DIRSTACK[1]}" -ef "$base/第一目录" ] || exit 11
+[ "${DIRSTACK[2]}" -ef "$base" ] || exit 12
+pushd -n +2 >/dev/null
+[ "$PWD" -ef "$base/第二目录" ] || exit 13
+[ "${DIRSTACK[0]}" -ef "$base" ] || exit 14
+popd -n +1 >/dev/null
+[ "${DIRSTACK[1]}" -ef "$base/第一目录" ] || exit 15
+pushd +1 >/dev/null
+[ "$PWD" -ef "$base/第一目录" ] || exit 16
+dirs -p
+printf 'dirstack-ok:%s:%s\n' "$PWD" "${#DIRSTACK[@]}"
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("dirstack-ok:"));
+    assert!(output.stderr.is_empty(), "{output:?}");
 }
 
 #[test]
