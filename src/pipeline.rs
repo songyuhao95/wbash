@@ -2281,7 +2281,7 @@ fn run_for(compound: ForCommand, streams: &mut Streams, session: &mut Session<'_
             status = 1;
             break;
         };
-        if let Err(error) = session.state.assign(&compound.variable, value) {
+        if let Err(error) = session.state.assign_for_variable(&compound.variable, value) {
             session.runtime_diagnostic(streams, &error);
             return 1;
         }

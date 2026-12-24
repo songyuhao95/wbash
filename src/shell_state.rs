@@ -1481,16 +1481,23 @@ impl ShellState {
     fn resolve_reference(&self, name: &str) -> String {
         let mut current = name.to_owned();
         for _ in 0..32 {
+            let binding_name = crate::shell::array_parameter(&current)
+                .map(|(name, _)| name)
+                .unwrap_or(current.as_str());
             let Some(target) = self
-                .binding(&current)
+                .binding(binding_name)
                 .and_then(|binding| binding.nameref.as_deref())
             else {
                 break;
             };
-            if target.is_empty() || target == current {
+            if target.is_empty() || target == binding_name {
                 break;
             }
-            current = target.to_owned();
+            current = if let Some((_, index)) = crate::shell::array_parameter(&current) {
+                format!("{target}[{index}]")
+            } else {
+                target.to_owned()
+            };
         }
         current
     }
@@ -1530,6 +1537,24 @@ impl ShellState {
 
     pub fn variable(&self, name: &str) -> Option<OsString> {
         let name = self.resolve_reference(name);
+        if let Some((array_name, index)) = crate::shell::array_parameter(&name) {
+            if matches!(index, "@" | "*") {
+                return self.array_entries(array_name).map(|entries| {
+                    OsString::from(
+                        entries
+                            .into_iter()
+                            .map(|(_, value)| value.to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    )
+                });
+            }
+            if self.is_associative_array(array_name) {
+                return self.associative_array_element(array_name, index);
+            }
+            let index = index.parse::<i64>().ok()?;
+            return self.array_element(array_name, index);
+        }
         let name = name.as_str();
         if name == "RANDOM" {
             return Some(OsString::from(self.random_number().to_string()));
@@ -1730,6 +1755,22 @@ impl ShellState {
         self.update_variable(name, value, false)
     }
 
+    pub(crate) fn assign_for_variable(&mut self, name: &str, value: &str) -> io::Result<()> {
+        let scope = self.variable_scope(name);
+        if self
+            .binding_at(scope, name)
+            .is_some_and(|binding| binding.nameref.is_some())
+        {
+            self.check_writable_at(scope, name)
+                .map_err(io::Error::other)?;
+            self.binding_mut_at(scope, name).nameref = Some(value.to_owned());
+            self.sync_environment(name);
+            Ok(())
+        } else {
+            self.assign(name, value)
+        }
+    }
+
     pub(crate) fn update_variable(
         &mut self,
         name: &str,
@@ -1737,6 +1778,15 @@ impl ShellState {
         append: bool,
     ) -> io::Result<()> {
         let name = self.resolve_reference(name);
+        if let Some((array_name, index)) = crate::shell::array_parameter(&name) {
+            if self.is_associative_array(array_name) {
+                return self.assign_associative_element(array_name, index, value, append);
+            }
+            let index = crate::shell_arithmetic::evaluate(index, self)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            self.update_array_element(array_name, index, value, append)?;
+            return Ok(());
+        }
         self.assign_at(self.variable_scope(&name), &name, value, append)
     }
 
@@ -2126,6 +2176,16 @@ impl ShellState {
         append: bool,
     ) -> io::Result<bool> {
         let name = self.resolve_reference(name);
+        if let Some((array_name, target_index)) = crate::shell::array_parameter(&name) {
+            if self.is_associative_array(array_name) {
+                self.assign_associative_element(array_name, target_index, value, append)?;
+                return Ok(true);
+            }
+            let target_index = crate::shell_arithmetic::evaluate(target_index, self)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            self.update_array_element(array_name, target_index, value, append)?;
+            return Ok(true);
+        }
         let name = name.as_str();
         let scope = self.variable_scope(name);
         let index = match self.indexed_array(name) {
@@ -4567,7 +4627,40 @@ impl ShellState {
             return self.print_namerefs(output);
         }
         if nameref.is_some() {
-            return self.set_namerefs(operands, nameref == Some(true), diagnostics);
+            let status = self.set_namerefs(operands, nameref == Some(true), diagnostics);
+            if nameref == Some(true) {
+                for operand in operands {
+                    let operand = operand.to_string_lossy();
+                    let (name, _) = crate::shell::scalar_assignment(&operand)
+                        .map_or((operand.as_ref(), None), |(name, value, _)| {
+                            (name, Some(value))
+                        });
+                    let target = self
+                        .nameref_target(name)
+                        .filter(|target| !target.is_empty())
+                        .unwrap_or_else(|| name.to_owned());
+                    let target = crate::shell::array_parameter(&target)
+                        .map_or(target.as_str(), |(target, _)| target)
+                        .to_owned();
+                    let scope = self.variable_scope(&target);
+                    if associative {
+                        let _ = self.declare_associative_array(scope, &target);
+                    } else if indexed {
+                        let _ = self.declare_indexed_array_at(scope, &target);
+                    }
+                    if let Some(enabled) = integer {
+                        let _ = self.set_integer_attribute(scope, &target, enabled);
+                    }
+                    if let Some(enabled) = export {
+                        self.set_export_attribute(scope, &target, enabled);
+                    }
+                    if readonly {
+                        let scope = self.variable_scope(name);
+                        self.binding_mut_at(scope, name).readonly = true;
+                    }
+                }
+            }
+            return status;
         }
         if function || function_names {
             if function_trace && !print && !operands.is_empty() {
@@ -4873,7 +4966,14 @@ impl ShellState {
     }
 
     pub(crate) fn nameref_target(&self, name: &str) -> Option<String> {
-        self.binding(name)?.nameref.clone()
+        let (binding_name, suffix) = crate::shell::array_parameter(name)
+            .map(|(name, index)| (name, Some(index)))
+            .unwrap_or((name, None));
+        let target = self.binding(binding_name)?.nameref.clone()?;
+        Some(match suffix {
+            Some(index) => format!("{target}[{index}]"),
+            None => target,
+        })
     }
 
     pub(crate) fn nameref_is_set(&self, name: &str) -> bool {

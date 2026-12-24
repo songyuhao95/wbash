@@ -4471,6 +4471,24 @@ declare -p values"#,
 }
 
 #[test]
+fn namerefs_preserve_array_element_targets_and_for_loop_targets() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "values=(zero one two); declare -n element='values[1]'; printf '%s\\n' \"$element\"; element=changed; printf '%s\\n' \"${values[1]}\"; declare -n current=element; printf '%s\\n' \"$current\"; for current in values[0] values[2]; do printf '%s:%s\\n' \"${!current}\" \"$current\"; done; printf '%s\\n' \"${values[@]}\"",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"one\nchanged\nchanged\nvalues[0]:zero\nvalues[2]:two\nzero\nchanged\ntwo\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn indexed_array_words_keep_quoted_shell_operators_as_literal_elements() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
