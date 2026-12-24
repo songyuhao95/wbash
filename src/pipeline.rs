@@ -994,6 +994,7 @@ struct Session<'a> {
     exec_redirected: bool,
     xtrace_fd: Option<u32>,
     active_signals: BTreeSet<i32>,
+    debug_trap_active: bool,
 }
 
 struct LoopJump {
@@ -1089,15 +1090,26 @@ pub(crate) fn run_script_at(
         eprintln!("wbash: cannot handle interrupt: {error}");
         return 1;
     }
+    let exit_trap_baseline = state.traps.get("EXIT").cloned();
+    if mode == RunMode::Worker {
+        state.immutable_traps = state
+            .traps
+            .iter()
+            .filter(|(_, action)| action.is_empty())
+            .map(|(signal, _)| signal.clone())
+            .collect();
+    }
     let mut session = Session::new(status, state, mode, loop_depth);
     session.worker_origin = worker_origin;
     run_script_inputs(source, &mut session, &mut Streams::default(), None);
-    run_exit_trap(&mut session);
+    run_exit_trap(&mut session, exit_trap_baseline.as_deref());
     session.finish(session.status)
 }
 
-fn run_exit_trap(session: &mut Session<'_>) {
-    if session.mode == RunMode::Worker {
+fn run_exit_trap(session: &mut Session<'_>, baseline: Option<&str>) {
+    if session.mode == RunMode::Worker
+        && session.state.traps.get("EXIT").map(String::as_str) == baseline
+    {
         return;
     }
     let Some(action) = session.state.traps.remove("EXIT") else {
@@ -1220,7 +1232,7 @@ pub fn run_stdin_script(state: &mut ShellState) -> i32 {
     }
     let mut session = Session::new(0, state, RunMode::Script, 0);
     run_stdin_inputs(&mut session);
-    run_exit_trap(&mut session);
+    run_exit_trap(&mut session, None);
     session.finish(session.status)
 }
 
@@ -1662,6 +1674,24 @@ fn run_sequence_at(
             Condition::OnSuccess if session.status != 0 => continue,
             Condition::OnFailure if session.status == 0 => continue,
             _ => {}
+        }
+        let debug_command = stages
+            .iter()
+            .filter_map(|stage| stage.source.as_deref())
+            .map(str::trim)
+            .filter(|source| !source.is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let function_definition = stages.iter().any(|stage| {
+            stage.compound.as_ref().is_some_and(|compound| {
+                matches!(compound, shell::CompoundCommand::FunctionDefinition { .. })
+            })
+        });
+        if !debug_command.is_empty() && !function_definition {
+            session.run_debug_trap(&debug_command, inherited);
+        }
+        if session.sequence_stopped() {
+            return;
         }
         let result = if background {
             match source
@@ -2408,6 +2438,7 @@ impl<'a> Session<'a> {
             exec_redirected: false,
             xtrace_fd,
             active_signals: BTreeSet::new(),
+            debug_trap_active: false,
         }
     }
 
@@ -2830,11 +2861,13 @@ impl<'a> Session<'a> {
             self.status = status;
             self.state.err_trap_command = Some(command.unwrap_or_default().trim().to_owned());
             shell::set_parser_posix(self.state.posix);
+            self.state.xtrace_depth += 1;
             match shell::script_commands_with_extglob(&action, self.state.shopt_enabled("extglob"))
             {
                 Ok(commands) => run_sequence_at(commands, self, inherited, None),
                 Err(error) => eprintln!("wbash: trap: {error}"),
             }
+            self.state.xtrace_depth = self.state.xtrace_depth.saturating_sub(1);
             self.state.err_trap_command = None;
             self.state.pop_temporary_assignment(pipeline_status);
             self.line = line;
@@ -2847,6 +2880,36 @@ impl<'a> Session<'a> {
             self.exit_requested = true;
         }
         status
+    }
+
+    fn run_debug_trap(&mut self, command: &str, inherited: Option<&Streams>) {
+        if self.mode == RunMode::Worker
+            || self.debug_trap_active
+            || !self.state.debug_trap_allowed()
+        {
+            return;
+        }
+        let Some(action) = self.state.traps.get("DEBUG").cloned() else {
+            return;
+        };
+        let streams = inherited
+            .map(Streams::try_clone)
+            .transpose()
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let previous_command = self.state.debug_trap_command.replace(command.to_owned());
+        let pipeline_status = self.state.save_pipeline_status();
+        self.debug_trap_active = true;
+        shell::set_parser_posix(self.state.posix);
+        if let Ok(commands) =
+            shell::script_commands_with_extglob(&action, self.state.shopt_enabled("extglob"))
+        {
+            run_sequence_at(commands, self, Some(&streams), None);
+        }
+        self.state.pop_temporary_assignment(pipeline_status);
+        self.state.debug_trap_command = previous_command;
+        self.debug_trap_active = false;
     }
 
     fn dispatch_signals(&mut self, inherited: Option<&Streams>) {
@@ -3334,10 +3397,13 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
         if name == "LINENO" {
             return Some(OsString::from(self.session.line.to_string()));
         }
-        if name == "BASH_COMMAND"
-            && let Some(command) = &self.session.state.err_trap_command
-        {
-            return Some(command.into());
+        if name == "BASH_COMMAND" {
+            if let Some(command) = &self.session.state.debug_trap_command {
+                return Some(command.into());
+            }
+            if let Some(command) = &self.session.state.err_trap_command {
+                return Some(command.into());
+            }
         }
         if name == "-" {
             let options = [
@@ -3544,7 +3610,7 @@ fn run_pipeline_inner(
     let mut results = Vec::with_capacity(stages.len());
     let mut stages = stages.into_iter().zip(streams);
     let last_stage = lastpipe.then(|| stages.next_back().unwrap());
-    for (mut stage, streams) in stages.rev() {
+    for (mut stage, streams) in stages {
         if children::interrupted() {
             return None;
         }
@@ -3607,7 +3673,6 @@ fn run_pipeline_inner(
     };
     let statuses = results
         .into_iter()
-        .rev()
         .chain(last)
         .map(StageResult::wait)
         .collect::<Option<Vec<_>>>()?;
@@ -5274,6 +5339,7 @@ fn execute_prepared(
             .get(name)
             .copied()
             .unwrap_or(session.line);
+        let traced_function = session.state.traced_functions.contains(name);
         crate::shell::set_parser_posix(session.state.posix);
         let commands = match crate::shell::script_commands_with_extglob(
             &body,
@@ -5294,13 +5360,24 @@ fn execute_prepared(
         session.state.enter_named_function(name);
         session.function_depth += 1;
         session.return_requested = false;
+        if traced_function {
+            let caller_line = session.line;
+            session.line = definition_line.saturating_sub(2).max(1);
+            session.run_debug_trap(name, Some(&streams));
+            session.line = caller_line;
+        }
         let positionals_set = session.positionals_set;
         let caller_line = session.line;
         if commands.is_empty() {
             session.status = 0;
         } else {
             stacker::maybe_grow(256 * 1024, 8 * 1024 * 1024, || {
-                run_sequence_at(commands, session, Some(&streams), Some(definition_line));
+                let first_line = if traced_function {
+                    definition_line.saturating_sub(1).max(1)
+                } else {
+                    definition_line
+                };
+                run_sequence_at(commands, session, Some(&streams), Some(first_line));
             });
         }
         let status = session.status;

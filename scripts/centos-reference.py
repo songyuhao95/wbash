@@ -4147,6 +4147,7 @@ def upstream_bash_tests(archive_path):
         "coproc": ["coproc.tests", "coproc.right"],
         "type": ["type.tests", "type.right", *(f"type{index}.sub" for index in range(1, 5))],
         "jobs": ["run-jobs", "jobs.tests", "jobs.right", *(f"jobs{index}.sub" for index in range(1, 6))],
+        "trap": ["run-trap", "trap.tests", "trap.right", *(f"trap{index}.sub" for index in range(1, 6))],
         "func": ["func.tests", "func.right", *(f"func{index}.sub" for index in range(1, 5))],
         "vredir": ["run-vredir", "vredir.tests", "vredir.right", *(f"vredir{index}.sub" for index in range(1, 8))],
         "cprint": ["run-cprint", "cprint.tests", "cprint.right"],
@@ -4745,6 +4746,16 @@ zecho() {
 
     for name in ("jobs.tests", "jobs1.sub", "jobs2.sub", "jobs3.sub", "jobs4.sub", "jobs5.sub", "jobs.right"):
         fixtures["jobs"][name] = shorten_jobs_file(fixtures["jobs"][name])
+    fixtures["trap"]["trap.tests"] = fixtures["trap"]["trap.tests"].replace(
+        b"./trap1.sub", b"${THIS_SH} ./trap1.sub"
+    ).replace(
+        b"./trap2.sub", b"${THIS_SH} ./trap2.sub"
+    )
+    fixtures["trap"]["trap2.sub"] = fixtures["trap"]["trap2.sub"].replace(
+        b"./trap2a.sub",
+        b"printf '%s\\n' 'echo before false in trap2a.sub' 'false' 'echo after false in trap2a.sub' | ${THIS_SH}",
+    )
+    windows_trap_files = dict(fixtures["trap"])
     windows_jobs_files = dict(fixtures["jobs"])
     windows_jobs_files["jobs1.sub"] = windows_jobs_files["jobs1.sub"].replace(
         b"FN=/tmp/jobs-pid.$$", b"FN=./jobs-pid.$$"
@@ -4861,6 +4872,7 @@ zecho() {
                 else windows_printf_files if group == "printf"
                 else windows_type_files if group == "type"
                 else windows_jobs_files if group == "jobs"
+                else windows_trap_files if group == "trap"
                 else windows_heredoc_files if group == "heredoc"
                 else windows_lastpipe_files if group == "lastpipe"
                 else None

@@ -519,6 +519,14 @@ pub struct ShellState {
     #[serde(default)]
     pub(crate) traps: HashMap<String, String>,
     #[serde(default)]
+    pub(crate) debug_trap_owner: Option<String>,
+    #[serde(default)]
+    pub(crate) debug_trap_command: Option<String>,
+    #[serde(default)]
+    pub(crate) traced_functions: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) immutable_traps: BTreeSet<String>,
+    #[serde(default)]
     pub(crate) err_trap_generation: usize,
     #[serde(default)]
     pub(crate) err_trap_command: Option<String>,
@@ -753,6 +761,7 @@ pub(crate) struct DeclarationOptions {
     export: Option<bool>,
     pub(crate) case: CaseAttributes,
     function: bool,
+    function_trace: bool,
     function_names: bool,
     nameref: Option<bool>,
 }
@@ -787,6 +796,7 @@ impl DeclarationOptions {
                     (b'r', true) => result.readonly = true,
                     (b'p', true) => result.print = true,
                     (b'f', true) => result.function = true,
+                    (b't', true) => result.function_trace = true,
                     (b'F', true) => result.function_names = true,
                     (b'n', enabled) => result.nameref = Some(enabled),
                     (flag, enabled) if result.case.parse(flag, enabled) => {}
@@ -1286,6 +1296,16 @@ impl ShellState {
         }
         self.bash_arrays_initialized = true;
         self.import_functions();
+        if let Some(value) = std::env::var_os("WBASH_IGNORED_TRAPS") {
+            for signal in value
+                .to_string_lossy()
+                .split(',')
+                .filter_map(|signal| signal_spec(signal).and_then(signal_name))
+            {
+                self.traps.insert(signal.to_owned(), String::new());
+                self.immutable_traps.insert(signal.to_owned());
+            }
+        }
         if self.random_seed.get() == 0 {
             self.random_seed.set(1);
         }
@@ -3085,7 +3105,7 @@ impl ShellState {
         }
         if arguments.first().is_some_and(|argument| argument == "-p") {
             let filters = &arguments[1..];
-            for (signal, action) in &self.traps {
+            for (signal, action) in self.trap_entries() {
                 if !filters.is_empty()
                     && !filters.iter().any(|filter| {
                         let text = filter.to_string_lossy();
@@ -3093,7 +3113,7 @@ impl ShellState {
                         wanted.is_some_and(|number| {
                             SIGNALS
                                 .iter()
-                                .any(|(name, value)| name == signal && *value == number)
+                                .any(|(name, value)| *name == signal && *value == number)
                         }) || text.eq_ignore_ascii_case(signal)
                     })
                 {
@@ -3110,7 +3130,7 @@ impl ShellState {
         };
         let [action, signals @ ..] = arguments else {
             if arguments.is_empty() {
-                for (signal, action) in &self.traps {
+                for (signal, action) in self.trap_entries() {
                     let _ = writeln!(output, "trap -- '{action}' {}", trap_signal_display(signal));
                 }
                 return 0;
@@ -3119,6 +3139,9 @@ impl ShellState {
             return 2;
         };
         if signals.is_empty() {
+            if arguments.len() == 1 {
+                return 0;
+            }
             let _ = writeln!(errors, "trap: usage: trap [-lp] [[arg] signal_spec ...]");
             return 2;
         }
@@ -3129,6 +3152,10 @@ impl ShellState {
                 "EXIT"
             } else if signal.eq_ignore_ascii_case("ERR") {
                 "ERR"
+            } else if signal.eq_ignore_ascii_case("DEBUG") {
+                "DEBUG"
+            } else if signal.eq_ignore_ascii_case("RETURN") {
+                "RETURN"
             } else if let Some(name) = signal_spec(&signal).and_then(signal_name) {
                 name
             } else {
@@ -3137,6 +3164,9 @@ impl ShellState {
             };
             if matches!(signal, "KILL" | "STOP") {
                 continue;
+            }
+            if action != "-" && !action.is_empty() && self.immutable_traps.contains(signal) {
+                return 1;
             }
             let number = signal_spec(signal);
             if action != "-"
@@ -3149,16 +3179,69 @@ impl ShellState {
             if signal == "ERR" {
                 self.err_trap_generation += 1;
             }
+            if signal == "DEBUG" {
+                self.debug_trap_owner = if action == "-" {
+                    None
+                } else {
+                    self.function_stack.last().cloned()
+                };
+            }
             if action == "-" {
                 self.traps.remove(signal);
+                self.immutable_traps.remove(signal);
                 if let Some(number) = number {
                     crate::children::unsubscribe_signal(number);
                 }
+                self.sync_ignored_traps_environment();
             } else {
                 self.traps.insert(signal.to_owned(), action.to_string());
+                if action.is_empty() && number.is_some() {
+                    self.sync_ignored_traps_environment();
+                }
             }
         }
         0
+    }
+
+    fn trap_entries(&self) -> Vec<(&str, &str)> {
+        let mut entries = Vec::new();
+        for name in ["EXIT"]
+            .into_iter()
+            .chain(SIGNALS.iter().map(|(name, _)| *name))
+            .chain(["DEBUG", "RETURN", "ERR"])
+        {
+            if let Some(action) = self.traps.get(name) {
+                entries.push((name, action.as_str()));
+            }
+        }
+        entries
+    }
+
+    pub(crate) fn debug_trap_allowed(&self) -> bool {
+        if self.function_stack.is_empty() || self.set_option_enabled("functrace") {
+            return true;
+        }
+        let Some(function) = self.function_stack.last() else {
+            return false;
+        };
+        self.traced_functions.contains(function)
+            || self.debug_trap_owner.as_deref() == Some(function.as_str())
+    }
+
+    fn sync_ignored_traps_environment(&self) {
+        let value = self
+            .traps
+            .iter()
+            .filter(|(signal, action)| {
+                action.is_empty() && SIGNALS.iter().any(|(name, _)| *name == signal.as_str())
+            })
+            .map(|(signal, _)| signal.as_str())
+            .collect::<Vec<_>>();
+        if value.is_empty() {
+            unsafe { std::env::remove_var("WBASH_IGNORED_TRAPS") };
+        } else {
+            unsafe { std::env::set_var("WBASH_IGNORED_TRAPS", value.join(",")) };
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3644,7 +3727,12 @@ impl ShellState {
             loop {
                 self.pending_signals
                     .extend(crate::children::take_pending_signals());
-                if let Some(signal) = self.pending_signals.first() {
+                if let Some(signal) = self
+                    .pending_signals
+                    .iter()
+                    .copied()
+                    .find(|signal| *signal != 17)
+                {
                     return 128 + signal;
                 }
                 for job in &mut self.background_jobs {
@@ -3683,7 +3771,9 @@ impl ShellState {
                 .position(|job| job.suspension.is_none())
             {
                 let status = self.wait_job(index, errors);
-                if !self.pending_signals.is_empty() || crate::children::interrupted() {
+                if self.pending_signals.iter().any(|signal| *signal != 17)
+                    || crate::children::interrupted()
+                {
                     return status;
                 }
             }
@@ -3732,7 +3822,9 @@ impl ShellState {
                 }
             };
             status = job.map_or(127, |index| self.wait_job(index, errors));
-            if !self.pending_signals.is_empty() || crate::children::interrupted() {
+            if self.pending_signals.iter().any(|signal| *signal != 17)
+                || crate::children::interrupted()
+            {
                 return status;
             }
         }
@@ -3746,7 +3838,12 @@ impl ShellState {
         let status = loop {
             self.pending_signals
                 .extend(crate::children::take_pending_signals());
-            if let Some(signal) = self.pending_signals.first() {
+            if let Some(signal) = self
+                .pending_signals
+                .iter()
+                .copied()
+                .find(|signal| *signal != 17)
+            {
                 return 128 + signal;
             }
             if crate::children::interrupted() {
@@ -3774,6 +3871,9 @@ impl ShellState {
                         let _ = job.terminate(status as u32);
                     }
                     self.completed_jobs.insert(job.pid, status);
+                    if self.traps.contains_key("CHLD") {
+                        self.pending_signals.push(17);
+                    }
                     self.close_coprocess(pid);
                     break status;
                 }
@@ -4450,6 +4550,7 @@ impl ShellState {
                 export,
                 case,
                 function,
+                function_trace,
                 function_names,
                 nameref,
             },
@@ -4469,6 +4570,21 @@ impl ShellState {
             return self.set_namerefs(operands, nameref == Some(true), diagnostics);
         }
         if function || function_names {
+            if function_trace && !print && !operands.is_empty() {
+                let mut status = 0;
+                for operand in operands {
+                    let name = operand.to_string_lossy();
+                    if !self.functions.contains_key(name.as_ref()) {
+                        diagnostics.report(format_args!("{name}: not a function"));
+                        status = 1;
+                    } else {
+                        self.traced_functions.insert(name.into_owned());
+                    }
+                }
+                if function && export.is_none() {
+                    return status;
+                }
+            }
             if function
                 && let Some(enabled) = export
                 && !print

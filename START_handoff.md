@@ -1,6 +1,6 @@
 # START_handoff — wbash 项目唯一权威交接文档
 
-> 更新日期：2026-12-23（Asia/Shanghai）
+> 更新日期：2026-12-24（Asia/Shanghai）
 > 项目根目录：`D:\syh_code\dsh-shell`  
 > 文档地位：本文件是 wbash 唯一的权威项目文档、架构说明、开发规则与交接文档。`README.md` 只是入口指针，不承载状态或验收口径。发现新事实时先更新本文件，再开展下一批工作。
 
@@ -16,7 +16,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 here-document 解析、函数规范化打印和后台作业正文传递修复后的验收结果。
+本表记录 `trap`/`DEBUG`/`SIGCHLD` 语义、here-document 解析、函数规范化打印和后台作业正文传递修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
@@ -24,12 +24,12 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | Windows x64 release 串行测试 | **431 通过 / 0 失败**，1 项测试忽略 |
 | 固定 CentOS 全量差分矩阵 | **875 / 876 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **61 组已登记，全部通过，剩余 18 组** |
-| 上游差分组 | **61 / 61 通过** |
+| GNU Bash 4.4 默认 79 组 | **62 组已登记，全部通过，剩余 17 组** |
+| 上游差分组 | **62 / 62 通过** |
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `de43ed3f4af93511057e2ae4752ede5ffd6dab709858d26754da9bc697635e5f` |
+| 最后一次发布包 SHA-256 | `4b6c7df33f7a5e9c3ad954ec8e6f6b561cedde9a6866cbcc1d004ebd021acf18` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -163,26 +163,26 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 61 组
+### 6.1 GNU 已登记并全部通过的 62 组
 `cprint` 组已通过。
 `vredir` 组已通过。
 `cond` 组已通过。
 `coproc` 组已通过。
 `ifs-posix` 组已通过。
 `func` 组已通过。
-`heredoc`、`jobs` 组已通过。
+`heredoc`、`jobs`、`trap` 组已通过。
 `alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`tilde`、`tilde2`、`type`。
 
-### 6.2 剩余 18 组
+### 6.2 剩余 17 组
 - 小修复/中等（3）：`intl`、`redir`、`test`。
-- 大特性（15）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`nameref`、`new-exp`、`posixpipe`、`trap`、`varenv`。
+- 大特性（14）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`dirstack`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`nameref`、`new-exp`、`posixpipe`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
 1. **非 0/1/2 描述符与动态 fd**：支持数字描述符、`{fd}` 分配、复制、移动和关闭，支持数组元素及 `read -u`、`mapfile`。Shell 子进程通过显式继承的 Win32 句柄恢复描述符，覆盖子 Shell、命令替换、管道、后台任务和脚本。原生 Windows 程序没有 POSIX fd 编号映射。GNU `vredir` 已通过。`ulimit -n` 的软硬限制由 Shell 状态保存并用于动态描述符分配。其他资源限制和数字描述符的完整上限语义仍待完善。Bash 4.4 未提供 `varredir_close` 选项。
 2. **Shell 选项行为引擎**支持 `set -e`、`set -o errexit`、`wbash -ce` 和 `set -euo pipefail`。失败退出遵循 `if`/`while`/`until` 的条件、`&&`/`||` 的短路判断和 `!` 的例外规则，子 Shell 和命令替换按各自执行上下文处理。`inherit_errexit` 和 POSIX 模式可让命令替换继承 `-e`。前台管道按阶段记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，结束后恢复管道输入。`set -x`、`set -o xtrace` 和 `wbash -x` 支持输出展开后的命令、赋值、算术、条件和循环跟踪。跟踪默认写入标准错误。`PS4` 可引用 Shell 变量，命令替换与 `eval` 按嵌套层级重复前缀首字符。`BASH_XTRACEFD` 可将跟踪导向脚本中由 `exec` 持久打开的描述符，取消变量会关闭它并恢复默认跟踪目标。`shopt`、`lastpipe`、`set-e` 和 `set-x` 已纳入固定矩阵。额外描述符跨 worker 或交互输入继承、全部 `PS4` 提示符转义和完整作业控制仍待完善。
 3. **`type`/函数系统**：关键字、内建、别名和哈希查找分类已接入。函数打印覆盖常见循环、here-document、嵌套函数、复合命令及 ANSI-C 引用。`type`、`func` 和 `heredoc` 组已通过。复杂语法格式和更广的复合重定向长尾仍需继续推进。
 4. **`nameref`**：已有基础引用与诊断，但整数组/元素目标、循环引用、`declare -n` 与数组组合仍大量差异，未登记。
-5. **其他大特性**：作业状态通知的长尾、历史扩展、`export -f`、完整 `trap` 语义、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
+5. **其他大特性**：作业状态通知的长尾、历史扩展、`export -f`、`RETURN` trap 与更广的信号长尾、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
 
 ### 6.4 已实现命令的深水区现状（本次周期新增/完善）
 
@@ -220,7 +220,7 @@ python .\scripts\centos-reference.py `
 - **`exec`**：支持持久重定向（标准输入/输出/错误、追加、额外 fd）与命令执行后退出。限制：真正 `execve` 式进程替换、完整 `-c/-a/-l`、跨函数/管道所有持久化边界仍需核对。
 - **`type`/`command`**：关键字、内建、函数和别名分类，`expand_aliases` 开关、脚本行号诊断、hash-aware `type -p/-t/-a/描述` 与 `command -v/-V`、`command -p` 基础分派。`type` 和 `declare -f` 共用打印逻辑，已通过 GNU `type` 和 `arith-for` 组。嵌套复合命令保留 here-document 原文。复杂格式及部分路径与哈希交互仍需完善。
 - **`coproc`** 支持简单命令、花括号和圆括号复合命令，以及复合命令的可选名称。双向管道通过数组和 PID 变量暴露，移动或关闭描述符后更新数组。等待完成后释放对应描述符。由 wbash 发出的终止信号与正常高退出码分别处理。GNU `coproc` 组已通过。多个协同进程的通知和生命周期边界仍需继续验证。
-- **`kill`/`trap`**：`kill -l` 和 `trap -l` 共享信号表。`trap -p [signal]` 可筛选已注册处理器。`kill` 支持 `-l/-s/-n/-信号`、PID、`%job` 和 `-0`，终止状态为 `128 + signal`。`ERR` 在符合失败条件时先于 `errexit` 运行，处理器可读取失败时的 `$?`、`PIPESTATUS` 与 `BASH_COMMAND`。`set -E`、`set -o errtrace` 与启动参数 `-E` 控制向函数、子 Shell 和命令替换继承。GNU `trap2.sub` 已通过固定差分。`BASH_COMMAND` 的复合命令格式化、`DEBUG`/`RETURN`、完整信号分派和作业的停止与恢复仍待完善。
+- **`kill`/`trap`**：`kill -l` 和 `trap -l` 共享信号表。`trap -p [signal]` 可筛选已注册处理器。`kill` 支持 `-l/-s/-n/-信号`、PID、`%job` 和 `-0`，终止状态为 `128 + signal`。`ERR` 在符合失败条件时先于 `errexit` 运行，处理器可读取失败时的 `$?`、`PIPESTATUS` 与 `BASH_COMMAND`。`DEBUG` trap 已在命令、函数和 `declare -ft` 函数追踪中执行；子 Shell 的 `EXIT` trap、继承的忽略信号、后台作业完成产生的 `SIGCHLD` trap 已接入。`set -E`、`set -o errtrace` 与启动参数 `-E` 控制 `ERR` 向函数、子 Shell 和命令替换继承。GNU `trap` 组与 `trap2.sub` 已通过固定差分。`RETURN` trap、复合命令的全部 `BASH_COMMAND` 格式和更广信号长尾仍待完善。
 - **`xargs`**：在 `-0/-r/-n/-I/-i/-t` 基础上新增 `-d/--delimiter`、附加式 `-nN/--max-args=N`、`-E/--eof`、`-L/--max-lines`、`-s/--max-chars`、`-x/--exit`；`-t` 在普通批量/`-L` 回显；`-L` 续行/空行规则、`-E` 标记、`-r` 空输入；限制：`-P` 并发、`-p` 交互、`--show-limits`、`-L` 与 `-n/-s/-x` 的完整组合仍未实现。
 - **`command` 哈希/缓存**：`command_cache` 分桶、hits、BASH_CMDS；`type`/`command` hash-aware；外部执行 PATH 解析与缓存已在主流程接入。
 
@@ -238,7 +238,7 @@ python .\scripts\centos-reference.py `
 
 ## 8. 最近验证记录
 
-- 2026-12-23，补充 `jobs` 组、`disown`、作业控制启用时机、`%编号` 前台快捷语法、脚本行号诊断和 Windows 作业 marker 状态后，Windows release 串行测试 **431 通过 / 0 失败 / 1 忽略**，发布入口 **133/133**，固定 CentOS 矩阵 **875/876**，GNU 上游组 **61/61**。矩阵唯一失败仍为环境 ACL 限制 `acl-named`，`fmt` 和 Clippy 通过。QEMU 客体在 `P0-END` 后因既有 init 退出行为不返回正常码，本批按完整 `P0-END` 日志复用官方比较器完成 Windows 侧全量对照。
+- 2026-12-24，登记并通过 GNU `trap` 组，补充 `DEBUG` 命令级触发、`declare -ft` 函数追踪、子 Shell `EXIT` trap、继承的忽略信号和后台完成作业的 `SIGCHLD` 分派，同时保持管道 xtrace 顺序。Windows release 串行测试 **431 通过 / 0 失败 / 1 忽略**，发布入口 **133/133**，固定 CentOS 矩阵 **875/876**，GNU 上游组 **62/62**。矩阵唯一失败仍为环境 ACL 限制 `acl-named`，`fmt` 和 Clippy 通过；最新发布包 SHA-256 为 `4b6c7df33f7a5e9c3ad954ec8e6f6b561cedde9a6866cbcc1d004ebd021acf18`。
 
 ## 9. 接手第一步
 
