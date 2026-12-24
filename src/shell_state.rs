@@ -1237,9 +1237,12 @@ impl ShellState {
     ) -> Result<(), ReadonlyVariable> {
         if scope != VariableScope::GLOBAL && self.binding_at(scope, name).is_none() {
             self.check_writable_at(VariableScope::GLOBAL, name)?;
-            let inherited_value = self
-                .variable(name)
-                .and_then(|value| value.into_string().ok());
+            let inherited_value = if name == "OPTIND" {
+                None
+            } else {
+                self.variable(name)
+                    .and_then(|value| value.into_string().ok())
+            };
             self.binding_mut_at(VariableScope::GLOBAL, name);
             let exported = self.binding(name).is_some_and(|binding| binding.exported);
             let binding = self.binding_mut_at(scope, name);

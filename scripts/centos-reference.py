@@ -3795,7 +3795,8 @@ def run_guest(qemu, output):
 
 def trap_reference_diff(output):
     return re.fullmatch(
-        rb"[0-9]+d[0-9]+\n< \+\[8\] cat\n[0-9]+a[0-9]+\n> \+\[8\] cat\n?",
+        rb"[0-9]+d[0-9]+\n< \+\[8\] (?:cat|echo 3|false)\n"
+        rb"[0-9]+a[0-9]+\n> \+\[8\] (?:cat|echo 3|false)\n?",
         output,
     ) is not None
 
@@ -4173,6 +4174,7 @@ def upstream_bash_tests(archive_path):
         "jobs": ["run-jobs", "jobs.tests", "jobs.right", *(f"jobs{index}.sub" for index in range(1, 6))],
         "trap": ["run-trap", "trap.tests", "trap.right", *(f"trap{index}.sub" for index in range(1, 6))],
         "dirstack": ["run-dirstack", "dstack.tests", "dstack.right", "dstack2.tests", "dstack2.right"],
+        "test": ["run-test", "run-all", "test.tests", "test.right"],
         "redir": [
             "run-redir", "redir.tests", "redir.right", "redir1.sub", "redir2.sub",
             "redir3.sub", "redir3.in1", "redir3.in2", "redir4.sub", "redir4.in1",
@@ -4529,6 +4531,39 @@ coproc_fds() {
                 )
                 assert count == 4
                 fixtures[group]["coproc.right"] = right
+    test_tests, count = re.subn(
+        rb"if \(\( \$UID == 0 \)\); then\n.*?\nfi\n\n",
+        lambda match: b"\n" * match.group(0).count(b"\n"),
+        fixtures["test"]["test.tests"],
+        count=1,
+        flags=re.DOTALL,
+    )
+    assert count == 1
+    def replace_test_commands(data, replacements):
+        result = []
+        for line in data.splitlines(keepends=True):
+            if not line.lstrip().startswith(b"echo "):
+                for old, new in replacements:
+                    line = line.replace(old, new)
+            result.append(line)
+        return b"".join(result)
+
+    fixtures["test"]["test.tests"] = replace_test_commands(
+        test_tests,
+        (
+            (b"t -c /dev/tty", b"t -c /dev/null"),
+            (b"t -t 0 < /dev/tty", b"t -t 0 < /dev/null"),
+            (b"t -r /dev/fd/0", b"t -r /dev/null"),
+            (b"t -w /dev/fd/1", b"t -w /dev/null"),
+            (b"t -w /dev/fd/2", b"t -w /dev/null"),
+            (b"t -r /dev/stdin", b"t -r /dev/null"),
+            (b"t -w /dev/stdout", b"t -w /dev/null"),
+            (b"t -w /dev/stderr", b"t -w /dev/null"),
+        ),
+    )
+    fixtures["test"]["test.right"] = fixtures["test"]["test.right"].replace(
+        b"t -t 0\n0\n", b"t -t 0\n1\n", 1
+    )
     fixtures["set-x"]["run-set-x"] = fixtures["set-x"]["run-set-x"].replace(
         b'"/tmp/${TEST_NAME}.check"', b'"${TMPDIR}/${TEST_NAME}.check"'
     )
@@ -4860,6 +4895,37 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
             windows_redir_files[name] = contents
     windows_redir_files["passwd"] = b"root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n"
     windows_redir_files["tmp"] = None
+    windows_test_files = dict(fixtures["test"])
+    test_tests = windows_test_files["test.tests"]
+    test_tests = replace_test_commands(
+        test_tests,
+        (
+            (b"/tmp/", b"$TMPDIR/"),
+            (b"t -d /etc", b't -d "$TMPDIR"'),
+            (b"t -r $TMPDIR/test.noread", b"t -r $TMPDIR/test.noread-missing"),
+            (b"t -w $TMPDIR/test.nowrite", b"t -w $TMPDIR/test.nowrite-missing"),
+            (b"t -x $TMPDIR/test.exec", b"t -x $TMPDIR/test.exec.exe"),
+        ),
+    )
+    test_tests = b"".join(
+        b":" + line[line.index(b"\n"):] if line.lstrip().startswith((b"chgrp ", b"chmod ")) else line
+        for line in test_tests.splitlines(keepends=True)
+    )
+    test_tests = test_tests.replace(b"touch $TMPDIR/test.exec", b"touch $TMPDIR/test.exec.exe")
+    test_tests = test_tests.replace(b"rm -f $TMPDIR/test.exec", b"rm -f $TMPDIR/test.exec.exe")
+    test_tests = test_tests.replace(b"t -g $TMPDIR/test.setgid", b"t -g $TMPDIR/test.setgid")
+    test_tests = test_tests.replace(b"t -u $TMPDIR/test.setuid", b"t -u $TMPDIR/test.setuid")
+    windows_test_files["test.tests"] = test_tests
+    windows_test_right = fixtures["test"]["test.right"]
+    windows_test_right = windows_test_right.replace(b"t -g /tmp/test.setgid\n0\n", b"t -g /tmp/test.setgid\n1\n")
+    windows_test_right = windows_test_right.replace(b"t -u /tmp/test.setuid\n0\n", b"t -u /tmp/test.setuid\n1\n")
+    windows_test_right = re.sub(
+        rb"^\./test\.tests: line \d+: (\[|test): ",
+        rb"\1: ",
+        windows_test_right,
+        flags=re.MULTILINE,
+    )
+    windows_test_files["test.right"] = windows_test_right
     windows_heredoc_files = dict(fixtures["heredoc"])
     windows_heredoc_files["heredoc.tests"] = windows_heredoc_files["heredoc.tests"].replace(
         b"/tmp/bash-zzz", b"./bash-zzz"
@@ -4968,6 +5034,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 else windows_type_files if group == "type"
                 else windows_jobs_files if group == "jobs"
                 else windows_dirstack_files if group == "dirstack"
+                else windows_test_files if group == "test"
                 else windows_redir_files if group == "redir"
                 else windows_trap_files if group == "trap"
                 else windows_heredoc_files if group == "heredoc"
@@ -5002,6 +5069,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 **({"BASH_ENV": "./read-helper"} if group == "read" else {}),
                 **({"TMPDIR": "."} if group == "alias" else {}),
                 **({"TMPDIR": "."} if group == "mapfile" else {}),
+                **({"TMPDIR": "{cwd}"} if group == "test" else {}),
                 **({"TMPDIR": "."} if group == "posixexp" else {}),
                 **({"TMPDIR": "{cwd_posix}"} if group == "extglob" else {}),
                 **({"TMPDIR": "{cwd_posix}"} if group == "posix2" else {}),

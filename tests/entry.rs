@@ -293,7 +293,7 @@ fn public_watch_repeats_commands_and_reports_failures() {
         ),
     ] {
         let result = Command::new(executable)
-            .args(arguments)
+            .args(&arguments)
             .env_remove("BASH_ENV")
             .env_remove("WATCH_INTERVAL")
             .output()
@@ -1765,7 +1765,7 @@ test "$2" -eq 1; printf '%s\n' "$?""#;
         vec![script.file_name().unwrap().to_str().unwrap()],
     ] {
         let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
-            .args(arguments)
+            .args(&arguments)
             .args(["\u{000b}1", "1\n"])
             .current_dir(directory.path())
             .output()
@@ -7159,7 +7159,7 @@ fn test_diagnostics_in_scripts_use_builtin_names() {
     let script = directory.path().join("diagnostics.sh");
     fs::write(&script, "test invalid -eq 3\n[\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
-        .arg(script)
+        .arg(&script)
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));

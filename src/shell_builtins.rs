@@ -755,7 +755,7 @@ pub fn test(
     _output: &mut dyn Write,
     errors: &mut dyn Write,
 ) -> i32 {
-    test_expression("test", arguments, errors, TestContext::default())
+    test_expression("test", arguments, errors, TestContext::default(), None)
 }
 
 pub fn bracket(
@@ -772,7 +772,13 @@ pub fn bracket(
         let _ = writeln!(errors, "[: missing `]'");
         return 2;
     }
-    test_expression("[", expression, errors, TestContext::default())
+    test_expression(
+        "[",
+        expression,
+        errors,
+        TestContext::default(),
+        Some(closing),
+    )
 }
 
 pub(crate) fn test_in_session(
@@ -783,7 +789,7 @@ pub(crate) fn test_in_session(
     descriptors: &BTreeMap<u32, std::fs::File>,
     errors: &mut dyn Write,
 ) -> i32 {
-    let arguments = if name == "[" {
+    let (arguments, closing) = if name == "[" {
         let Some((closing, expression)) = arguments.split_last() else {
             write_test_error(name, &"missing `]'", errors);
             return 2;
@@ -792,9 +798,9 @@ pub(crate) fn test_in_session(
             write_test_error(name, &"missing `]'", errors);
             return 2;
         }
-        expression
+        (expression, Some(closing.as_os_str()))
     } else {
-        arguments
+        (arguments, None)
     };
     test_expression(
         name,
@@ -805,6 +811,7 @@ pub(crate) fn test_in_session(
             terminals: Some(terminals),
             descriptors: Some(descriptors),
         },
+        closing,
     )
 }
 
@@ -817,10 +824,17 @@ fn test_expression(
     arguments: &[OsString],
     errors: &mut dyn Write,
     context: TestContext<'_>,
+    closing: Option<&OsStr>,
 ) -> i32 {
     match evaluate_test(arguments, context) {
         Ok(value) => i32::from(!value),
         Err(error) => {
+            let error = match (error, closing) {
+                (TestError::CloseParenthesis(None), Some(closing)) => {
+                    TestError::CloseParenthesis(Some(closing))
+                }
+                (error, _) => error,
+            };
             write_test_error(name, &error, errors);
             2
         }
@@ -1090,10 +1104,10 @@ fn is_binary_test(operator: &str) -> bool {
 
 fn file_test(operator: &str, value: &OsStr, context: TestContext<'_>) -> bool {
     if let Some(fd) = crate::shell_devices::descriptor(value) {
-        return context
-            .descriptors
-            .and_then(|files| files.get(&fd))
-            .is_some_and(|file| descriptor_test(operator, file));
+        if let Some(file) = context.descriptors.and_then(|files| files.get(&fd)) {
+            return descriptor_test(operator, file);
+        }
+        return standard_descriptor_test(operator, fd);
     }
     if value == "/dev/tty" {
         let input = std::fs::File::open("CONIN$");
@@ -1160,6 +1174,15 @@ fn file_test(operator: &str, value: &OsStr, context: TestContext<'_>) -> bool {
         "-O" | "-G" => {
             crate::windows_identity::file_matches_current_identity(&path, operator == "-G")
         }
+        _ => false,
+    }
+}
+
+fn standard_descriptor_test(operator: &str, fd: u32) -> bool {
+    match operator {
+        "-e" | "-a" => fd <= 2,
+        "-r" => fd == 0,
+        "-w" => matches!(fd, 1 | 2),
         _ => false,
     }
 }

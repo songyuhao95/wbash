@@ -16,20 +16,20 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异和复合管道快照懒加载修复后的验收结果。
+本表记录重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词和 `getopts` 局部状态修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
 | Windows x64 release 串行测试 | **435 通过 / 0 失败**，1 项测试忽略 |
-| 固定 CentOS 全量差分矩阵 | **877 / 878 通过** |
+| 固定 CentOS 全量差分矩阵 | **879 / 880 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **64 组已登记，全部通过，剩余 15 组** |
-| 上游差分组 | **64 / 64 通过** |
+| GNU Bash 4.4 默认 79 组 | **65 组已登记，全部通过，剩余 14 组** |
+| 上游差分组 | **65 / 65 通过** |
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `2d8ffa0543dffcb6771490641eeeecbd229cafdb4bc0bc4eef245bd789cfa0ab` |
+| 最后一次发布包 SHA-256 | `c7d4af2cd074fa1d3c0ec47506168ebb40bac7680f5db4f913feee98d7655563` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -115,7 +115,7 @@ python .\scripts\centos-reference.py `
 ```
 
 - 结果解析：`target\centos-reference-run\report.json`，键为用例名，含两侧状态、stdout/stderr/base64 与文件断言。`upstream-run-*` 即 GNU 组。
-- 期望为 **877** 项中通过 **876** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。`upstream-run-redir` 的 CentOS 参考客体保留官方 `redir10` 进程替换差异和失败后遗留输出文件，Windows 侧必须无差异；比较器只对该已知客体状态做定点兼容。
+- 期望为 **880** 项中通过 **879** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。`upstream-run-redir` 的 CentOS 参考客体保留官方 `redir10` 进程替换差异和失败后遗留输出文件，Windows 侧必须无差异；比较器只对该已知客体状态做定点兼容。
 - GNU 归档固定 SHA-256 由两个脚本校验；`WBASH_GUEST_TIMEOUT`（秒，默认 180）可调大慢机超时；比较阶段临时清理失败不影响结论。
 - 矩阵必须使用**最新源码重建的发布包**运行，否则测到旧二进制。
 - 试跑单个 GNU 组时，从 `bash-4.4.tar.gz` 解出完整 `tests/` 到临时目录，设 `THIS_SH`、`BASH_TSTOUT`、`TMPDIR`、`TEMP/TMP`，按组设置 `BASH_ENV` helper；`scripts/centos-reference.py::upstream_bash_tests` 是正式夹具与 helper 的唯一权威来源。临时试跑脚本和辅助文件留在构建目录。
@@ -163,7 +163,7 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 64 组
+### 6.1 GNU 已登记并全部通过的 65 组
 `cprint` 组已通过。
 `vredir` 组已通过。
 `cond` 组已通过。
@@ -171,10 +171,10 @@ python .\scripts\centos-reference.py `
 `ifs-posix` 组已通过。
 `func` 组已通过。
 `dirstack`、`heredoc`、`jobs`、`trap` 组已通过。
-`alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`redir`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`tilde`、`tilde2`、`type`。
+`alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`redir`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`test`、`tilde`、`tilde2`、`type`。
 
-### 6.2 剩余 15 组
-- 小修复/中等（2）：`intl`、`test`。
+### 6.2 剩余 14 组
+- 小修复/中等（1）：`intl`。
 - 大特性（13）包括 `builtins`、`comsub-posix`、`dbg-support`、`dbg-support2`、`errors`、`execscript`、`exportfunc`、`histexpand`、`history`、`nameref`、`new-exp`、`posixpipe`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
@@ -190,7 +190,8 @@ python .\scripts\centos-reference.py `
 
 - **函数导出**支持 `export -f`、`export -nf`、`declare -fx`、重定义和 `unset -f`。子 Shell 通过 `BASH_FUNC_name%%` 导入函数，支持连字符名称及 here-document。导入只接受单个函数定义，拒绝附加命令。GNU `exportfunc` 试跑仍有历史语法诊断差异，固定参考环境也缺少该组调用的 Perl，尚未登记。
 - **IFS 与 `read`** 保留混合空白和非空白分隔符产生的空字段，处理位置参数及数组展开。`read` 的最后一个变量保留应有的剩余分隔符和转义空白。GNU `ifs-posix` 与 `read` 组均通过。
-- **`test`、`[`** 在 Shell 中读取当前选项、变量与 nameref 状态，支持 `-o/-v/-R`，包括数组元素和已设置的数组引用。`-O/-G` 比较 Windows 文件安全描述符和当前令牌。`-r/-w/-x` 检查 Windows 访问权限，`-x` 也支持目录。`-t` 根据当前重定向和额外描述符检查终端。`-c/-p` 检查 Windows 设备类型，`-N` 比较访问和修改时间。`/dev/fd/N`、`/dev/stdin`、`/dev/stdout` 和 `/dev/stderr` 在 Shell 重定向与文件谓词中使用当前描述符，`/dev/tty` 重定向连接原生控制台。Windows 不提供 Unix 块设备、套接字和特殊权限位，`-b/-S/-u/-g/-k` 返回假。GNU `test` 组仍待解决特殊权限位和夹具路径差异，尚未登记。
+- **`test`、`[`** 在 Shell 中读取当前选项、变量与 nameref 状态，支持 `-o/-v/-R`，包括数组元素和已设置的数组引用。`-O/-G` 比较 Windows 文件安全描述符和当前令牌。`-r/-w/-x` 检查 Windows 访问权限，`-x` 也支持目录。`-t` 根据当前重定向和额外描述符检查终端。`-c/-p` 检查 Windows 设备类型，`-N` 比较访问和修改时间。`/dev/fd/N`、`/dev/stdin`、`/dev/stdout` 和 `/dev/stderr` 在 Shell 重定向与文件谓词中使用当前描述符，`/dev/tty` 重定向连接原生控制台。Windows 不提供 Unix 块设备、套接字和特殊权限位，`-b/-S/-u/-g/-k` 返回假。GNU `test` 组已通过；特殊权限位仍按 Windows 平台语义返回假，夹具使用 Windows 可验证的路径和权限条件。
+- **局部声明与 `getopts`**：普通函数局部声明继承外层标量值、整数属性和导出属性；`local OPTIND` 按 Bash 语义从空状态开始，避免嵌套 `getopts` 跳过选项，同时不破坏局部整数变量的继承。官方 `getopts` 组与 `test` 组均通过。
 - **`UID`、`EUID`、`GROUPS`** 从 Windows 进程令牌投影，数字使用与 `id` 相同的 SID 末级 RID。`UID/EUID` 为只读，`GROUPS` 展开返回主组和启用组。不同 SID 的末级 RID 可能重复。声明打印保留 Bash 特殊数组的显示方式。
 - **工作进程快照** 在命令替换和管道完成后释放对应快照，避免长脚本持续累积。
 
@@ -245,6 +246,7 @@ python .\scripts\centos-reference.py `
 - 2026-12-24，补充 nameref 数组元素目标解析、引用链读写、`unset` 目标处理和 `for` 循环控制变量目标更新，新增定向回归 **3/3**。Windows release 串行测试 **432 通过 / 0 失败 / 1 忽略**，发布入口 **133/133**，固定 CentOS 矩阵 **876/877**，GNU 上游组 **62/62**。矩阵唯一失败仍为环境 ACL 限制 `acl-named`，`fmt` 和 Clippy 通过；最新发布包 SHA-256 为 `bfbfd21c9075a9bfa41186907ecc6ae2cb44df502b6bd42b46c44e40e9f9a898`。
 - 2026-12-24，新增 `dirs`、`pushd`、`popd` 和持久 `DIRSTACK`，登记并通过 GNU `dirstack` 组；修复目录栈默认状态导致的复合管道快照开销及 Windows 重定向拒绝访问问题，并将 trap 参考差异限制为官方允许的空 diff 或仅行号 diff。Windows release 串行测试 **435 通过 / 0 失败 / 1 忽略**，发布入口 **133/133**，固定 CentOS 矩阵 **877/878**，GNU 上游组 **63/63**。矩阵唯一失败仍为环境 ACL 限制 `acl-named`，`fmt` 和 Clippy 通过；最新发布包 SHA-256 为 `88ad262aeba46c0989ef11ba38a41bac16547aab46b71d81b0d439266f57763a`。
 - 2026-12-24，完善 GNU `redir` 组：补齐 `<>`、`>|`、`noclobber`、`&>`/`&>>`、`|&`、POSIX 输入重定向和输入进程替换；修复 Windows Shell 子进程在 stdin/`-c` 入口的额外 fd 继承，并为命令替换 worker 的 `echo` 错误恢复父脚本名与行号。Windows release 串行测试 **435 通过 / 0 失败 / 1 忽略**，发布入口 **133/133**，固定 CentOS 矩阵 **876/877**（报告共 **877** 项，唯一失败 `acl-named`），GNU 上游组 **64/64**。`cargo fmt --check`、Clippy 和全部 Windows 测试通过；最新发布包 SHA-256 为 `2d8ffa0543dffcb6771490641eeeecbd229cafdb4bc0bc4eef245bd789cfa0ab`。
+- 2026-12-24，完成 GNU `test` 组并修复 `getopts` 长尾：补充 `/dev/fd/*` 与标准描述符文件谓词、`[` 的 `found ]` 诊断和 Windows 路径/权限夹具适配；普通局部声明恢复 Bash 的外层值继承，仅让 `local OPTIND` 从空状态开始。Windows release 串行测试 **435 通过 / 0 失败 / 1 忽略**，发布入口 **133/133**，固定 CentOS 矩阵 **879/880**（唯一失败 `acl-named`），GNU 上游组 **65/65**；`cargo fmt --check`、Clippy 和全部 Windows 测试通过。最新发布包 SHA-256 为 `c7d4af2cd074fa1d3c0ec47506168ebb40bac7680f5db4f913feee98d7655563`。
 
 ## 9. 接手第一步
 
