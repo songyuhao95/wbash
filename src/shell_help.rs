@@ -54,7 +54,7 @@ mod tests {
         for name in include_str!("commands.txt").split_whitespace() {
             assert!(names.contains(name), "missing guide for {name}");
         }
-        for name in "alias unalias cd dirs pushd popd pwd echo printf read mapfile readarray declare typeset local export readonly unset set shopt ulimit umask shift let getopts hash type command builtin exec eval source . return exit logout break continue trap kill jobs fg bg wait disown history fc complete compgen compopt test [ true false :".split_whitespace() {
+        for name in "alias unalias cd dirs pushd popd pwd echo printf read mapfile readarray declare typeset local export readonly unset set shopt ulimit umask enable shift let getopts hash type command builtin exec eval source . return exit logout break continue trap kill jobs fg bg wait disown history fc complete compgen compopt test [ true false :".split_whitespace() {
             assert!(names.contains(name), "missing builtin guide for {name}");
         }
     }

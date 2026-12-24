@@ -366,9 +366,9 @@ pub(crate) fn umask_in_session(
                 permission_letters(allowed & 7)
             );
         } else if print_command {
-            let _ = writeln!(output, "umask {:03o}", state.umask & 0o777);
+            let _ = writeln!(output, "umask {:04o}", state.umask & 0o777);
         } else {
-            let _ = writeln!(output, "{:03o}", state.umask & 0o777);
+            let _ = writeln!(output, "{:04o}", state.umask & 0o777);
         }
         return 0;
     };

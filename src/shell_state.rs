@@ -545,6 +545,8 @@ pub struct ShellState {
     #[serde(default)]
     pub(crate) disabled_shopt: BTreeSet<String>,
     #[serde(default)]
+    pub(crate) disabled_builtins: BTreeSet<String>,
+    #[serde(default)]
     pub(crate) set_options: BTreeMap<String, bool>,
     #[serde(default)]
     pub(crate) ignore_errexit: bool,
@@ -1011,6 +1013,7 @@ pub fn has_session_builtin(program: &str) -> bool {
             | "shopt"
             | "ulimit"
             | "umask"
+            | "enable"
             | "jobs"
             | "fg"
             | "bg"
@@ -1021,6 +1024,71 @@ pub fn has_session_builtin(program: &str) -> bool {
             | "typeset"
     )
 }
+
+const ENABLE_BUILTINS: &[&str] = &[
+    ".",
+    ":",
+    "alias",
+    "bg",
+    "break",
+    "builtin",
+    "caller",
+    "cd",
+    "command",
+    "compgen",
+    "complete",
+    "compopt",
+    "continue",
+    "declare",
+    "dirs",
+    "disown",
+    "echo",
+    "enable",
+    "eval",
+    "exec",
+    "exit",
+    "export",
+    "fc",
+    "fg",
+    "getopts",
+    "hash",
+    "help",
+    "history",
+    "jobs",
+    "kill",
+    "let",
+    "local",
+    "logout",
+    "mapfile",
+    "popd",
+    "printf",
+    "pushd",
+    "pwd",
+    "read",
+    "readarray",
+    "readonly",
+    "return",
+    "set",
+    "shift",
+    "shopt",
+    "source",
+    "suspend",
+    "test",
+    "times",
+    "trap",
+    "type",
+    "typeset",
+    "ulimit",
+    "umask",
+    "unalias",
+    "unset",
+    "wait",
+];
+
+const SPECIAL_BUILTINS: &[&str] = &[
+    ".", ":", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return", "set",
+    "shift", "source", "times", "trap", "unset",
+];
 
 pub fn session_builtin_required(program: &str, arguments: &[OsString]) -> bool {
     if program == "printf" {
@@ -1075,7 +1143,7 @@ impl ShellState {
             .split_whitespace()
             .map(str::to_owned)
             .collect();
-        commands.extend("alias unalias declare export let read readonly set shift unset hash history fc getopts mapfile readarray local type trap kill shopt ulimit jobs fg bg wait disown typeset builtin break command continue eval exec return source test true false complete compgen compopt . [ :".split_whitespace().map(str::to_owned));
+        commands.extend("alias unalias declare export let read readonly set shift unset hash history fc getopts mapfile readarray local type trap kill shopt ulimit umask enable jobs fg bg wait disown typeset builtin break command continue eval exec return source test true false complete compgen compopt . [ :".split_whitespace().map(str::to_owned));
         commands.extend(self.aliases.newest_first().map(|(name, _)| name.to_owned()));
         commands.extend(self.functions.keys().cloned());
         let mut variables: Vec<_> = self
@@ -2475,7 +2543,7 @@ impl ShellState {
                     disabled = Aliases::default();
                     &disabled
                 };
-                crate::type_builtin::execute(
+                crate::type_builtin::execute_with_disabled(
                     arguments,
                     aliases,
                     &self.functions,
@@ -2483,6 +2551,7 @@ impl ShellState {
                     output,
                     errors,
                     location,
+                    &self.disabled_builtins,
                 )
             }
             "trap" => self.trap(arguments, output, errors),
@@ -2492,6 +2561,7 @@ impl ShellState {
             "umask" => {
                 crate::shell_builtins::umask_in_session(self, arguments, output, errors, location)
             }
+            "enable" => self.enable_builtin(arguments, output, errors, location),
             "jobs" => self.jobs(arguments, output, errors, location),
             "fg" | "bg" => {
                 self.foreground_background(program == "fg", arguments, output, errors, location)
@@ -2506,6 +2576,102 @@ impl ShellState {
                 status
             }
         })
+    }
+
+    fn enable_builtin(
+        &mut self,
+        arguments: &[OsString],
+        output: &mut dyn Write,
+        errors: &mut dyn Write,
+        location: Option<(&OsStr, usize)>,
+    ) -> i32 {
+        let mut all = false;
+        let mut disable = false;
+        let mut print = false;
+        let mut special = false;
+        let mut index = 0;
+        while let Some(argument) = arguments.get(index).and_then(|argument| argument.to_str()) {
+            if argument == "--" {
+                index += 1;
+                break;
+            }
+            let Some(flags) = argument.strip_prefix('-').filter(|flags| !flags.is_empty()) else {
+                break;
+            };
+            for flag in flags.chars() {
+                match flag {
+                    'a' => all = true,
+                    'n' => disable = true,
+                    'p' => print = true,
+                    's' => special = true,
+                    _ => {
+                        if let Some((name, line)) = location {
+                            let _ = writeln!(
+                                errors,
+                                "{}: line {line}: enable: -{flag}: invalid option",
+                                shell_text::to_native(name).to_string_lossy()
+                            );
+                        } else {
+                            let _ = writeln!(errors, "wbash: enable: -{flag}: invalid option");
+                        }
+                        return 2;
+                    }
+                }
+            }
+            index += 1;
+        }
+
+        let names = &arguments[index..];
+        let candidates = if special {
+            SPECIAL_BUILTINS
+        } else {
+            ENABLE_BUILTINS
+        };
+        if names.is_empty() {
+            if print || all || disable {
+                for name in candidates {
+                    let is_disabled = self.disabled_builtins.contains(*name);
+                    if (disable && !is_disabled) || (!disable && !all && is_disabled) {
+                        continue;
+                    }
+                    if is_disabled {
+                        let _ = writeln!(output, "enable -n {name}");
+                    } else {
+                        let _ = writeln!(output, "enable {name}");
+                    }
+                }
+            }
+            return 0;
+        }
+
+        let mut status = 0;
+        for argument in names {
+            let Some(name) = argument.to_str() else {
+                status = 1;
+                continue;
+            };
+            if !ENABLE_BUILTINS.contains(&name) {
+                if let Some((location_name, line)) = location {
+                    let _ = writeln!(
+                        errors,
+                        "{}: line {line}: enable: {name}: not a shell builtin",
+                        shell_text::to_native(location_name).to_string_lossy()
+                    );
+                } else {
+                    let _ = writeln!(errors, "wbash: enable: {name}: not a shell builtin");
+                }
+                status = 1;
+            } else if disable {
+                self.disabled_builtins.insert(name.to_owned());
+            } else {
+                self.disabled_builtins.remove(name);
+            }
+        }
+        status
+    }
+
+    pub(crate) fn builtin_enabled(&self, name: &str) -> bool {
+        !self.disabled_builtins.contains(name)
     }
 
     fn printf_builtin(
@@ -6350,7 +6516,7 @@ fn set(
         if !short.bytes().all(|letter| {
             matches!(
                 letter,
-                b'u' | b'a' | b'H' | b'f' | b'r' | b'm' | b'e' | b'x' | b'E'
+                b'u' | b'a' | b'H' | b'f' | b'r' | b'm' | b'e' | b'x' | b'E' | b'p'
             )
         }) {
             write_set_diagnostic(
@@ -6369,6 +6535,7 @@ fn set(
                 b'e' => "errexit",
                 b'x' => "xtrace",
                 b'E' => "errtrace",
+                b'p' => continue,
                 b'H' => {
                     state.set_option("histexpand", enabled);
                     continue;

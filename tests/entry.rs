@@ -8324,7 +8324,22 @@ fn umask_supports_numeric_symbolic_and_print_modes() {
         .output()
         .unwrap();
     assert_eq!(result.status.code(), Some(0), "{result:?}");
-    assert_eq!(result.stdout, b"022\nu=rwx,g=rx,o=rx\numask 022\n");
+    assert_eq!(result.stdout, b"0022\nu=rwx,g=rx,o=rx\numask 0022\n");
+}
+
+#[test]
+fn enable_can_disable_and_restore_a_builtin() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            "enable -n test; type -t test; enable test; type -t test",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"file\nbuiltin\n");
 }
 
 #[test]
@@ -8353,7 +8368,7 @@ fn umask_rejects_invalid_modes_without_changing_value() {
         .output()
         .unwrap();
     assert_eq!(result.status.code(), Some(0), "{result:?}");
-    assert_eq!(result.stdout, b"022\n022\n");
+    assert_eq!(result.stdout, b"0022\n0022\n");
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(stderr.contains("09: octal number out of range"), "{stderr}");
     assert!(

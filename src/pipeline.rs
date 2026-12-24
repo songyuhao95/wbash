@@ -4945,9 +4945,10 @@ fn start_prepared(
                 let mut hashed = session.state.commands.clone();
                 let functions = session.state.functions.clone();
                 let aliases = session.state.aliases.clone();
+                let disabled_builtins = session.state.disabled_builtins.clone();
                 let status = streams.utility(
                     move |_, _, output, errors| {
-                        crate::type_builtin::execute(
+                        crate::type_builtin::execute_with_disabled(
                             &type_arguments,
                             &aliases,
                             &functions,
@@ -4955,6 +4956,7 @@ fn start_prepared(
                             output,
                             errors,
                             None,
+                            &disabled_builtins,
                         )
                     },
                     &[],
@@ -4978,7 +4980,7 @@ fn start_prepared(
                 }
                 let mut kind = Vec::new();
                 let mut ignored = Vec::new();
-                let found = crate::type_builtin::execute(
+                let found = crate::type_builtin::execute_with_disabled(
                     &[OsString::from("-t"), name.clone()],
                     &aliases,
                     &functions,
@@ -4986,6 +4988,7 @@ fn start_prepared(
                     &mut kind,
                     &mut ignored,
                     None,
+                    &session.state.disabled_builtins,
                 ) == 0;
                 if !found {
                     status = 1;
@@ -4994,7 +4997,7 @@ fn start_prepared(
                 let kind = String::from_utf8_lossy(&kind).trim().to_owned();
                 if kind == "file" {
                     let mut path = Vec::new();
-                    let _ = crate::type_builtin::execute(
+                    let _ = crate::type_builtin::execute_with_disabled(
                         &[OsString::from("-p"), name.clone()],
                         &aliases,
                         &functions,
@@ -5002,6 +5005,7 @@ fn start_prepared(
                         &mut path,
                         &mut ignored,
                         None,
+                        &session.state.disabled_builtins,
                     );
                     let path = String::from_utf8_lossy(&path).trim().to_owned();
                     results.push(Some(if path.is_empty() {
@@ -5900,10 +5904,9 @@ fn execute_prepared(
             session,
         ));
     }
-    if let Some(name) = program
-        .to_str()
-        .filter(|name| session_builtin_required(name, arguments))
-    {
+    if let Some(name) = program.to_str().filter(|name| {
+        session_builtin_required(name, arguments) && session.state.builtin_enabled(name)
+    }) {
         if !in_pipeline {
             if let Some(result) = run_array_declaration(name, arguments, &mut streams, session) {
                 return result;
@@ -5967,7 +5970,7 @@ fn execute_prepared(
         }
         return StageResult::Status(streams.grep(name, arguments));
     }
-    if program.to_str() == Some("printf") {
+    if program.to_str() == Some("printf") && session.state.builtin_enabled("printf") {
         if in_pipeline || find_exec("printf", arguments) {
             return start_builtin(session, &mut streams, "printf", arguments);
         }
@@ -5998,6 +6001,7 @@ fn execute_prepared(
         ));
     }
     if let Some(name) = program.to_str()
+        && session.state.builtin_enabled(name)
         && let Some(utility) = builtin(name)
     {
         if name == "echo"

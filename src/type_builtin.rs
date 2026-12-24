@@ -2,7 +2,7 @@ use crate::aliases::Aliases;
 use crate::command_cache::CommandCache;
 use crate::shell_state::{ShellFunction, has_session_builtin};
 use crate::{external, has_utility};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::Path;
@@ -32,7 +32,8 @@ enum Command<'a> {
     Hashed(&'a Path),
 }
 
-pub fn execute(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_with_disabled(
     arguments: &[OsString],
     aliases: &Aliases,
     functions: &HashMap<String, ShellFunction>,
@@ -40,6 +41,7 @@ pub fn execute(
     output: &mut dyn Write,
     errors: &mut dyn Write,
     location: Option<(&OsStr, usize)>,
+    disabled_builtins: &BTreeSet<String>,
 ) -> i32 {
     let (options, arguments) = match options(arguments) {
         Ok(parsed) => parsed,
@@ -55,7 +57,15 @@ pub fn execute(
     };
     let mut status = 0;
     for name in arguments {
-        match show(name, aliases, functions, hashed, &options, output) {
+        match show(
+            name,
+            aliases,
+            functions,
+            hashed,
+            &options,
+            output,
+            disabled_builtins,
+        ) {
             Ok(true) => {}
             Ok(false) => {
                 if matches!(options.mode, Output::Description) && !options.force_path {
@@ -130,6 +140,7 @@ fn show(
     hashed: &mut CommandCache,
     options: &Options,
     output: &mut dyn Write,
+    disabled_builtins: &BTreeSet<String>,
 ) -> io::Result<bool> {
     let text = name.to_string_lossy();
     let mut found = false;
@@ -139,7 +150,7 @@ fn show(
         let alias = aliases.get(&text).map(Command::Alias);
         let keyword = is_keyword(&text).then_some(Command::Keyword);
         let function = functions.get(text.as_ref()).map(Command::Function);
-        let builtin = is_builtin(&text).then_some(Command::Builtin);
+        let builtin = is_builtin_enabled(&text, disabled_builtins).then_some(Command::Builtin);
         for command in [alias, keyword, function, builtin].into_iter().flatten() {
             if matches!(options.mode, Output::Path) {
                 return Ok(true);
@@ -150,7 +161,7 @@ fn show(
             }
             found = true;
         }
-        if has_utility(&text) && !is_builtin(&text) {
+        if has_utility(&text) && !is_builtin_enabled(&text, disabled_builtins) {
             packaged = std::env::current_exe()
                 .ok()
                 .map(|path| path.with_file_name(format!("{text}.exe")))
@@ -166,7 +177,10 @@ fn show(
             }
         }
     }
-    let hashed_path = if !options.force_path && !is_builtin(&text) && !has_utility(&text) {
+    let hashed_path = if !options.force_path
+        && !is_builtin_enabled(&text, disabled_builtins)
+        && !has_utility(&text)
+    {
         hashed.search(&text).map(|path| {
             Path::new(&crate::shell_text::to_native(OsStr::new(&path)).into_owned()).to_path_buf()
         })
@@ -225,6 +239,10 @@ pub(crate) fn is_builtin(name: &str) -> bool {
                 | "true"
                 | ":"
         )
+}
+
+fn is_builtin_enabled(name: &str, disabled_builtins: &BTreeSet<String>) -> bool {
+    is_builtin(name) && !disabled_builtins.contains(name)
 }
 
 impl Command<'_> {

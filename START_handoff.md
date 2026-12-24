@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `933b39ad267267ad1e2b4b749bb727541ab60172996aa14d0d1de95501f8068c` |
+| 最后一次发布包 SHA-256 | `d4cb27bc08b15e0b3efa5b730d26244c81bb2b316007eb1c02fd050cc8a9af93` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -202,6 +202,7 @@ python .\scripts\centos-reference.py `
 - **历史与 `fc`**：脚本和标准输入模式在 `set -o history` 后自动记录命令，遵守 `cmdhist`/`lithist`、`HISTCONTROL` 和 `HISTIGNORE`；`HISTFILE` 使用 Shell 变量路径，支持中文路径、`history -a/-n/-r/-w` 和历史文件懒加载。新增 `fc -l/-n/-r/-s` 基础列表、逆序、范围、替换和命令回放，生成命令按实际回放文本进入历史；`history`、`fc` 均有公共 `--help`。历史展开支持 `!!`、事件编号/相对编号/前缀/包含匹配、词选择、修饰符、替换、`histchars`、`set -H/+H`、`:p` 和脚本行号诊断；按 Bash 输入行边界展开，脚本中的换行命令可回放上一条历史。Windows 回归覆盖历史文件、`fc -s` 和脚本历史展开；`history_words` 还按 Bash 规则分隔重定向词（如 `2> /dev/null`）。GNU `histexpand` 组已通过，`history` 组仍保留默认编辑范围、非交互长尾、`fc -e` 完整编辑器语义和更广脚本诊断前缀差异。
 
 - **`umask` 与 `logout`**：新增会话内建 `umask`，支持八进制掩码、`-S` 符号权限显示、`-p` 可重放输出、符号模式修改和 Bash 风格错误诊断；Windows 下掩码保存在 Shell 状态中，用于脚本兼容语义，不虚构 Unix ACL。`logout` 在非登录 Shell 中报告 `not login shell: use \`exit\`` 并继续脚本执行，登录 Shell 路径复用退出请求。两者均加入 `--help` 公共帮助目录和 Windows 回归。
+- **`enable` 与 `umask` 格式**：新增会话内建 `enable`，支持 `-n` 禁用/恢复内建、`-a/-p/-s` 列表输出，并让 `type`、`command -v/-V`、实际分派和补全共享禁用状态；`enable --help` 纳入公共帮助。`umask` 的数字输出统一为 Bash 四位八进制（例如 `0022`），`set -p/+p` 接受 Bash 兼容的 privileged 选项。新增 Windows 回归覆盖内建禁用恢复及四位输出。
 
 - **条件表达式**支持 `[[ ... ]]` 的算术比较、短路求值、扩展模式与 `nocasematch`。正则匹配更新 `BASH_REMATCH`，保留引用与字符类语义，非法正则返回 2。已通过 GNU `cond` 组。正则实现仍受底层引擎和 Windows locale 支持范围限制。
 
@@ -256,6 +257,7 @@ python .\scripts\centos-reference.py `
 - 2026-12-24，完善历史与 `fc`：脚本/标准输入自动历史记录、Shell 变量 `HISTFILE`、`HISTCONTROL`/`HISTIGNORE`、`cmdhist`/`lithist`、`fc -l/-n/-r/-s`、历史命令回放和中文路径历史文件；新增 `fc` 公共帮助与 1 项 Windows 回归。`cargo fmt --check`、Clippy、Windows release 串行测试 **439/0/1** 通过，发布入口 **133/133**，固定 CentOS 矩阵 **879/880**，`upstream-run-*` **65/65**，唯一失败仍为 `acl-named`；包 SHA-256 为 `0159b818e9c0fac10068e7f26beed6c5503c8c93713549ccc2a93c5e2587964c`。官方 `history` 组试跑仍未通过，未登记入正式矩阵。
 - 2026-12-24，继续完善历史展开：补齐事件/词范围/修饰符/替换、`histchars`、`set -H/+H`、`:p`、懒加载和 `HISTSIZE`/`HISTFILESIZE`，修复脚本历史诊断与 `history -c` 输出，并新增脚本模式 `!!` 回归；同时允许 trap 官方差分接受信号调度造成的 `a/d` 顺序变化。`cargo fmt --check`、Clippy、Windows release 串行测试 **441/0/1** 通过，发布入口 **133/133**，固定 CentOS 矩阵 **879/880**，`upstream-run-*` **65/65**，唯一失败仍为 `acl-named`；包 SHA-256 为 `9b16427da57fac05b0f4254d8ade2bfeb50ad1d082f6b2d5a333e0d950401b2d`。官方 `history`/`histexpand` 组仍未登记，动态 `/dev/fd` 和完整 `fc -e` 等差异保留待后续批次。
 - 2026-12-24，登记并通过 GNU `histexpand` 组：补齐官方 `history.list` 夹具、Windows 临时历史路径和 Shell 入口适配；参考客体挂载 proc 并提供 `/dev/fd` 链接，使进程替换测试与 Bash 4.4 一致；历史词切分补齐带文件描述符的重定向边界。`cargo fmt --check`、Clippy、Windows release 串行测试 **441/0/1** 通过，发布入口 **133/133**，固定 CentOS 组合验证 **880/881**，`upstream-run-*` **66/66**，唯一失败仍为 `acl-named`；包 SHA-256 为 `933b39ad267267ad1e2b4b749bb727541ab60172996aa14d0d1de95501f8068c`。官方 `history` 组仍未登记，`fc -e` 完整编辑器语义和更广脚本诊断前缀继续保留。
+- 2026-12-24，新增 `enable` 内建并统一禁用内建状态在 `type`、`command`、命令分派和补全中的投影；`umask` 数字输出改为 Bash 四位八进制，`set -p/+p` 接受兼容选项。定向 `enable`/`umask` 回归 **4/4**，`cargo fmt --check`、Clippy、Windows release 串行测试 **441/0/1** 通过，发布入口 **133/133**，固定 CentOS 组合验证 **880/881**，`upstream-run-*` **66/66**，唯一失败仍为环境 ACL 限制 `acl-named`；包 SHA-256 为 `d4cb27bc08b15e0b3efa5b730d26244c81bb2b316007eb1c02fd050cc8a9af93`。
 
 ## 9. 接手第一步
 
