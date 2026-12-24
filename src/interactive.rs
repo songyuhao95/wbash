@@ -60,10 +60,12 @@ pub fn console_session() -> i32 {
 
     let mut state = ShellState::default();
     state.initialize_bash(None);
+    state.sync_history_configuration();
     if let Err(error) = state.history.load() {
         eprintln!("wbash: cannot read history: {error}");
     }
     let status = read_commands(&mut state);
+    state.sync_history_configuration();
     if let Err(error) = state.history.save() {
         eprintln!("wbash: cannot save history: {error}");
     }

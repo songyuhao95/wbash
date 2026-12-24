@@ -1449,6 +1449,10 @@ fn run_stdin_inputs(session: &mut Session<'_>) {
             }
             shell::ScriptInput::Command(commands) => {
                 let unit = pending[..consumed].to_owned();
+                session.state.sync_history_configuration();
+                let record_history = session.state.set_option_enabled("history");
+                let cmdhist = session.state.shopt_enabled("cmdhist");
+                let lithist = session.state.shopt_enabled("lithist");
                 if script.seekable {
                     if let Err(error) = script.seek_to(pending_offset + consumed as u64) {
                         streams.error(format_args!("wbash: {error}"));
@@ -1467,6 +1471,17 @@ fn run_stdin_inputs(session: &mut Session<'_>) {
                     ));
                 }
                 run_sequence_at(commands, session, None, Some(first_line));
+                if record_history && !unit.trim().is_empty() {
+                    let command = session
+                        .state
+                        .fc_history_command
+                        .take()
+                        .unwrap_or_else(|| unit.trim_end().to_owned());
+                    session
+                        .state
+                        .history
+                        .record_script_command(&command, cmdhist, lithist);
+                }
                 if let Some(input) = session.exec_streams.input.as_ref()
                     && let Ok(file) = input.try_clone()
                 {
@@ -1592,6 +1607,10 @@ fn run_script_inputs(
         let unit = &unread[..unread.len() - input.len()];
         match parsed {
             Ok(commands) => {
+                session.state.sync_history_configuration();
+                let record_history = session.state.set_option_enabled("history");
+                let cmdhist = session.state.shopt_enabled("cmdhist");
+                let lithist = session.state.shopt_enabled("lithist");
                 for (line, message) in shell::heredoc_eof_warnings(unit, first_line) {
                     streams.diagnostic(format_args!(
                         "{}: line {line}: {message}",
@@ -1601,6 +1620,17 @@ fn run_script_inputs(
                 ran_command |= !commands.is_empty();
                 let inherited = source_file.is_some().then_some(&*streams);
                 run_sequence_at(commands, session, inherited, Some(first_line));
+                if record_history && !unit.trim().is_empty() {
+                    let command = session
+                        .state
+                        .fc_history_command
+                        .take()
+                        .unwrap_or_else(|| unit.trim_end().to_owned());
+                    session
+                        .state
+                        .history
+                        .record_script_command(&command, cmdhist, lithist);
+                }
             }
             Err(error) => {
                 if matches!(
@@ -5741,6 +5771,31 @@ fn execute_prepared(
                 return result;
             }
             let status = streams.session_builtin(name, arguments, session);
+            if name == "fc"
+                && status == 0
+                && let Some(command) = session.state.fc_command.take()
+            {
+                crate::shell::set_parser_posix(session.state.posix);
+                let aliases = if session.state.shopt_enabled("expand_aliases") {
+                    &session.state.aliases
+                } else {
+                    &crate::aliases::Aliases::default()
+                };
+                match crate::shell::commands_with_extglob(
+                    &crate::shell_text::encode(&command),
+                    aliases,
+                    session.state.shopt_enabled("extglob"),
+                ) {
+                    Ok(commands) => {
+                        run_sequence(commands, session, None);
+                        return StageResult::Status(session.status);
+                    }
+                    Err(error) => {
+                        eprintln!("fc: {error}");
+                        return StageResult::Status(2);
+                    }
+                }
+            }
             if status == 0
                 && name == "set"
                 && arguments.first().is_some_and(|argument| argument == "--")

@@ -500,6 +500,10 @@ fn default_umask() -> u32 {
 pub struct ShellState {
     pub aliases: Aliases,
     pub history: History,
+    #[serde(skip)]
+    pub(crate) fc_command: Option<String>,
+    #[serde(skip)]
+    pub(crate) fc_history_command: Option<String>,
     #[serde(default)]
     pub(crate) commands: CommandCache,
     #[serde(default)]
@@ -996,6 +1000,7 @@ pub fn has_session_builtin(program: &str) -> bool {
             | "unset"
             | "hash"
             | "history"
+            | "fc"
             | "getopts"
             | "mapfile"
             | "readarray"
@@ -1028,6 +1033,15 @@ pub fn session_builtin_required(program: &str, arguments: &[OsString]) -> bool {
 }
 
 impl ShellState {
+    pub(crate) fn sync_history_configuration(&mut self) {
+        let history_path = self.variable("HISTFILE");
+        let history_control = self.variable("HISTCONTROL");
+        let history_ignore = self.variable("HISTIGNORE");
+        self.history.set_path(history_path.as_deref());
+        self.history
+            .set_filters(history_control.as_deref(), history_ignore.as_deref());
+    }
+
     pub(crate) fn close_coprocess(&mut self, pid: u32) {
         if let Some((name, read_fd, write_fd)) = self.coprocesses.remove(&pid) {
             for fd in [read_fd, write_fd].into_iter().flatten() {
@@ -1057,7 +1071,7 @@ impl ShellState {
             .split_whitespace()
             .map(str::to_owned)
             .collect();
-        commands.extend("alias unalias declare export let read readonly set shift unset hash history getopts mapfile readarray local type trap kill shopt ulimit jobs fg bg wait disown typeset builtin break command continue eval exit exec return source test true false complete compgen compopt . [ :".split_whitespace().map(str::to_owned));
+        commands.extend("alias unalias declare export let read readonly set shift unset hash history fc getopts mapfile readarray local type trap kill shopt ulimit jobs fg bg wait disown typeset builtin break command continue eval exec return source test true false complete compgen compopt . [ :".split_whitespace().map(str::to_owned));
         commands.extend(self.aliases.newest_first().map(|(name, _)| name.to_owned()));
         commands.extend(self.functions.keys().cloned());
         let mut variables: Vec<_> = self
@@ -2427,7 +2441,18 @@ impl ShellState {
             "hash" => self.hash_builtin(arguments, output, errors),
             "getopts" => self.getopts(arguments, location, errors),
             "printf" => self.printf_builtin(arguments, input, output, errors, location),
-            "history" => self.history.execute(arguments, output, errors),
+            "history" => {
+                self.sync_history_configuration();
+                self.history.execute(arguments, output, errors)
+            }
+            "fc" => {
+                self.fc_command = None;
+                self.fc_history_command = None;
+                let (status, command) = self.history.fc(arguments, output, errors);
+                self.fc_history_command = command.clone();
+                self.fc_command = command;
+                status
+            }
             "complete" => {
                 crate::completion::complete(&mut self.completion_specs, arguments, output, errors)
             }

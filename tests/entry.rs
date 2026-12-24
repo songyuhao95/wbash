@@ -43,6 +43,38 @@ impl Drop for TestDirectory {
 
 #[test]
 #[cfg(windows)]
+fn shell_history_tracks_script_commands_and_fc_substitutions() {
+    let directory = TestDirectory::new();
+    let history = directory.path().join("历史 文件");
+    let script = format!(
+        "HISTFILE='{}'\nHISTIGNORE='history*:fc*'\nset -o history\necho aa ab\nfc -s a=x\nhistory 4\n",
+        history.display()
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-s"])
+        .env_remove("BASH_ENV")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"aa ab\necho xx xb\nxx xb\n    1  echo aa ab\n    2  echo xx xb\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+#[cfg(windows)]
 fn public_bc_runs_arbitrary_precision_decimal_expressions() {
     let directory = TestDirectory::new();
     let bc = directory.entry("bc");
