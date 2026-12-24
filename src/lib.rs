@@ -297,13 +297,13 @@ fn run(test_driver: bool) -> i32 {
     };
     match invocation.mode {
         InvocationMode::Stdin(parameters) if !std::io::stdin().is_terminal() => {
-            run_stdin_script(&invocation.options, parameters)
+            run_stdin_script(&invocation.options, parameters, descriptors)
         }
         InvocationMode::Stdin(parameters) => {
             if parameters.is_empty() {
                 interactive::launch()
             } else {
-                run_stdin_script(&invocation.options, parameters)
+                run_stdin_script(&invocation.options, parameters, descriptors)
             }
         }
         #[cfg(windows)]
@@ -314,6 +314,7 @@ fn run(test_driver: bool) -> i32 {
                 |(name, parameters)| (name.as_os_str(), parameters),
             );
             let mut state = invocation.options.state(Invocation::new(name, parameters));
+            state.descriptors = descriptors;
             let Some(source) = source.to_str() else {
                 eprintln!("wbash: command text is not valid Unicode");
                 return 2;
@@ -516,8 +517,13 @@ fn parse_invocation(arguments: &[OsString]) -> Option<ParsedInvocation<'_>> {
     })
 }
 
-fn run_stdin_script(options: &InvocationOptions, parameters: &[OsString]) -> i32 {
+fn run_stdin_script(
+    options: &InvocationOptions,
+    parameters: &[OsString],
+    descriptors: std::collections::BTreeMap<u32, std::fs::File>,
+) -> i32 {
     let mut state = options.state(Invocation::new(OsStr::new("wbash"), parameters));
+    state.descriptors = descriptors;
     state.initialize_bash(None);
     if let Some(startup) = env::var_os("BASH_ENV")
         && let Ok(startup) = std::fs::read_to_string(files::windows_path(&startup))

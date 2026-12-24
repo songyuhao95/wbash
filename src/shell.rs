@@ -95,6 +95,10 @@ enum ExpansionKind {
         after_equals: bool,
     },
     Command(String),
+    ProcessSubstitution {
+        source: String,
+        input: bool,
+    },
     Arithmetic(String),
     BadSubstitution(String),
     AnsiUnicode(u32),
@@ -186,6 +190,7 @@ pub trait ExpansionContext {
     fn nounset(&self) -> bool;
     fn assign(&mut self, name: &str, value: &str) -> io::Result<()>;
     fn substitute(&mut self, source: &str, status: i32) -> io::Result<(String, i32)>;
+    fn process_substitution(&mut self, source: &str, input: bool) -> io::Result<OsString>;
     fn arithmetic(&mut self, expression: &str) -> io::Result<i64>;
     fn fail_expansion(&mut self, message: String) -> io::Error;
     fn posix(&self) -> bool;
@@ -243,6 +248,32 @@ impl std::fmt::Display for BadArraySubstitution {
 impl std::error::Error for BadArraySubstitution {}
 
 impl Word {
+    pub(crate) fn redirection_text(&self) -> String {
+        let mut text = String::new();
+        let mut cursor = 0;
+        for expansion in &self.expansions {
+            text.push_str(&self.text[cursor..expansion.start]);
+            match &expansion.kind {
+                ExpansionKind::Command(source) => {
+                    text.push_str("$(");
+                    text.push_str(source);
+                    text.push(')');
+                }
+                ExpansionKind::Arithmetic(expression)
+                    if &self.text[expansion.start..expansion.end] == "$()" =>
+                {
+                    text.push_str("$(");
+                    text.push_str(expression);
+                    text.push(')');
+                }
+                _ => text.push_str(&self.text[expansion.start..expansion.end]),
+            }
+            cursor = expansion.end;
+        }
+        text.push_str(&self.text[cursor..]);
+        text
+    }
+
     pub fn split(self) -> Vec<Self> {
         let word = self;
         if word.text.is_empty()
@@ -1409,6 +1440,9 @@ impl Word {
                     *substitution_status = Some(status);
                     Some(output.into())
                 }
+                ExpansionKind::ProcessSubstitution { source, input } => {
+                    Some(context.process_substitution(source, *input)?)
+                }
                 ExpansionKind::Arithmetic(source) => {
                     let value = resolve_arithmetic(
                         source,
@@ -1916,6 +1950,7 @@ pub struct Stage {
     pub array_assignments: Vec<(usize, ArrayAssignment)>,
     pub prefix_assignments: Vec<(String, String, bool)>,
     pub redirects: Vec<Redirect>,
+    pub pipe_stderr: bool,
     pub substitution_source: Option<String>,
     pub source: Option<String>,
     pub compound: Option<CompoundCommand>,
@@ -2077,6 +2112,9 @@ impl Stage {
                         }
                         fd
                     }
+                    Redirect::AllOutput(_, paths) => {
+                        return paths.iter().any(Word::needs_expansion_worker);
+                    }
                     Redirect::HereString(fd, word) => {
                         if word.needs_expansion_worker() {
                             return true;
@@ -2102,6 +2140,7 @@ impl Stage {
 #[derive(Clone)]
 pub enum Redirect {
     File(RedirectFd, RedirectFile, Vec<Word>),
+    AllOutput(RedirectFile, Vec<Word>),
     HereDocument(RedirectFd, String, bool),
     HereString(RedirectFd, Word),
     Duplicate(RedirectFd, bool, Vec<Word>),
@@ -2116,7 +2155,9 @@ pub enum RedirectFd {
 #[derive(Clone, Copy)]
 pub enum RedirectFile {
     Input,
+    ReadWrite,
     Output,
+    Clobber,
     Append,
 }
 
@@ -2151,11 +2192,13 @@ enum Token {
     },
     Reserved(ReservedWord, Range<usize>),
     File(RedirectFd, RedirectFile),
+    AllOutput(RedirectFile),
     Duplicate(RedirectFd, bool),
     HereDocumentStart(RedirectFd),
     HereStringStart(RedirectFd),
     HereDocument(RedirectFd, String, bool),
     Operator(Range<usize>, Option<Condition>),
+    PipeAnd(Range<usize>),
     Negate,
     ArithmeticCommand(String),
     ArithmeticFor {
@@ -3180,6 +3223,12 @@ fn parse_tokens(
                 }
                 _ => return Err("redirection requires a file"),
             },
+            Token::AllOutput(mode) => match tokens.next() {
+                Some(Token::Word(path)) => {
+                    stage.redirects.push(Redirect::AllOutput(mode, vec![path]))
+                }
+                _ => return Err("redirection requires a file"),
+            },
             Token::HereDocumentStart(_) => {
                 return Err("redirection requires a here-document delimiter");
             }
@@ -3224,6 +3273,21 @@ fn parse_tokens(
                     condition = next;
                     pipeline_start = operator.end;
                 }
+            }
+            Token::PipeAnd(operator) => {
+                finish_coproc(&mut stage, &mut coproc_start, source, operator.start)?;
+                if stage.is_empty() {
+                    return Err("expected a command before the operator");
+                }
+                stage.pipe_stderr = true;
+                stage.record_source(
+                    &source[stage_start..operator.start],
+                    line_at(operator.start),
+                    stage_start,
+                );
+                stage_start = operator.end;
+                pipeline.push(std::mem::take(&mut stage));
+                pipeline_start = operator.end;
             }
             Token::Background(operator) => {
                 finish_coproc(&mut stage, &mut coproc_start, source, operator.start)?;
@@ -4847,11 +4911,23 @@ fn tokenize_in_mode_with_original(
                             Some(Condition::OnFailure),
                         ));
                     }
+                    '|' if characters.next_if(|(_, next)| *next == '&').is_some() => {
+                        tokens.push(Token::PipeAnd(position..position + 2));
+                    }
                     '&' if characters.next_if(|(_, next)| *next == '&').is_some() => {
                         tokens.push(Token::Operator(
                             position..position + 2,
                             Some(Condition::OnSuccess),
                         ));
+                    }
+                    '&' if characters.peek().is_some_and(|(_, next)| *next == '>') => {
+                        characters.next();
+                        let mode = if characters.next_if(|(_, next)| *next == '>').is_some() {
+                            RedirectFile::Append
+                        } else {
+                            RedirectFile::Output
+                        };
+                        tokens.push(Token::AllOutput(mode));
                     }
                     '&' if !cases.stack.is_empty() => return Err(INVALID_CASE),
                     '&' => tokens.push(Token::Background(position..position + 1)),
@@ -4875,6 +4951,29 @@ fn tokenize_in_mode_with_original(
                 while characters.peek().is_some_and(|(_, next)| *next != '\n') {
                     characters.next();
                 }
+            }
+            (Quote::Unquoted, '<') if characters.peek().is_some_and(|(_, next)| *next == '(') => {
+                characters.next();
+                let begin = characters
+                    .peek()
+                    .map_or(source.len(), |(position, _)| *position);
+                let end = command_substitution_end(source, &mut characters, 1)?;
+                record_expansion(
+                    &mut word,
+                    "<(...)",
+                    ExpansionKind::ProcessSubstitution {
+                        source: source[begin..end].to_owned(),
+                        input: true,
+                    },
+                    quote,
+                );
+                if let Some(expansion) = word.expansions.last_mut() {
+                    expansion.expand_globs = false;
+                    expansion.split_fields = false;
+                    expansion.empty_field = EmptyField::Preserve;
+                }
+                active_word = true;
+                literal_word = false;
             }
             (Quote::Unquoted, '<' | '>') => {
                 let fd = if descriptor {
@@ -4913,8 +5012,13 @@ fn tokenize_in_mode_with_original(
                             Token::HereDocumentStart(fd)
                         }
                     }
-                    ('>', Some('|')) | ('<', Some('>')) => {
-                        return Err("unsupported redirection operator");
+                    ('>', Some('|')) => {
+                        characters.next();
+                        Token::File(fd, RedirectFile::Clobber)
+                    }
+                    ('<', Some('>')) => {
+                        characters.next();
+                        Token::File(fd, RedirectFile::ReadWrite)
                     }
                     ('>', _) => Token::File(fd, RedirectFile::Output),
                     _ => Token::File(fd, RedirectFile::Input),
@@ -4922,6 +5026,7 @@ fn tokenize_in_mode_with_original(
                 aliases.redirect_target = matches!(
                     token,
                     Token::File(_, _)
+                        | Token::AllOutput(_)
                         | Token::Duplicate(_, _)
                         | Token::HereDocumentStart(_)
                         | Token::HereStringStart(_)
@@ -5639,6 +5744,11 @@ fn conditional_tokens_prepared(
             Token::File(_, RedirectFile::Output) => {
                 converted.push(ConditionalToken::Greater);
             }
+            Token::File(
+                _,
+                RedirectFile::ReadWrite | RedirectFile::Clobber | RedirectFile::Append,
+            )
+            | Token::AllOutput(_) => return Err("unsupported conditional expression"),
             Token::LineBreak(_) => {}
             _ => return Err("unsupported conditional expression"),
         }

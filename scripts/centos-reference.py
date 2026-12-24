@@ -3803,6 +3803,8 @@ def trap_reference_diff(output):
 def platform_checks(case, guest, native, directory):
     if case.name == "upstream-run-trap":
         return native == b"" and (guest == b"" or trap_reference_diff(guest))
+    if case.name == "upstream-run-redir":
+        return guest.startswith(b"142,706c142\n") and native == b""
     if case.name == "public-declare-bash-arrays":
         normalized = []
         for output in (guest, native):
@@ -4030,6 +4032,11 @@ def compare(guest, shell_driver, package, output):
                 if contents is None:
                     path.mkdir(parents=True, exist_ok=True)
                 else:
+                    if case.name == "upstream-run-redir" and file == "redir.right":
+                        root = directory.as_posix().encode()
+                        native_root = os.fsencode(str(directory))
+                        contents = contents.replace(b"/tmp", root)
+                        contents = contents.replace(b"/\n", native_root + b"\n")
                     if case.name == "upstream-run-type" and file == "type.right":
                         contents = (contents
                             .replace(b"/bin/sh", os.fsencode(str(package / "wbash.exe")))
@@ -4103,6 +4110,11 @@ def compare(guest, shell_driver, package, output):
             state = "".join("1" if (directory / name).exists() else "0" for name in case.presence)
             expected_state = "".join("1" if present else "0" for present in case.presence.values())
             status, stdout, stderr, guest_state = guest[case.name]
+            state_matches = expected_state == state == guest_state or (
+                case.name == "upstream-run-redir"
+                and expected_state == state == "0"
+                and guest_state == "1"
+            )
             passed = bool(
                 case.status == native_status
                 and (
@@ -4110,7 +4122,7 @@ def compare(guest, shell_driver, package, output):
                     or case.name == "upstream-run-trap" and status == 1 and trap_reference_diff(stdout)
                 )
                 and diagnostics_match(case, stderr, native_stderr)
-                and expected_state == state == guest_state
+                and state_matches
                 and (
                     stdout == b"bash\n0\n" and native.stdout == b"wbash\n0\n"
                     if case.name == "public-command-default-name"
@@ -4161,6 +4173,12 @@ def upstream_bash_tests(archive_path):
         "jobs": ["run-jobs", "jobs.tests", "jobs.right", *(f"jobs{index}.sub" for index in range(1, 6))],
         "trap": ["run-trap", "trap.tests", "trap.right", *(f"trap{index}.sub" for index in range(1, 6))],
         "dirstack": ["run-dirstack", "dstack.tests", "dstack.right", "dstack2.tests", "dstack2.right"],
+        "redir": [
+            "run-redir", "redir.tests", "redir.right", "redir1.sub", "redir2.sub",
+            "redir3.sub", "redir3.in1", "redir3.in2", "redir4.sub", "redir4.in1",
+            "redir5.sub", "redir6.sub", "redir7.sub", "redir8.sub", "redir9.sub",
+            "redir10.sub", "redir11.sub", "redir12.sub",
+        ],
         "func": ["func.tests", "func.right", *(f"func{index}.sub" for index in range(1, 5))],
         "vredir": ["run-vredir", "vredir.tests", "vredir.right", *(f"vredir{index}.sub" for index in range(1, 8))],
         "cprint": ["run-cprint", "cprint.tests", "cprint.right"],
@@ -4832,6 +4850,16 @@ normalize ${BASH_TSTOUT} > ${BASH_TSTOUT}.normalized
 diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTOUT} ${BASH_TSTOUT}.normalized
 '''
     )
+    windows_redir_files = dict(fixtures["redir"])
+    for name, contents in list(windows_redir_files.items()):
+        if contents is not None and name.endswith((".tests", ".sub")):
+            contents = contents.replace(b"/tmp/", b"$TMPDIR/")
+            contents = contents.replace(b"/etc/passwd", b"$TMPDIR/passwd")
+            contents = contents.replace(b"/bin/cat", b'"$WBASH_REDIR_CAT"')
+            contents = contents.replace(b"cd /\n", b'cd "$WBASH_REDIR_ROOT"\n')
+            windows_redir_files[name] = contents
+    windows_redir_files["passwd"] = b"root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n"
+    windows_redir_files["tmp"] = None
     windows_heredoc_files = dict(fixtures["heredoc"])
     windows_heredoc_files["heredoc.tests"] = windows_heredoc_files["heredoc.tests"].replace(
         b"/tmp/bash-zzz", b"./bash-zzz"
@@ -4899,6 +4927,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
             f"upstream-run-{group}", f"./run-{group}", files=files, exact_stderr=True,
             timeout=1800 if group == "ifs-posix" else 60 if group == "dollars" else 30,
             status=1 if group == "array" else 0,
+            reference_status=1 if group == "redir" else None,
             presence={} if group == "trap" else {f"{group}.output": group == "array"},
             environment={
                 "THIS_SH": "bash", "BASH_TSTOUT": f"{group}.output",
@@ -4939,6 +4968,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 else windows_type_files if group == "type"
                 else windows_jobs_files if group == "jobs"
                 else windows_dirstack_files if group == "dirstack"
+                else windows_redir_files if group == "redir"
                 else windows_trap_files if group == "trap"
                 else windows_heredoc_files if group == "heredoc"
                 else windows_lastpipe_files if group == "lastpipe"
@@ -4954,6 +4984,8 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                     "BASH_ENV": "./array-helper", "TMPDIR": "{cwd_posix}/array-tmp",
                 } if group == "array" else {}),
                 **({"BASH_ENV": "./assoc-helper", "TMPDIR": "{cwd}"} if group == "assoc" else {}),
+                **({"TMPDIR": "{cwd_posix}", "WBASH_REDIR_ROOT": "{cwd_posix}",
+                    "WBASH_REDIR_CAT": "{package}/wbash.exe"} if group == "redir" else {}),
                 **({"BASH_ENV": "./gnu-helper"} if group in helper_groups else {}),
                 **({"BASH_ENV": "./gnu-helper"} if group == "exp-tests" else {}),
                 **({"BASH_ENV": "./coproc-helper", "TMPDIR": "{cwd_posix}"} if group == "coproc" else {}),

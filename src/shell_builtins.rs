@@ -729,7 +729,12 @@ pub fn echo(
         Ok(()) => 0,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
         Err(error) => {
-            let _ = writeln!(errors, "echo: {error}");
+            let message = if cfg!(windows) && error.raw_os_error() == Some(5) {
+                "write error: Bad file descriptor".to_owned()
+            } else {
+                error.to_string()
+            };
+            let _ = writeln!(errors, "echo: {message}");
             1
         }
     }

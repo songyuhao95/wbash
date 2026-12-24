@@ -1237,9 +1237,14 @@ impl ShellState {
     ) -> Result<(), ReadonlyVariable> {
         if scope != VariableScope::GLOBAL && self.binding_at(scope, name).is_none() {
             self.check_writable_at(VariableScope::GLOBAL, name)?;
+            let inherited_value = self
+                .variable(name)
+                .and_then(|value| value.into_string().ok());
             self.binding_mut_at(VariableScope::GLOBAL, name);
             let exported = self.binding(name).is_some_and(|binding| binding.exported);
-            self.binding_mut_at(scope, name).exported = exported;
+            let binding = self.binding_mut_at(scope, name);
+            binding.exported = exported;
+            binding.scalar = inherited_value;
         }
         self.binding_mut_at(scope, name).declared = true;
         self.sync_environment(name);
@@ -3640,7 +3645,7 @@ impl ShellState {
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => {
-                    let _ = writeln!(errors, "read: {error}");
+                    let _ = write_builtin_error(errors, location, "read", format_args!("{error}"));
                     return 1;
                 }
             }

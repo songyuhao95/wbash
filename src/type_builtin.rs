@@ -518,6 +518,7 @@ pub(crate) fn write_function_body(output: &mut dyn Write, body: &str) -> io::Res
 }
 
 pub(crate) fn normalize_function_words(source: &str) -> String {
+    let source = source.replace("|&", "2>&1 |");
     let mut result = String::new();
     let mut quote = None;
     let mut escaped = false;
