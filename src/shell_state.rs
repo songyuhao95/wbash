@@ -593,6 +593,8 @@ pub struct ShellState {
     #[serde(default)]
     pub(crate) background_context: bool,
     #[serde(default)]
+    pub(crate) subshell_depth: usize,
+    #[serde(default)]
     pub(crate) directory_stack: Vec<String>,
     #[serde(default)]
     pub last_background_pid: Option<u32>,
@@ -1768,6 +1770,9 @@ impl ShellState {
         let name = name.as_str();
         if name == "RANDOM" {
             return Some(OsString::from(self.random_number().to_string()));
+        }
+        if name == "BASH_SUBSHELL" {
+            return Some(OsString::from(self.subshell_depth.to_string()));
         }
         if name == "SHELLOPTS" {
             let value = SET_OPTIONS
@@ -6251,6 +6256,7 @@ impl ShellState {
             && !self.nounset
             && !self.bash_arrays_initialized
             && !self.background_context
+            && self.subshell_depth == 0
             && self.invocation.name.is_empty()
             && self.invocation.arguments.is_empty()
         {
@@ -6693,7 +6699,7 @@ fn set(
         if !short.bytes().all(|letter| {
             matches!(
                 letter,
-                b'u' | b'a' | b'k' | b'H' | b'f' | b'r' | b'm' | b'e' | b'x' | b'E' | b'p'
+                b'u' | b'a' | b'k' | b'H' | b'f' | b'r' | b'm' | b'e' | b'x' | b'E' | b'n' | b'p'
             )
         }) {
             write_set_diagnostic(
@@ -6713,6 +6719,7 @@ fn set(
                 b'e' => "errexit",
                 b'x' => "xtrace",
                 b'E' => "errtrace",
+                b'n' => "noexec",
                 b'p' => continue,
                 b'H' => {
                     state.set_option("histexpand", enabled);

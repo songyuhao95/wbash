@@ -1211,6 +1211,54 @@ fn set_allexport_exports_assignments_until_disabled() {
 }
 
 #[test]
+fn set_noexec_parses_and_skips_commands() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "set -n; printf 'not-run\\n'; set +n; printf 'also-not-run\\n'",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn bash_subshell_depth_is_available_in_workers() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "printf 'parent=%s\\n' \"$BASH_SUBSHELL\"; (printf 'child=%s\\n' \"$BASH_SUBSHELL\"); printf x | (read value; printf 'pipe=%s\\n' \"$BASH_SUBSHELL\")",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"parent=0\nchild=1\npipe=1\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn execfail_continues_after_a_failed_exec() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "shopt -s execfail; exec wbash-command-that-does-not-exist; printf 'status=%s\\n' \"$?\"",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"status=127\n");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("command not found"),
+        "{output:?}"
+    );
+}
+
+#[test]
 fn script_recovers_after_unquoted_array_operator_syntax_error() {
     let directory = TestDirectory::new();
     let script = directory.path().join("array-error.sh");

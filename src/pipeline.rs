@@ -3580,6 +3580,13 @@ impl<'a> Session<'a> {
     }
 
     fn snapshot(&mut self) -> io::Result<OsString> {
+        self.state.subshell_depth = self.state.subshell_depth.saturating_add(1);
+        let result = self.snapshot_at_current_depth();
+        self.state.subshell_depth = self.state.subshell_depth.saturating_sub(1);
+        result
+    }
+
+    fn snapshot_at_current_depth(&mut self) -> io::Result<OsString> {
         let Some(file) = self.state.snapshot()? else {
             return Ok(OsString::new());
         };
@@ -4228,7 +4235,19 @@ fn run_pipeline_inner(
             } else {
                 EXPANSION_STAGE_FLAG
             };
-            match std::env::current_exe().and_then(|exe| Ok((exe, session.snapshot()?))) {
+            let nested_subshell = stage.compound.as_ref().is_some_and(|compound| {
+                matches!(compound, shell::CompoundCommand::Subshell { .. })
+            });
+            match std::env::current_exe().and_then(|exe| {
+                Ok((
+                    exe,
+                    if nested_subshell {
+                        session.snapshot_at_current_depth()?
+                    } else {
+                        session.snapshot()?
+                    },
+                ))
+            }) {
                 Ok((executable, snapshot)) => spawn_shell(
                     session,
                     &mut streams,
@@ -4525,6 +4544,9 @@ fn start(
     in_pipeline: bool,
     session: &mut Session,
 ) -> StageResult {
+    if session.state.set_option_enabled("noexec") {
+        return StageResult::Status(0);
+    }
     let mut substitution_status = None;
     let mut array_declaration = ArrayDeclaration::default();
     if !stage.array_assignments.is_empty() {
@@ -6140,7 +6162,16 @@ fn execute_prepared(
         };
         session.exit_requested = true;
         if !clear_environment {
-            return execute_prepared(inner, &rest, source_prefix, in_pipeline, streams, session);
+            let result =
+                execute_prepared(inner, &rest, source_prefix, in_pipeline, streams, session);
+            let failed = matches!(
+                result,
+                StageResult::Status(status) | StageResult::CompoundStatus(status) if status != 0
+            );
+            if failed && session.state.shopt_enabled("execfail") {
+                session.exit_requested = false;
+            }
+            return result;
         }
         let saved_environment = std::env::vars_os().collect::<Vec<_>>();
         for (name, _) in &saved_environment {
@@ -6149,6 +6180,13 @@ fn execute_prepared(
         let result = execute_prepared(inner, &rest, source_prefix, in_pipeline, streams, session);
         for (name, value) in saved_environment {
             unsafe { std::env::set_var(name, value) };
+        }
+        let failed = matches!(
+            result,
+            StageResult::Status(status) | StageResult::CompoundStatus(status) if status != 0
+        );
+        if failed && session.state.shopt_enabled("execfail") {
+            session.exit_requested = false;
         }
         return result;
     }
