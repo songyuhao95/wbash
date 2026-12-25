@@ -3446,6 +3446,32 @@ impl<'a> Session<'a> {
         if error.kind() == io::ErrorKind::Interrupted {
             return 130;
         }
+        if let Some(source) = error
+            .to_string()
+            .strip_prefix("command substitution syntax:")
+        {
+            let name = self.diagnostic_location().map_or_else(
+                || "wbash".into(),
+                |(name, _)| shell_text::to_native(name).to_string_lossy().into_owned(),
+            );
+            let line = self
+                .diagnostic_location()
+                .map_or(1, |(_, line)| line.max(1).saturating_add(1));
+            let source = source.trim_end_matches(['\r', '\n']);
+            let source = if source.ends_with(char::is_whitespace) {
+                source.to_owned()
+            } else {
+                format!("{source} ")
+            };
+            streams.diagnostic(format_args!(
+                "{name}: command substitution: line {line}: syntax error near unexpected token `)'"
+            ));
+            streams.diagnostic(format_args!(
+                "{name}: command substitution: line {line}: `{})'",
+                source
+            ));
+            return 1;
+        }
         if let Some(failure) = error
             .get_ref()
             .and_then(|error| error.downcast_ref::<RedirectFailure>())
@@ -3765,9 +3791,15 @@ impl<'a> Session<'a> {
             Err(error) => {
                 if !matches!(
                     error,
-                    shell::INCOMPLETE_COMPOUND_COMMAND | shell::MISSING_FOR_DO
+                    shell::INCOMPLETE_COMPOUND_COMMAND | shell::MISSING_FOR_DO | "expected 'fi'"
                 ) {
                     self.abort_sequence = true;
+                }
+                if error == "expected 'fi'" {
+                    return Err(io::Error::other(format!(
+                        "command substitution syntax:{}",
+                        source.trim_end_matches(['\r', '\n', ' ', '\t'])
+                    )));
                 }
                 return Err(io::Error::other(format!("command substitution: {error}")));
             }

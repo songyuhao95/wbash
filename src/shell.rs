@@ -5230,17 +5230,53 @@ fn tokenize_in_mode_with_original(
                     continue;
                 };
                 if next == '(' {
-                    let begin = characters.next().unwrap().0 + 1;
-                    let kind = if characters.next_if(|(_, next)| *next == '(').is_some() {
-                        let end = substitution_end(source, &mut characters, 1)?;
-                        characters
-                            .next_if(|(_, next)| *next == ')')
-                            .ok_or("missing closing parentheses in arithmetic expansion")?;
-                        ExpansionKind::Arithmetic(source[begin + 1..end].to_owned())
+                    let open = characters
+                        .peek()
+                        .map_or(source.len(), |(position, _)| *position);
+                    let arithmetic = characters.peek().is_some_and(|(_, next)| *next == '(')
+                        && source[open + 1..].starts_with('(');
+                    let (end, kind) = if arithmetic {
+                        let arithmetic_end =
+                            substitution_end(source, &mut indexed(source, open + 2).peekable(), 1)
+                                .ok()
+                                .filter(|end| {
+                                    source
+                                        .get(end.saturating_add(1)..)
+                                        .is_some_and(|rest| rest.starts_with(')'))
+                                });
+                        if let Some(end) = arithmetic_end {
+                            (
+                                end + 2,
+                                ExpansionKind::Arithmetic(source[open + 2..end].to_owned()),
+                            )
+                        } else {
+                            let end = command_substitution_end(
+                                source,
+                                &mut indexed(source, open + 1).peekable(),
+                                1,
+                            )?;
+                            (
+                                end + 1,
+                                ExpansionKind::Command(source[open + 1..end].to_owned()),
+                            )
+                        }
                     } else {
-                        let end = command_substitution_end(source, &mut characters, 1)?;
-                        ExpansionKind::Command(source[begin..end].to_owned())
+                        let end = command_substitution_end(
+                            source,
+                            &mut indexed(source, open + 1).peekable(),
+                            1,
+                        )?;
+                        (
+                            end + 1,
+                            ExpansionKind::Command(source[open + 1..end].to_owned()),
+                        )
                     };
+                    while characters
+                        .peek()
+                        .is_some_and(|(position, _)| *position < end)
+                    {
+                        characters.next();
+                    }
                     record_expansion(&mut word, "$()", kind, quote);
                     active_word = true;
                     literal_word = false;

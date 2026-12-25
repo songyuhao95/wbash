@@ -4202,6 +4202,14 @@ def upstream_bash_tests(archive_path):
             "unicode3.sub",
         ],
         "posixpipe": ["posixpipe.tests", "posixpipe.right"],
+        "comsub-posix": [
+            "run-comsub-posix",
+            "comsub-posix.tests",
+            "comsub-posix.right",
+            "comsub-posix1.sub",
+            "comsub-posix2.sub",
+            "comsub-posix3.sub",
+        ],
         "varenv": [
             "run-varenv",
             "varenv.sh",
@@ -4371,6 +4379,7 @@ def upstream_bash_tests(archive_path):
         "extglob",
         "glob-test",
         "builtins",
+        "comsub-posix",
     }
     gnu_helper = (
         b"""recho() {
@@ -4512,7 +4521,9 @@ expr() {
                 with archive.extractfile(f"bash-4.4/tests/{name}") as source:
                     fixtures[group][name] = source.read()
             if group in helper_groups:
-                fixtures[group]["gnu-helper"] = caret_helper if group == "cond" else gnu_helper
+                fixtures[group]["gnu-helper"] = (
+                    caret_helper if group in ("cond", "comsub-posix") else gnu_helper
+                )
             if group == "exp-tests":
                 fixtures[group]["gnu-helper"] = caret_helper
             if group in ("nquote", "nquote1", "nquote2", "nquote3"):
@@ -5128,6 +5139,10 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
     windows_varenv_files["run-varenv"] = windows_varenv_files["run-varenv"].replace(
         b"${THIS_SH} ./varenv.sh", b'"$WBASH_VARENV_EXEC" ./varenv.sh'
     )
+    windows_comsub_posix_files = dict(fixtures["comsub-posix"])
+    for name, contents in list(windows_comsub_posix_files.items()):
+        if contents is not None and name.endswith((".tests", ".sub")):
+            windows_comsub_posix_files[name] = contents.replace(b"/bin/cat", b"cat")
     windows_assoc_files = dict(fixtures["assoc"])
     windows_assoc_files["assoc-helper"] = array_helper
     windows_assoc_files["assoc.tests"] = windows_assoc_files["assoc.tests"].replace(
@@ -5232,6 +5247,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 else windows_redir_files if group == "redir"
                 else windows_trap_files if group == "trap"
                 else windows_heredoc_files if group == "heredoc"
+                else windows_comsub_posix_files if group == "comsub-posix"
                 else windows_varenv_files if group == "varenv"
                 else windows_lastpipe_files if group == "lastpipe"
                 else None

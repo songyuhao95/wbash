@@ -2950,6 +2950,34 @@ fn command_substitution_preserves_quoting_and_evaluates_nested_commands() {
 }
 
 #[test]
+fn command_substitution_disambiguates_parenthesized_commands_from_arithmetic() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "echo $((echo left);(echo right))"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"left right\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn function_printing_keeps_multiline_arithmetic_expansions() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "swap32_posix()\n{\n  local arg\n  for arg in \"$@\"; do\n    echo $((\n      ($arg & 255) << 24 |\n      ($arg & 65280) << 8\n    ))\n  done\n}\ntype swap32_posix",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"swap32_posix is a function\nswap32_posix () \n{ \n    local arg;\n    for arg in \"$@\";\n    do\n        echo $((\n                        ($arg & 255) << 24 |\n                        ($arg & 65280) << 8\n                ));\n    done\n}\n"
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn command_substitution_isolates_environment_and_directory_and_sets_status() {
     let directory = TestDirectory::new();
     fs::create_dir(directory.path().join("sub dir")).unwrap();

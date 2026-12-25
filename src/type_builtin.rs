@@ -306,11 +306,25 @@ pub(crate) fn write_function_body(output: &mut dyn Write, body: &str) -> io::Res
     let mut source_lines = body.lines();
     let mut lines = Vec::new();
     while let Some(line) = source_lines.next() {
-        let line = line.trim();
+        let mut line = line.trim().to_owned();
         if line.is_empty() {
             continue;
         }
-        let (header, delimiters) = function_heredocs(line);
+        if line
+            .as_bytes()
+            .windows(3)
+            .any(|window| window == b"\x24\x28\x28")
+            && !line.contains("))")
+        {
+            for next in source_lines.by_ref() {
+                line.push('\n');
+                line.push_str(next.trim());
+                if next.contains("))") {
+                    break;
+                }
+            }
+        }
+        let (header, delimiters) = function_heredocs(&line);
         let mut documents = String::new();
         for (delimiter, strip_tabs) in delimiters {
             for source_line in source_lines.by_ref() {
@@ -357,7 +371,23 @@ pub(crate) fn write_function_body(output: &mut dyn Write, body: &str) -> io::Res
         }
         position += 1;
     }
-    let lines = normalized;
+    let mut lines = Vec::with_capacity(normalized.len());
+    let mut position = 0;
+    while position < normalized.len() {
+        let (mut line, documents) = normalized[position].clone();
+        if line.contains("$((") && !line.contains("))") {
+            while position + 1 < normalized.len() {
+                position += 1;
+                line.push('\n');
+                line.push_str(&normalized[position].0);
+                if normalized[position].0.contains("))") {
+                    break;
+                }
+            }
+        }
+        lines.push((line, documents));
+        position += 1;
+    }
     let mut depth = 1usize;
     let mut blocks = Vec::new();
     let mut consumed = 0;
@@ -529,7 +559,31 @@ pub(crate) fn write_function_body(output: &mut dyn Write, body: &str) -> io::Res
         }
         let final_command = index + 1 == lines.len();
         let command = line.trim_end_matches(';');
-        let command = if command == "time" { "time " } else { command };
+        let command = if command.contains("$((\n") {
+            let mut formatted = String::new();
+            for (line_index, part) in command.split('\n').enumerate() {
+                if line_index > 0 {
+                    formatted.push('\n');
+                    let indent = if part.trim_start().starts_with("))") {
+                        depth * 4 + 8
+                    } else {
+                        depth * 4 + 16
+                    };
+                    formatted.push_str(&" ".repeat(indent));
+                    formatted.push_str(part.trim());
+                } else {
+                    formatted.push_str(part);
+                }
+            }
+            formatted
+        } else {
+            command.to_owned()
+        };
+        let command = if command == "time" {
+            "time ".to_owned()
+        } else {
+            command
+        };
         let suffix = if final_command { "" } else { ";" };
         write_indented(output, depth, &format!("{command}{suffix}"))?;
     }
@@ -543,6 +597,16 @@ pub(crate) fn normalize_function_words(source: &str) -> String {
     let mut escaped = false;
     let mut index = 0;
     while index < source.len() {
+        if !escaped
+            && quote.is_none()
+            && source.as_bytes().get(index..index.saturating_add(3)) == Some(b"\x24\x28\x28")
+            && let Some(offset) = source[index + 3..].find("))")
+        {
+            let end = index + 3 + offset + 2;
+            result.push_str(&source[index..end]);
+            index = end;
+            continue;
+        }
         let character = source[index..].chars().next().unwrap();
         if !escaped
             && quote.is_none()
@@ -609,9 +673,19 @@ fn function_heredocs(line: &str) -> (String, Vec<(String, bool)>) {
     let mut delimiters = Vec::new();
     let mut quote = None;
     let mut escaped = false;
+    let mut arithmetic = false;
     let mut first = None;
     let mut index = 0;
     while index < line.len() {
+        if arithmetic {
+            if line[index..].starts_with("))") {
+                arithmetic = false;
+                index += 2;
+            } else {
+                index += line[index..].chars().next().unwrap().len_utf8();
+            }
+            continue;
+        }
         let character = line[index..].chars().next().unwrap();
         if escaped {
             escaped = false;
@@ -621,6 +695,12 @@ fn function_heredocs(line: &str) -> (String, Vec<(String, bool)>) {
             quote = None;
         } else if quote.is_none() && matches!(character, '\'' | '"') {
             quote = Some(character);
+        } else if quote.is_none()
+            && line.as_bytes().get(index..index.saturating_add(3)) == Some(b"\x24\x28\x28")
+        {
+            arithmetic = true;
+            index += 3;
+            continue;
         } else if quote.is_none() && line[index..].starts_with("<<<") {
             index += 3;
             continue;
