@@ -5068,6 +5068,20 @@ fn declare_plus_array_keeps_arrays_and_rejects_attribute_removal() {
 }
 
 #[test]
+fn declare_plus_readonly_and_trace_remove_attributes() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "declare -r WBASH_PLUS_R=value; declare +r WBASH_PLUS_R; WBASH_PLUS_R=changed; printf 'value:%s status:%s\\n' \"$WBASH_PLUS_R\" \"$?\"; f(){ :; }; declare -ft f; declare +t f; declare -ft f; declare +t f; printf 'done\\n'",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"value:changed status:0\ndone\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn unset_rejects_array_subscripts_on_scalar_variables() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

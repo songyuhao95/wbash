@@ -787,6 +787,7 @@ pub(crate) struct DeclarationOptions {
     pub(crate) remove_indexed: bool,
     pub(crate) remove_associative: bool,
     readonly: bool,
+    remove_readonly: bool,
     pub(crate) print: bool,
     pub(crate) global: bool,
     pub(crate) integer: Option<bool>,
@@ -794,6 +795,7 @@ pub(crate) struct DeclarationOptions {
     pub(crate) case: CaseAttributes,
     function: bool,
     function_trace: bool,
+    remove_function_trace: bool,
     function_names: bool,
     nameref: Option<bool>,
 }
@@ -826,9 +828,11 @@ impl DeclarationOptions {
                     (b'x', enabled) => result.export = Some(enabled),
                     (b'g', enabled) => result.global = enabled,
                     (b'r', true) => result.readonly = true,
+                    (b'r', false) => result.remove_readonly = true,
                     (b'p', true) => result.print = true,
                     (b'f', true) => result.function = true,
                     (b't', true) => result.function_trace = true,
+                    (b't', false) => result.remove_function_trace = true,
                     (b'F', true) => result.function_names = true,
                     (b'n', enabled) => result.nameref = Some(enabled),
                     (flag, enabled) if result.case.parse(flag, enabled) => {}
@@ -4970,6 +4974,7 @@ impl ShellState {
                 remove_indexed,
                 remove_associative,
                 readonly,
+                remove_readonly,
                 print,
                 global,
                 integer,
@@ -4977,6 +4982,7 @@ impl ShellState {
                 case,
                 function,
                 function_trace,
+                remove_function_trace,
                 function_names,
                 nameref,
             },
@@ -5027,6 +5033,15 @@ impl ShellState {
                 }
             }
             return status;
+        }
+        if remove_function_trace && !print && !operands.is_empty() {
+            for operand in operands {
+                self.traced_functions
+                    .remove(&operand.to_string_lossy().into_owned());
+            }
+            if !function && !function_names && !function_trace {
+                return 0;
+            }
         }
         if function || function_names {
             if function_trace && !print && !operands.is_empty() {
@@ -5208,6 +5223,11 @@ impl ShellState {
                 diagnostics.report(format_args!("{error}"));
                 status = 1;
                 continue;
+            }
+            if remove_readonly {
+                let target = self.resolve_reference(variable_name);
+                let target_scope = self.variable_scope(&target);
+                self.binding_mut_at(target_scope, &target).readonly = false;
             }
             if array_element.is_some()
                 && !indexed
