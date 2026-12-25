@@ -4181,6 +4181,14 @@ def upstream_bash_tests(archive_path):
             "history.list",
             *(f"histexp{index}.sub" for index in range(1, 5)),
         ],
+        "history": [
+            "run-history",
+            "history.tests",
+            "history.right",
+            "history.list",
+            "history1.sub",
+            "history2.sub",
+        ],
         "builtins": [
             "run-builtins",
             "builtins.tests",
@@ -5006,6 +5014,24 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
         .replace(b"echo sh\n", b"echo wbash\n")
         .replace(b"echo /bin\n", b"echo\n")
     )
+    windows_history_files = dict(fixtures["history"])
+    for name, contents in list(windows_history_files.items()):
+        if contents is not None and name.endswith((".tests", ".sub")):
+            windows_history_files[name] = contents.replace(
+                b"/tmp/newhistory", b"$TMPDIR/newhistory"
+            )
+    windows_history_files["history.list"] = windows_history_files["history.list"].replace(
+        b"/bin/sh -c 'echo this is $0'",
+        b"wbash -c 'echo this is $0' /bin/sh",
+    )
+    windows_history_files["history.right"] = (
+        windows_history_files["history.right"]
+        .replace(b"HISTFILE=/tmp/newhistory", b"HISTFILE=$TMPDIR/newhistory")
+        .replace(
+            b"/bin/sh -c 'echo this is $0'",
+            b"wbash -c 'echo this is $0' /bin/sh",
+        )
+    )
     windows_test_files = dict(fixtures["test"])
     test_tests = windows_test_files["test.tests"]
     test_tests = replace_test_commands(
@@ -5147,6 +5173,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 else windows_jobs_files if group == "jobs"
                 else windows_dirstack_files if group == "dirstack"
                 else windows_histexpand_files if group == "histexpand"
+                else windows_history_files if group == "history"
                 else windows_test_files if group == "test"
                 else windows_redir_files if group == "redir"
                 else windows_trap_files if group == "trap"
@@ -5182,6 +5209,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 **({"BASH_ENV": "./read-helper"} if group == "read" else {}),
                 **({"TMPDIR": "."} if group == "alias" else {}),
                 **({"TMPDIR": "."} if group == "mapfile" else {}),
+                **({"TMPDIR": "{cwd_posix}"} if group == "history" else {}),
                 **({"TMPDIR": "{cwd}"} if group == "test" else {}),
                 **({"TMPDIR": "."} if group == "posixexp" else {}),
                 **({"TMPDIR": "{cwd_posix}"} if group == "extglob" else {}),

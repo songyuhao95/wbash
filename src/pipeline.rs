@@ -1521,16 +1521,30 @@ fn run_stdin_inputs(session: &mut Session<'_>) {
                 if history_expanded {
                     write_history_expansion(&mut streams, &unit);
                 }
+                let preserve_history_newline = contains_here_document(&commands);
+                let pre_recorded_history = record_history
+                    && !unit.trim().is_empty()
+                    && starts_with_history_builtin(&commands, session.state);
+                if pre_recorded_history {
+                    session.state.history.record_script_command(
+                        &history_record_text(&unit, false),
+                        cmdhist,
+                        lithist,
+                    );
+                }
                 if !history_print_only {
                     run_sequence_at(commands, session, None, Some(first_line));
                 }
                 let suppress_history_record = session.state.history.take_record_suppression();
-                if record_history && !unit.trim().is_empty() && !suppress_history_record {
-                    let command = session
-                        .state
-                        .fc_history_command
-                        .take()
-                        .unwrap_or_else(|| unit.trim_end().to_owned());
+                if record_history
+                    && !unit.trim().is_empty()
+                    && !suppress_history_record
+                    && !pre_recorded_history
+                {
+                    let command =
+                        session.state.fc_history_command.take().unwrap_or_else(|| {
+                            history_record_text(&unit, preserve_history_newline)
+                        });
                     session
                         .state
                         .history
@@ -1716,17 +1730,31 @@ fn run_script_inputs(
                 if history_expanded {
                     write_history_expansion(streams, &unit);
                 }
+                let preserve_history_newline = contains_here_document(&commands);
+                let pre_recorded_history = record_history
+                    && !unit.trim().is_empty()
+                    && starts_with_history_builtin(&commands, session.state);
+                if pre_recorded_history {
+                    session.state.history.record_script_command(
+                        &history_record_text(&unit, false),
+                        cmdhist,
+                        lithist,
+                    );
+                }
                 let inherited = source_file.is_some().then_some(&*streams);
                 if !history_print_only {
                     run_sequence_at(commands, session, inherited, Some(first_line));
                 }
                 let suppress_history_record = session.state.history.take_record_suppression();
-                if record_history && !unit.trim().is_empty() && !suppress_history_record {
-                    let command = session
-                        .state
-                        .fc_history_command
-                        .take()
-                        .unwrap_or_else(|| unit.trim_end().to_owned());
+                if record_history
+                    && !unit.trim().is_empty()
+                    && !suppress_history_record
+                    && !pre_recorded_history
+                {
+                    let command =
+                        session.state.fc_history_command.take().unwrap_or_else(|| {
+                            history_record_text(&unit, preserve_history_newline)
+                        });
                     session
                         .state
                         .history
@@ -1991,6 +2019,44 @@ fn run_sequence(commands: Vec<Pipeline>, session: &mut Session<'_>, inherited: O
         inherited,
         inherited.is_none().then_some(1),
     );
+}
+
+fn starts_with_history_builtin(commands: &[Pipeline], state: &ShellState) -> bool {
+    let Some(stage) = commands
+        .first()
+        .and_then(|pipeline| pipeline.stages.first())
+    else {
+        return false;
+    };
+    let prefix = stage
+        .words
+        .iter()
+        .take_while(|word| word.is_assignment())
+        .count();
+    stage
+        .words
+        .get(prefix)
+        .is_some_and(|word| word.text == "history" && !state.functions.contains_key("history"))
+}
+
+fn contains_here_document(commands: &[Pipeline]) -> bool {
+    commands.iter().any(|pipeline| {
+        pipeline.stages.iter().any(|stage| {
+            stage
+                .redirects
+                .iter()
+                .any(|redirect| matches!(redirect, Redirect::HereDocument(..)))
+        })
+    })
+}
+
+fn history_record_text(unit: &str, preserve_trailing_newline: bool) -> String {
+    let trimmed = unit.trim_end();
+    if preserve_trailing_newline && !trimmed.is_empty() {
+        format!("{trimmed}\n")
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 fn run_sequence_at(

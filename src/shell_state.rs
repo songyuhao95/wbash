@@ -1467,6 +1467,8 @@ impl ShellState {
             (5, "x86_64-redhat-linux-gnu".to_owned()),
         ]));
         version.readonly = true;
+        self.binding_mut_at(VariableScope::GLOBAL, "BASH_VERSION")
+            .scalar = Some("4.4.20(1)-release".to_owned());
         self.binding_mut_at(VariableScope::GLOBAL, "BASH_LINENO")
             .indexed = Some(BTreeMap::from([(0, "0".to_owned())]));
         let source_values = self

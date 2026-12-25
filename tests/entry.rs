@@ -101,6 +101,18 @@ fn history_fc_ranges_and_shopt_queries_match_bash_state() {
 }
 
 #[test]
+fn bash_version_is_available_in_noninteractive_shells() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "printf '%s\\n' \"${BASH_VERSION%\\.*}\""])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"4.4\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 #[cfg(windows)]
 fn public_bc_runs_arbitrary_precision_decimal_expressions() {
     let directory = TestDirectory::new();
