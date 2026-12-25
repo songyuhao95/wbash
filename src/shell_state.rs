@@ -3225,6 +3225,17 @@ impl ShellState {
         let mut index = 0;
         let mut signal = 15;
         if arguments.first().is_some_and(|argument| argument == "-l") {
+            let report_invalid = |errors: &mut dyn Write, operand: &str| {
+                if let Some((name, line)) = location {
+                    let _ = writeln!(
+                        errors,
+                        "{}: line {line}: kill: {operand}: invalid signal specification",
+                        shell_text::to_native(name).to_string_lossy()
+                    );
+                } else {
+                    let _ = writeln!(errors, "kill: {operand}: invalid signal specification");
+                }
+            };
             let operands = &arguments[1..];
             if operands.is_empty() {
                 write_signal_table(output);
@@ -3243,13 +3254,13 @@ impl ShellState {
                     {
                         let _ = writeln!(output, "{name}");
                     } else {
-                        let _ = writeln!(errors, "kill: {operand}: invalid signal specification");
+                        report_invalid(errors, operand);
                         status = 1;
                     }
                 } else if let Some(number) = signal_spec(operand) {
                     let _ = writeln!(output, "{number}");
                 } else {
-                    let _ = writeln!(errors, "kill: {operand}: invalid signal specification");
+                    report_invalid(errors, operand);
                     status = 1;
                 }
             }
@@ -4978,6 +4989,7 @@ impl ShellState {
                 operands,
                 function_names,
                 export,
+                !print,
                 output,
                 diagnostics,
             );
@@ -5391,6 +5403,7 @@ impl ShellState {
         operands: &[OsString],
         names_only: bool,
         export: Option<bool>,
+        silent_missing: bool,
         output: &mut dyn Write,
         diagnostics: &mut BuiltinDiagnostics<'_>,
     ) -> i32 {
@@ -5411,6 +5424,9 @@ impl ShellState {
         let mut status = 0;
         for name in names {
             let Some(body) = self.functions.get(&name) else {
+                if silent_missing {
+                    continue;
+                }
                 diagnostics.report(format_args!("{name}: not found"));
                 status = 1;
                 continue;

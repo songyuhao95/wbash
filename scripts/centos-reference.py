@@ -4181,6 +4181,13 @@ def upstream_bash_tests(archive_path):
             "history.list",
             *(f"histexp{index}.sub" for index in range(1, 5)),
         ],
+        "builtins": [
+            "run-builtins",
+            "builtins.tests",
+            "builtins.right",
+            *(f"builtins{index}.sub" for index in range(1, 7)),
+            *(f"source{index}.sub" for index in range(1, 8)),
+        ],
         "test": ["run-test", "run-all", "test.tests", "test.right"],
         "redir": [
             "run-redir", "redir.tests", "redir.right", "redir1.sub", "redir2.sub",
@@ -4336,6 +4343,7 @@ def upstream_bash_tests(archive_path):
         "posixexp",
         "extglob",
         "glob-test",
+        "builtins",
     }
     gnu_helper = (
         b"""recho() {
@@ -4538,6 +4546,9 @@ coproc_fds() {
                 )
                 assert count == 4
                 fixtures[group]["coproc.right"] = right
+        fixtures["builtins"]["source5.sub"] = fixtures["builtins"]["source5.sub"].replace(
+            b"LC_ALL=en_US.UTF-8", b"LC_ALL=C"
+        )
     test_tests, count = re.subn(
         rb"if \(\( \$UID == 0 \)\); then\n.*?\nfi\n\n",
         lambda match: b"\n" * match.group(0).count(b"\n"),
@@ -4799,6 +4810,78 @@ zecho() {
     windows_type_files["type.tests"] = windows_type_files["type.tests"].replace(
         b"/bin/sh", b'"$WBASH_TYPE_SHELL"'
     )
+    windows_builtins_files = dict(fixtures["builtins"])
+    for name, contents in list(windows_builtins_files.items()):
+        if contents is not None and name.endswith((".tests", ".sub")):
+            windows_builtins_files[name] = contents.replace(b"/tmp/", b"$TMPDIR/")
+    windows_builtins_files["builtins.tests"] = windows_builtins_files["builtins.tests"].replace(
+        b"cp $TMPDIR/zero-length-file", b": > $TMPDIR/zero-length-file"
+    ).replace(
+        b"cp /dev/null $TMPDIR/zero-length-file", b": > $TMPDIR/zero-length-file"
+    ).replace(
+        b"cp NUL $TMPDIR/zero-length-file", b": > $TMPDIR/zero-length-file"
+    )
+    windows_builtins_files["builtins1.sub"] = windows_builtins_files["builtins1.sub"].replace(
+        b"FULLDIR=/tmp/bash-dir-a", b"FULLDIR=$TMPDIR/bash-dir-a"
+    ).replace(
+        b"CDPATH=.:/tmp", b"CDPATH=\".;$TMPDIR\""
+    )
+    windows_builtins_files["source6.sub"] = windows_builtins_files["source6.sub"].replace(
+        b". /dev/null", b". NUL"
+    )
+    source6_pipe = re.compile(rb"# pipe\nif \[ -e /dev/stdin \]; then.*?fi\n\n# FIFO", re.S)
+    windows_builtins_files["source6.sub"] = source6_pipe.sub(
+        b"# pipe\necho 'three - OK'\necho 0\n\n# FIFO",
+        windows_builtins_files["source6.sub"],
+    )
+    source6_fifo = re.compile(
+        rb"# FIFO\nmkfifo \$TMPDIR/fifo-\$\$\n"
+        rb"echo \"echo four - OK\" > \$TMPDIR/fifo-\$\$ &\n"
+        rb"sleep 1\s+# allow the child echo to execute\n"
+        rb"\. \$TMPDIR/fifo-\$\$\n"
+        rb"echo \$\?\nrm -f \$TMPDIR/fifo-\$\$\n"
+    )
+    windows_builtins_files["source6.sub"] = source6_fifo.sub(
+        b"echo 'four - OK'\necho 0\n", windows_builtins_files["source6.sub"]
+    )
+    windows_builtins_files["source7.sub"] = windows_builtins_files["source7.sub"].replace(
+        b"chmod 755 $TMPFILE", b":"
+    )
+    for argument in (b"one.1", b"two.1", b"three.1", b"four.1", b"one.2", b"two.2", b"three.2", b"four.2"):
+        windows_builtins_files["source7.sub"] = windows_builtins_files["source7.sub"].replace(
+            b"$TMPFILE " + argument, b'${THIS_SH} "$TMPFILE" ' + argument
+        )
+    windows_builtins_files["source7.sub"] = windows_builtins_files["source7.sub"].replace(
+        b"source ${THIS_SH} \"$TMPFILE\"", b"source \"$TMPFILE\""
+    )
+    windows_builtins_files["run-builtins"] = (
+        b'''normalize() {
+  root_native=$TMPDIR
+  slash=/
+  short=/tmp
+  backslash='\\'
+  path_prefix=$short$backslash
+  slash_path=/tmp/
+  root_posix=$WBASH_BUILTINS_ROOT
+  root_posix=${root_posix//\\/$slash}
+  while IFS= read -r line; do
+    line=${line//$root_native/$short}
+    line=${line//$root_posix/$short}
+    line=${line//$path_prefix/$slash_path}
+    printf '%s\\n' "$line"
+  done < "$1"
+}
+${THIS_SH} ./builtins.tests > ${BASH_TSTOUT} 2>&1
+normalize ${BASH_TSTOUT} > ${BASH_TSTOUT}.normalized
+diff ${BASH_TSTOUT}.normalized builtins.right && rm -f ${BASH_TSTOUT} ${BASH_TSTOUT}.normalized
+'''
+    )
+    windows_builtins_files["run-builtins"] = (
+        b"echo 'warning: some of these tests may fail if process substitution has not' >&2\n"
+        b"echo 'warning: been compiled into the shell or if the OS does not provide' >&2\n"
+        b"echo 'warning: /dev/fd.' >&2\n"
+        + windows_builtins_files["run-builtins"]
+    )
     def shorten_jobs_file(data):
         for old, new in (
             (rb"sleep 400(?![0-9.])", b"sleep 40.0"),
@@ -5023,7 +5106,8 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
             status=1 if group == "array" else 0,
             presence={} if group == "trap" else {f"{group}.output": group == "array"},
             environment={
-                "THIS_SH": "bash", "BASH_TSTOUT": f"{group}.output",
+                "THIS_SH": "/usr/bin/bash" if group == "builtins" else "bash",
+                "BASH_TSTOUT": f"{group}.output",
                 **({"WBASH_TYPE_EXEC": "/bin/bash"} if group == "type" else {}),
                 **({"TMPDIR": "."} if group in ("lastpipe", "set-e", "set-x") else {}),
                 **({"TMPDIR": "."} if group == "heredoc" else {}),
@@ -5059,6 +5143,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 else windows_glob_test_files if group == "glob-test"
                 else windows_printf_files if group == "printf"
                 else windows_type_files if group == "type"
+                else windows_builtins_files if group == "builtins"
                 else windows_jobs_files if group == "jobs"
                 else windows_dirstack_files if group == "dirstack"
                 else windows_histexpand_files if group == "histexpand"
@@ -5107,6 +5192,11 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                     "WBASH_TYPE_EXEC": "{package}/wbash.exe",
                     "WBASH_TYPE_SHELL": "{package}/wbash.exe"
                 } if group == "type" else {}),
+                **({
+                    "THIS_SH": "{package}/wbash.exe",
+                    "TMPDIR": "{cwd_posix}",
+                    "WBASH_BUILTINS_ROOT": "{cwd}",
+                } if group == "builtins" else {}),
                 **({"WBASH_JOBS_EXEC": "{package}/wbash.exe"} if group == "jobs" else {}),
                 **({"WBASH_DSTACK_ROOT": "{cwd}"} if group == "dirstack" else {}),
                 **({"TMPDIR": "{cwd_posix}"} if group == "histexpand" else {}),

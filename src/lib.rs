@@ -111,6 +111,15 @@ fn run(test_driver: bool) -> i32 {
         .or_else(|| argv_zero.as_ref().map(Into::into));
     #[allow(unused_mut)]
     let mut arguments: Vec<_> = arguments.collect();
+    let argv_zero_override = if arguments.first() == Some(&OsString::from(pipeline::ARGV0_FLAG)) {
+        let name = arguments.get(1).cloned();
+        if name.is_some() {
+            arguments.drain(..2);
+        }
+        name
+    } else {
+        None
+    };
     #[cfg(windows)]
     let descriptors = match children::take_inherited_descriptors(&mut arguments) {
         Ok(descriptors) => descriptors,
@@ -310,7 +319,12 @@ fn run(test_driver: bool) -> i32 {
         InvocationMode::Session => interactive::console_session(),
         InvocationMode::Command(source, operands) => {
             let (name, parameters) = operands.split_first().map_or_else(
-                || (OsStr::new("wbash"), &[][..]),
+                || {
+                    (
+                        argv_zero_override.as_deref().unwrap_or(OsStr::new("wbash")),
+                        &[][..],
+                    )
+                },
                 |(name, parameters)| (name.as_os_str(), parameters),
             );
             let mut state = invocation.options.state(Invocation::new(name, parameters));

@@ -28,6 +28,7 @@ pub const BACKGROUND_FLAG: &str = "--wbash-run-background";
 pub const EXPANSION_STAGE_FLAG: &str = "--wbash-run-expansion-stage";
 pub const SESSION_BUILTIN_FLAG: &str = "--wbash-run-session-builtin";
 pub const SOURCE_FLAG: &str = "--wbash-run-source";
+pub const ARGV0_FLAG: &str = "--wbash-argv0";
 
 #[derive(Debug)]
 struct RestrictedRedirectError(String);
@@ -5047,6 +5048,7 @@ fn start_prepared(
     let persistent = program.to_str().is_some_and(|name| {
         is_posix_special_builtin(name) && (name != "eval" || session.state.posix)
             || session.state.posix && session.state.functions.contains_key(name)
+            || name == "declare" && declaration_exports(arguments)
     });
     let result = execute_prepared(
         program,
@@ -5083,6 +5085,32 @@ fn is_posix_special_builtin(name: &str) -> bool {
             | "unset"
             | "times"
     )
+}
+
+fn declaration_exports(arguments: &[OsString]) -> bool {
+    let mut options = true;
+    for argument in arguments {
+        let Some(argument) = argument.to_str() else {
+            continue;
+        };
+        if !options {
+            break;
+        }
+        if argument == "--" {
+            break;
+        }
+        if argument == "+x" {
+            return false;
+        }
+        if argument.starts_with('-') && argument.len() > 1 {
+            if argument[1..].contains('x') {
+                return true;
+            }
+            continue;
+        }
+        options = false;
+    }
+    false
 }
 
 fn compound_declaration_operand(operand: &OsStr) -> Option<(&str, Option<&str>, &str, bool)> {
@@ -5581,6 +5609,8 @@ fn execute_prepared(
     if program == "exec" {
         let mut index = 0;
         let mut login_name: Option<OsString> = None;
+        let mut login_shell = false;
+        let mut clear_environment = false;
         while let Some(argument) = arguments.get(index).and_then(|argument| argument.to_str()) {
             if argument == "--" {
                 index += 1;
@@ -5592,7 +5622,8 @@ fn execute_prepared(
             let mut consumed = false;
             for flag in argument[1..].chars() {
                 match flag {
-                    'c' | 'l' => {}
+                    'c' => clear_environment = true,
+                    'l' => login_shell = true,
                     'a' => {
                         let Some(name) = arguments.get(index + 1) else {
                             streams
@@ -5619,8 +5650,18 @@ fn execute_prepared(
         }
         let Some((inner, rest)) = arguments.get(index).map(|inner| {
             let mut operands = Vec::new();
-            if let Some(name) = login_name.clone() {
-                operands.push(name);
+            if let Some(mut name) = login_name.clone() {
+                if login_shell && !name.as_encoded_bytes().starts_with(b"-") {
+                    let mut prefixed = OsString::from("-");
+                    prefixed.push(name);
+                    name = prefixed;
+                }
+                if is_wbash_executable(inner) {
+                    operands.push(ARGV0_FLAG.into());
+                    operands.push(name);
+                } else {
+                    operands.push(name);
+                }
                 operands.extend_from_slice(&arguments[index + 1..]);
                 (inner, operands)
             } else {
@@ -5658,7 +5699,18 @@ fn execute_prepared(
             return StageResult::Status(0);
         };
         session.exit_requested = true;
-        return execute_prepared(inner, &rest, source_prefix, in_pipeline, streams, session);
+        if !clear_environment {
+            return execute_prepared(inner, &rest, source_prefix, in_pipeline, streams, session);
+        }
+        let saved_environment = std::env::vars_os().collect::<Vec<_>>();
+        for (name, _) in &saved_environment {
+            unsafe { std::env::remove_var(name) };
+        }
+        let result = execute_prepared(inner, &rest, source_prefix, in_pipeline, streams, session);
+        for (name, value) in saved_environment {
+            unsafe { std::env::set_var(name, value) };
+        }
+        return result;
     }
     if program == "eval" {
         let mut source = String::new();
@@ -6010,6 +6062,24 @@ fn execute_prepared(
         && session.state.builtin_enabled(name)
         && let Some(utility) = builtin(name)
     {
+        if name == "echo" {
+            let xpg_echo = session.state.shopt_enabled("xpg_echo");
+            if let Some((location_name, location_line)) = session.diagnostic_location() {
+                return StageResult::Status(streams.utility_with_location(
+                    |args, _input, output, errors| {
+                        crate::shell_builtins::echo_with_xpg(args, output, errors, xpg_echo)
+                    },
+                    arguments,
+                    (location_name.to_owned(), location_line),
+                ));
+            }
+            return StageResult::Status(streams.utility(
+                |args, _input, output, errors| {
+                    crate::shell_builtins::echo_with_xpg(args, output, errors, xpg_echo)
+                },
+                arguments,
+            ));
+        }
         if name == "echo"
             && let Some((location_name, location_line)) = session.diagnostic_location()
         {
@@ -6079,6 +6149,13 @@ fn execute_prepared(
     spawn(session, &mut streams, program, &executable, arguments)
 }
 
+fn is_wbash_executable(program: &OsString) -> bool {
+    Path::new(program)
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.eq_ignore_ascii_case("wbash"))
+}
+
 fn shell_help(
     program: &OsStr,
     arguments: &[OsString],
@@ -6143,8 +6220,10 @@ fn start_source(
             StageResult::Status(run_source(arguments, session, streams))
         }
     });
-    for assignment in saved.into_iter().rev() {
-        session.state.pop_temporary_assignment(assignment);
+    if !session.state.posix {
+        for assignment in saved.into_iter().rev() {
+            session.state.pop_temporary_assignment(assignment);
+        }
     }
     result
 }
@@ -6220,10 +6299,28 @@ fn run_source(arguments: &[OsString], session: &mut Session<'_>, streams: &mut S
     let source = match std::fs::read_to_string(&path) {
         Ok(source) => source,
         Err(error) => {
-            streams.error(format_args!(
-                "source: {}: {error}",
-                shell_text::to_native(filename).to_string_lossy()
-            ));
+            let filename = shell_text::to_native(filename);
+            let message = if error.kind() == io::ErrorKind::NotFound {
+                "No such file or directory".to_owned()
+            } else {
+                error.to_string()
+            };
+            if let Some((name, line)) = session.diagnostic_location() {
+                streams.diagnostic(format_args!(
+                    "{}: line {}: {}: {message}",
+                    shell_text::to_native(name).to_string_lossy(),
+                    line.max(1),
+                    filename.to_string_lossy(),
+                ));
+            } else {
+                streams.error(format_args!(
+                    "source: {}: {message}",
+                    filename.to_string_lossy()
+                ));
+            }
+            if session.state.posix {
+                session.abort_sequence = true;
+            }
             return 1;
         }
     };

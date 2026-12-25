@@ -196,9 +196,33 @@ fn cd_in_session_named(
         return 1;
     };
     let previous = state.variable("PWD");
-    let path = crate::shell_text::to_native(&path);
+    let path = crate::shell_text::to_native(&path).into_owned();
+    let mut target = windows_path(&path);
+    let mut cdpath_output = None;
     if !path.is_empty()
-        && let Err(error) = env::set_current_dir(windows_path(&path))
+        && !target.is_absolute()
+        && !path.as_encoded_bytes().starts_with(b".")
+        && let Some(cdpath) = state.variable("CDPATH")
+    {
+        let separator = if cfg!(windows) { ';' } else { ':' };
+        for entry in cdpath.to_string_lossy().split(separator) {
+            let base = if entry.is_empty() || entry == "." {
+                env::current_dir().unwrap_or_default()
+            } else {
+                windows_path(OsStr::new(entry))
+            };
+            let candidate = base.join(&path);
+            if candidate.is_dir() {
+                if !entry.is_empty() {
+                    cdpath_output = Some(candidate.clone());
+                }
+                target = candidate;
+                break;
+            }
+        }
+    }
+    if !path.is_empty()
+        && let Err(error) = env::set_current_dir(&target)
     {
         write_builtin_message(
             errors,
@@ -211,6 +235,14 @@ fn cd_in_session_named(
 
     let mut status = 0;
     if print_path
+        && let Err(error) = writeln!(output, "{}", path.to_string_lossy())
+        && error.kind() != io::ErrorKind::BrokenPipe
+    {
+        write_builtin_message(errors, location, command, error);
+        status = 1;
+    }
+    if status == 0
+        && let Some(path) = cdpath_output
         && let Err(error) = writeln!(output, "{}", path.to_string_lossy())
         && error.kind() != io::ErrorKind::BrokenPipe
     {
@@ -859,8 +891,17 @@ pub fn echo(
     output: &mut dyn Write,
     errors: &mut dyn Write,
 ) -> i32 {
+    echo_with_xpg(arguments, output, errors, false)
+}
+
+pub fn echo_with_xpg(
+    arguments: &[OsString],
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+    xpg_echo: bool,
+) -> i32 {
     let mut newline = true;
-    let mut expand_escapes = false;
+    let mut expand_escapes = xpg_echo;
     let mut operands = arguments;
     while let Some((argument, rest)) = operands.split_first() {
         let Some(options) = argument.as_encoded_bytes().strip_prefix(b"-") else {

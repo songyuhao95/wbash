@@ -1028,6 +1028,80 @@ impl Word {
                             parameter_word = Some(fallback);
                             None
                         }
+                    } else if let Some((array_name, selector)) = array_parameter(name) {
+                        let values = context.array_values(array_name).unwrap_or_default();
+                        let is_set = context.array_has_value(array_name)
+                            && (!*null_is_unset || values.iter().any(|value| !value.is_empty()));
+                        if *required && !is_set {
+                            let message = word.clone().resolve(
+                                assignment,
+                                previous_status,
+                                substitution_status,
+                                invocation,
+                                context,
+                            )?;
+                            return Err(
+                                context.fail_expansion(required_message(name, &message.text))
+                            );
+                        }
+                        if *alternate {
+                            if is_set {
+                                let alternate = word.clone().resolve(
+                                    assignment,
+                                    previous_status,
+                                    substitution_status,
+                                    invocation,
+                                    context,
+                                )?;
+                                parameter_word = Some(alternate);
+                                None
+                            } else {
+                                Some(String::new().into())
+                            }
+                        } else if is_set {
+                            let values = values
+                                .iter()
+                                .enumerate()
+                                .map(|(index, value)| (index, value.as_os_str()));
+                            let ifs = parameter_ifs(context);
+                            if selector == "*" || assignment {
+                                let first = ifs.first();
+                                append_positional_star(
+                                    &mut resolved,
+                                    values,
+                                    first.as_ref(),
+                                    expansion.expand_globs && !assignment,
+                                    expansion.split_fields && !assignment,
+                                    &ifs,
+                                )?;
+                            } else {
+                                append_positional_at(
+                                    &mut resolved,
+                                    values,
+                                    expansion.expand_globs && !assignment,
+                                    expansion.split_fields && !assignment,
+                                    &ifs,
+                                )?;
+                            }
+                            cursor = expansion.end;
+                            continue;
+                        } else {
+                            let fallback = word
+                                .clone()
+                                .join_positional_stars_when_ifs_empty(&parameter_ifs(context))
+                                .resolve(
+                                    assignment || *assign,
+                                    previous_status,
+                                    substitution_status,
+                                    invocation,
+                                    context,
+                                )?;
+                            if *assign {
+                                context.assign(array_name, &fallback.text)?;
+                            }
+                            parameter_word = Some(fallback);
+                            None
+                        }
                     } else {
                         let value = scalar_parameter_value(name, status, invocation, context);
                         let is_set = value.is_some()
@@ -7797,7 +7871,7 @@ fn parameter_default(
             _ => continue,
         };
         let name = &parameter[..position];
-        if !is_scalar_parameter(name)
+        if (!is_scalar_parameter(name) && array_parameter(name).is_none())
             || (assign && (!valid_variable_name(name) || matches!(name, "@" | "*")))
         {
             continue;
