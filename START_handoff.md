@@ -16,20 +16,20 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词、`getopts` 局部状态和 `unset` 变量优先级修复后的验收结果。
+本表记录 `intl`/UTF-8 字节语义、历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词、`getopts` 局部状态和 `unset` 变量优先级修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **446 通过 / 0 失败**，1 项测试忽略 |
-| 固定 CentOS 全量差分矩阵 | **882 / 883 通过** |
+| Windows x64 release 串行测试 | **448 通过 / 0 失败**，1 项测试忽略 |
+| 固定 CentOS 全量差分矩阵 | **883 / 884 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **68 组已登记，全部通过，剩余 11 组** |
-| 上游差分组 | **68 / 68 通过** |
+| GNU Bash 4.4 默认 79 组 | **69 组已登记，全部通过，剩余 10 组** |
+| 上游差分组 | **69 / 69 通过** |
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `73dc51720865038c6de1ebf74476fadf9c9c0d09bfb9907d5239212fd4b8a4f2` |
+| 最后一次发布包 SHA-256 | `03b6bc23ed62dabbbf7166ca37cf32cedcacdc15b0eccf9d6d12db95238fa890` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -39,6 +39,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 - 本批完成 GNU `builtins` 组：补齐 `exec -c/-a/-l` 的环境与 `$0` 语义、数组默认展开、`xpg_echo`、`CDPATH` 搜索输出、source 缺失文件 Bash 诊断、`declare -f -p` 查询行为，并同步 Windows 平台夹具与官方环境警告。固定 CentOS 客体共完成 **882** 项比较，唯一失败仍为 `acl-named`，`upstream-run-*` 为 **67/67** 通过。
 - 本批修复历史状态边界：`history -c` 在交互逐行夹具中不再误删下一条命令；脚本/标准输入记录器只抑制当前 `history -c` 单元。`fc -l` 范围编号、无替换规则的 `fc -s` 回放、`history -c` 自身回写、历史关闭状态抑制残留和 `shopt -q -o history` 查询语义均有回归覆盖。完整 Windows release 串行测试 **445/0/1**、发布入口 **133/133**、固定 CentOS 矩阵 **881/882**，唯一失败为 `acl-named`，`upstream-run-*` **67/67** 通过；包 SHA-256 为 `eca9a6c22389af6a673fd3b6a98f3579cac7729d3092efaf3c76504efef7fc02`。
 - 本批登记 GNU `history` 并完成最新闭环：官方 `history` 组 **1/1** 通过，Windows release 串行 **446/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **882/883**，唯一失败仍为 `acl-named`，`upstream-run-*` **68/68** 通过；最新包 SHA-256 为 `73dc51720865038c6de1ebf74476fadf9c9c0d09bfb9907d5239212fd4b8a4f2`。
+- 本批登记并通过 GNU `intl` 组：将 CentOS 缺失的 UTF-8 locale 映射到 `C.UTF-8`，仅移除 Windows 无法提供的 ISO-8859-1、Big5、SJIS codepage 子测试，并同步 `intl2.sub` 的 `/usr/bin/printf` 路径；`read -n/-N` 按 UTF-8 字符计数且不截断最后一个多字节字符，`test` 字符串比较、参数模式删除和错误/xtrace 显示统一按 Shell 字节语义处理。新增原始字节比较与 UTF-8 `read -n` 回归各 **1/1**。Windows release 串行测试 **448/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **883/884**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **69/69**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `03b6bc23ed62dabbbf7166ca37cf32cedcacdc15b0eccf9d6d12db95238fa890`。
 
 ## 3. 环境与安全边界
 
@@ -120,7 +121,7 @@ python .\scripts\centos-reference.py `
 ```
 
 - 结果解析：`target\centos-reference-run\report.json`，键为用例名，含两侧状态、stdout/stderr/base64 与文件断言。`upstream-run-*` 即 GNU 组。
-- 期望为 **883** 项中通过 **882** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。`upstream-run-redir` 的 CentOS 参考客体保留官方 `redir10` 进程替换差异和失败后遗留输出文件，Windows 侧必须无差异；比较器只对该已知客体状态做定点兼容。
+- 期望为 **884** 项中通过 **883** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。`upstream-run-redir` 的 CentOS 参考客体保留官方 `redir10` 进程替换差异和失败后遗留输出文件，Windows 侧必须无差异；比较器只对该已知客体状态做定点兼容。
 - GNU 归档固定 SHA-256 由两个脚本校验；`WBASH_GUEST_TIMEOUT`（秒，默认 180）可调大慢机超时；比较阶段临时清理失败不影响结论。
 - 矩阵必须使用**最新源码重建的发布包**运行，否则测到旧二进制。
 - 试跑单个 GNU 组时，从 `bash-4.4.tar.gz` 解出完整 `tests/` 到临时目录，设 `THIS_SH`、`BASH_TSTOUT`、`TMPDIR`、`TEMP/TMP`，按组设置 `BASH_ENV` helper；`scripts/centos-reference.py::upstream_bash_tests` 是正式夹具与 helper 的唯一权威来源。临时试跑脚本和辅助文件留在构建目录。
@@ -168,18 +169,17 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 68 组
+### 6.1 GNU 已登记并全部通过的 69 组
 `cprint` 组已通过。
 `vredir` 组已通过。
 `cond` 组已通过。
 `coproc` 组已通过。
 `ifs-posix` 组已通过。
 `func` 组已通过。
-`builtins`、`dirstack`、`heredoc`、`histexpand`、`history`、`jobs`、`trap` 组已通过。
+`builtins`、`dirstack`、`heredoc`、`histexpand`、`history`、`intl`、`jobs`、`trap` 组已通过。
 `alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`precedence`、`printf`、`quote`、`read`、`redir`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`test`、`tilde`、`tilde2`、`type`。
 
-### 6.2 剩余 11 组
-- 小修复/中等（1）：`intl`。
+### 6.2 剩余 10 组
 - 大特性（10）包括 `comsub-posix`、`dbg-support`、`dbg-support2`、`errors`、`execscript`、`exportfunc`、`nameref`、`new-exp`、`posixpipe`、`varenv`。
 
 ### 6.3 共享前置能力与关键缺口
@@ -188,6 +188,7 @@ python .\scripts\centos-reference.py `
 3. **`type`/函数系统**：关键字、内建、别名和哈希查找分类已接入。函数打印覆盖常见循环、here-document、嵌套函数、复合命令及 ANSI-C 引用。`type`、`func` 和 `heredoc` 组已通过。复杂语法格式和更广的复合重定向长尾仍需继续推进。
 4. **`nameref`**：支持标量引用、多级引用、数组和关联数组元素目标的读写、`unset`，并在 `for` 循环中维护 nameref 控制变量的目标名称。已增加 Windows 回归覆盖。GNU 官方 `nameref` 组仍未登记，属性传播、动态下标、循环引用诊断和复杂 `declare -n` 组合仍有差异。
 5. **其他大特性**：作业状态通知的长尾、历史扩展、`export -f`、`RETURN` trap 与更广的信号长尾、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
+6. **locale 与原始字节**：`C`/`C.UTF-8` 的参数长度、模式删除、`read` 计数、`test` 字符串比较和诊断显示已统一覆盖主要 UTF-8/不可解码字节场景；Windows 不提供的 legacy codepage 测试仅做明确平台适配，剩余 locale 长尾仍需在 `intl` 之外继续验证。
 
 ### 6.4 已实现命令的深水区现状（本次周期新增/完善）
 

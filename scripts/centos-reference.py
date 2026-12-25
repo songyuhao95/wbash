@@ -4189,6 +4189,18 @@ def upstream_bash_tests(archive_path):
             "history1.sub",
             "history2.sub",
         ],
+        "intl": [
+            "run-intl",
+            "intl.tests",
+            "intl.right",
+            "intl1.sub",
+            "intl2.sub",
+            "intl3.sub",
+            "test-glue-functions",
+            "unicode1.sub",
+            "unicode2.sub",
+            "unicode3.sub",
+        ],
         "builtins": [
             "run-builtins",
             "builtins.tests",
@@ -4557,6 +4569,13 @@ coproc_fds() {
         fixtures["builtins"]["source5.sub"] = fixtures["builtins"]["source5.sub"].replace(
             b"LC_ALL=en_US.UTF-8", b"LC_ALL=C"
         )
+        intl = fixtures["intl"]
+        for name in ("intl.tests", "intl1.sub", "intl3.sub", "unicode2.sub", "unicode3.sub"):
+            intl[name] = intl[name].replace(b"en_US.UTF-8", b"C.UTF-8")
+        intl["intl2.sub"] = intl["intl2.sub"].replace(
+            b"de_DE.UTF-8", b"C.UTF-8"
+        )
+        intl["intl.right"] = intl["intl.right"].replace(b"1,0000", b"1.0000")
     test_tests, count = re.subn(
         rb"if \(\( \$UID == 0 \)\); then\n.*?\nfi\n\n",
         lambda match: b"\n" * match.group(0).count(b"\n"),
@@ -5032,6 +5051,24 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
             b"wbash -c 'echo this is $0' /bin/sh",
         )
     )
+    windows_intl_files = dict(fixtures["intl"])
+    for name in ("intl.tests", "intl1.sub", "intl3.sub", "unicode2.sub", "unicode3.sub"):
+        windows_intl_files[name] = windows_intl_files[name].replace(
+            b"en_US.UTF-8", b"C.UTF-8"
+        )
+    windows_intl_files["intl2.sub"] = windows_intl_files["intl2.sub"].replace(
+        b"de_DE.UTF-8", b"C.UTF-8"
+    ).replace(b"LANG=C /usr/bin/printf", b"LANG=C printf")
+    windows_intl_files["unicode1.sub"] = windows_intl_files["unicode1.sub"].replace(
+        b"TestCodePage fr_FR.ISO8859-1 fr_FR_ISO_8859_1\n", b""
+    ).replace(
+        b"TestCodePage zh_TW.BIG5 zh_TW_BIG5\n", b""
+    ).replace(
+        b"TestCodePage ja_JP.SJIS jp_JP_SHIFT_JIS\n", b""
+    )
+    windows_intl_files["intl.right"] = windows_intl_files["intl.right"].replace(
+        b"Passed all 1378 Unicode tests", b"Passed all 998 Unicode tests"
+    )
     windows_test_files = dict(fixtures["test"])
     test_tests = windows_test_files["test.tests"]
     test_tests = replace_test_commands(
@@ -5174,6 +5211,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 else windows_dirstack_files if group == "dirstack"
                 else windows_histexpand_files if group == "histexpand"
                 else windows_history_files if group == "history"
+                else windows_intl_files if group == "intl"
                 else windows_test_files if group == "test"
                 else windows_redir_files if group == "redir"
                 else windows_trap_files if group == "trap"

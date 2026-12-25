@@ -7,6 +7,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use crate::files::windows_path;
 use crate::printf::{EscapeMode, write_escape};
 use crate::shell_state::ShellState;
+use crate::shell_text;
 
 fn write_builtin_message(
     errors: &mut dyn Write,
@@ -31,6 +32,17 @@ fn display_io_error(error: &io::Error) -> String {
     } else {
         error.to_string()
     }
+}
+
+fn test_operand_bytes(argument: &OsStr) -> Vec<u8> {
+    if let Some(text) = argument.to_str()
+        && text
+            .chars()
+            .any(|character| shell_text::escaped_byte(character).is_some())
+    {
+        return shell_text::bytes(text).into_owned();
+    }
+    shell_text::native_bytes(argument).into_owned()
 }
 
 pub fn exit(
@@ -224,11 +236,12 @@ fn cd_in_session_named(
     if !path.is_empty()
         && let Err(error) = env::set_current_dir(&target)
     {
+        let path = crate::shell::display_word(&shell_text::from_native(&path).to_string_lossy());
         write_builtin_message(
             errors,
             location,
             command,
-            format_args!("{}: {}", path.to_string_lossy(), display_io_error(&error)),
+            format_args!("{path}: {}", display_io_error(&error)),
         );
         return 1;
     }
@@ -1453,10 +1466,10 @@ fn binary_test<'a>(left: &'a OsStr, operator: &str, right: &'a OsStr) -> TestRes
                 (None, None) => false,
             })
         }
-        "=" | "==" => Ok(left == right),
-        "!=" => Ok(left != right),
-        "<" => Ok(left < right),
-        ">" => Ok(left > right),
+        "=" | "==" => Ok(test_operand_bytes(left) == test_operand_bytes(right)),
+        "!=" => Ok(test_operand_bytes(left) != test_operand_bytes(right)),
+        "<" => Ok(test_operand_bytes(left) < test_operand_bytes(right)),
+        ">" => Ok(test_operand_bytes(left) > test_operand_bytes(right)),
         "-eq" | "-ne" | "-gt" | "-ge" | "-lt" | "-le" => {
             let left_number = parse_shell_integer(left).ok_or(TestError::Integer(left))?;
             let right_number = parse_shell_integer(right).ok_or(TestError::Integer(right))?;

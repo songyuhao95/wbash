@@ -878,7 +878,7 @@ pub(crate) fn write_escape(
                 if let Some(character) = char::from_u32(value) {
                     output.write_all(character.encode_utf8(&mut [0; 4]).as_bytes())?;
                 } else {
-                    return Err(format_error("invalid Unicode escape"));
+                    return Ok(false);
                 }
                 return Ok(false);
             }

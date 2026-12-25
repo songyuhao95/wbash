@@ -327,6 +327,22 @@ fn write_builtin_error(
     }
 }
 
+fn update_read_character_count(byte: u8, characters_read: &mut usize, utf8_remaining: &mut usize) {
+    if byte & 0xc0 == 0x80 {
+        if *utf8_remaining > 0 {
+            *utf8_remaining -= 1;
+        }
+    } else {
+        *characters_read += 1;
+        *utf8_remaining = match byte {
+            0xc2..=0xdf => 1,
+            0xe0..=0xef => 2,
+            0xf0..=0xf4 => 3,
+            _ => 0,
+        };
+    }
+}
+
 fn wait_input_ready(handle: Option<usize>, milliseconds: u32, poll_only: bool) -> io::Result<bool> {
     #[cfg(windows)]
     {
@@ -3781,8 +3797,9 @@ impl ShellState {
         let mut byte = [0_u8; 1];
         let mut read_any = false;
         let mut characters_read = 0usize;
+        let mut utf8_remaining = 0usize;
         loop {
-            if count_limit.is_some_and(|limit| characters_read >= limit) {
+            if count_limit.is_some_and(|limit| characters_read >= limit && utf8_remaining == 0) {
                 read_any = true;
                 break;
             }
@@ -3844,9 +3861,11 @@ impl ShellState {
                     }
                     read_any = true;
                     marked.push((lookahead[0], true));
-                    if lookahead[0] & 0xc0 != 0x80 {
-                        characters_read += 1;
-                    }
+                    update_read_character_count(
+                        lookahead[0],
+                        &mut characters_read,
+                        &mut utf8_remaining,
+                    );
                 }
                 Ok(_) if byte[0] == delimiter && !exact_count => {
                     if delimiter == b'\n'
@@ -3864,9 +3883,7 @@ impl ShellState {
                 Ok(_) => {
                     read_any = true;
                     marked.push((byte[0], false));
-                    if byte[0] & 0xc0 != 0x80 {
-                        characters_read += 1;
-                    }
+                    update_read_character_count(byte[0], &mut characters_read, &mut utf8_remaining);
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => {

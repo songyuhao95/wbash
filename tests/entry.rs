@@ -1308,6 +1308,20 @@ fn public_command_string_preserves_high_ansi_c_bytes() {
 }
 
 #[test]
+fn test_compares_raw_byte_markers_with_equivalent_utf8_bytes() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"a=$'\302\200'; printf -v b '\U00000080'; [ "$a" = "$b" ] && printf 'equal\n' || printf 'different\n'"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"equal\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn public_command_string_expands_locale_translation_quotes() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
@@ -4774,6 +4788,30 @@ fn read_array_assigns_fields_and_keeps_scalar_reads_in_session() {
         result.stdout,
         b"array:<4><alpha><gamma>\nscalar:<first><two words remain>\nreply:<whole line remains intact>\n"
     );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn read_n_counts_utf8_characters_without_splitting_the_last_character() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "read -n 5 value; printf '<%s> %s\\n' \"$value\" \"${#value}\"",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all("абвгдеж\n".as_bytes())
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, "<абвгд> 5\n".as_bytes());
     assert!(result.stderr.is_empty(), "{result:?}");
 }
 

@@ -1539,8 +1539,7 @@ impl Word {
                         }
                     } else {
                         char::from_u32(*value)
-                            .ok_or_else(|| io::Error::other("invalid ANSI-C Unicode escape"))?
-                            .to_string()
+                            .map_or_else(String::new, |character| character.to_string())
                     };
                     Some(shell_text::encode(&value).as_ref().into())
                 }
@@ -8251,6 +8250,7 @@ fn remove_parameter_pattern(
     context: &impl ExpansionContext,
 ) -> String {
     let bytes = shell_text::bytes(value);
+    let locale = pattern_locale_for_bytes(pattern, locale);
     let boundaries = parameter_boundaries(&bytes, locale);
     if prefix {
         let positions = if longest {
@@ -8288,6 +8288,7 @@ fn replace_parameter_pattern(
 ) -> Option<String> {
     let value = shell_text::bytes(value);
     let replacement = shell_text::bytes(replacement);
+    let locale = pattern_locale_for_bytes(pattern, locale);
     let boundaries = parameter_boundaries(&value, locale);
     let mut output = Vec::with_capacity(value.len() + replacement.len());
     let mut search_from = 0usize;
@@ -8362,6 +8363,15 @@ fn parameter_boundaries(bytes: &[u8], locale: PatternLocale) -> Vec<usize> {
         (0..=bytes.len()).collect()
     } else {
         shell_text::character_boundaries(bytes)
+    }
+}
+
+fn pattern_locale_for_bytes(pattern: &Word, locale: PatternLocale) -> PatternLocale {
+    if locale != PatternLocale::C && std::str::from_utf8(&shell_text::bytes(&pattern.text)).is_err()
+    {
+        PatternLocale::C
+    } else {
+        locale
     }
 }
 
@@ -8648,6 +8658,12 @@ fn quote_transform_assignment(name: &str, context: &impl ExpansionContext) -> St
 }
 
 pub(crate) fn quote_reusable(value: &str) -> String {
+    if value
+        .chars()
+        .any(|character| shell_text::escaped_byte(character).is_some())
+    {
+        return crate::printf::ansi_c_quote(&shell_text::bytes(value));
+    }
     let mut quoted = String::with_capacity(value.len() + 2);
     quoted.push('\'');
     for character in value.chars() {
@@ -8659,6 +8675,17 @@ pub(crate) fn quote_reusable(value: &str) -> String {
     }
     quoted.push('\'');
     quoted
+}
+
+pub(crate) fn display_word(value: &str) -> String {
+    if value
+        .chars()
+        .any(|character| shell_text::escaped_byte(character).is_some())
+    {
+        crate::printf::ansi_c_quote(&shell_text::bytes(value))
+    } else {
+        value.to_owned()
+    }
 }
 
 fn quote_q_value(value: &str) -> String {

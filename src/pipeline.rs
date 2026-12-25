@@ -4363,7 +4363,10 @@ fn trace_word(value: &str) -> String {
             '*', '[', '?', ']', '^', '$', '`',
         ])
         || value.contains("=~")
-        || value.contains(":~");
+        || value.contains(":~")
+        || value
+            .chars()
+            .any(|character| shell_text::escaped_byte(character).is_some());
     if contains_metacharacters || value.is_empty() {
         shell::quote_reusable(value)
     } else if value.contains(char::is_control) {
@@ -6543,16 +6546,13 @@ fn command_not_found(streams: &mut Streams, program: &OsStr, session: &Session<'
     let name = shell_text::to_native(&session.state.invocation.name);
     let name = name.to_string_lossy();
     let name = if name.is_empty() { "wbash" } else { &name };
+    let program = shell::display_word(&shell_text::from_native(program).to_string_lossy());
     if session.mode == RunMode::Interactive {
-        streams.diagnostic(format_args!(
-            "{name}: {}: command not found",
-            program.to_string_lossy()
-        ));
+        streams.diagnostic(format_args!("{name}: {}: command not found", program));
     } else {
         streams.diagnostic(format_args!(
             "{name}: line {}: {}: command not found",
-            session.line,
-            program.to_string_lossy()
+            session.line, program
         ));
     }
     StageResult::Status(127)
