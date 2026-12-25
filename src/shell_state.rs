@@ -5145,7 +5145,7 @@ impl ShellState {
         let mut status = 0;
         for operand in operands {
             let operand = operand.to_string_lossy();
-            let (variable_name, array_element, value, append) = if let Some((
+            let (variable_name, mut array_element, value, append) = if let Some((
                 name,
                 key,
                 value,
@@ -5153,13 +5153,13 @@ impl ShellState {
             )) =
                 crate::shell::indexed_assignment(&operand)
             {
-                (name, Some(key), Some(value), append)
+                (name, Some(key.to_owned()), Some(value), append)
             } else if let Some((name, value, append)) = crate::shell::scalar_assignment(&operand) {
                 (name, None, Some(value), append)
             } else if let Some((name, value)) = operand.split_once('=') {
                 (name, None, Some(value), false)
             } else if let Some((name, key)) = array_reference_operand(&operand) {
-                (name, Some(key), None, false)
+                (name, Some(key.to_owned()), None, false)
             } else {
                 (operand.as_ref(), None, None, false)
             };
@@ -5168,7 +5168,7 @@ impl ShellState {
                 status = 1;
                 continue;
             }
-            if array_element == Some("") {
+            if array_element.as_deref() == Some("") {
                 if value.is_some() {
                     diagnostics
                         .report_runtime(format_args!("{variable_name}[]: bad array subscript"));
@@ -5178,6 +5178,20 @@ impl ShellState {
                 status = 1;
                 continue;
             }
+            let resolved_name = if nameref.is_none() {
+                self.resolve_reference(variable_name)
+            } else {
+                variable_name.to_owned()
+            };
+            let variable_name =
+                if let Some((name, index)) = crate::shell::array_parameter(&resolved_name) {
+                    if array_element.is_none() {
+                        array_element = Some(index.to_owned());
+                    }
+                    name.to_owned()
+                } else {
+                    resolved_name
+                };
             let balanced_subscript = |element: &str| {
                 let mut depth = 0usize;
                 for character in element.chars() {
@@ -5194,10 +5208,10 @@ impl ShellState {
                 }
                 depth == 0
             };
-            if array_element.is_some_and(|element| {
+            if array_element.as_ref().is_some_and(|element| {
                 element.contains('[')
                     && !(balanced_subscript(element)
-                        && (associative || self.is_associative_array(variable_name)))
+                        && (associative || self.is_associative_array(&variable_name)))
             }) {
                 let display = operand.replace(['\'', '"'], "");
                 diagnostics.report(format_args!("`{display}': not a valid identifier"));
@@ -5206,7 +5220,7 @@ impl ShellState {
             }
             if remove_indexed || remove_associative {
                 if self
-                    .binding_at(scope, variable_name)
+                    .binding_at(scope, &variable_name)
                     .is_some_and(|binding| {
                         remove_indexed && binding.indexed.is_some()
                             || remove_associative && binding.associative.is_some()
@@ -5219,20 +5233,20 @@ impl ShellState {
                 }
                 continue;
             }
-            if let Err(error) = self.prepare_declaration(scope, variable_name) {
+            if let Err(error) = self.prepare_declaration(scope, &variable_name) {
                 diagnostics.report(format_args!("{error}"));
                 status = 1;
                 continue;
             }
             if remove_readonly {
-                let target = self.resolve_reference(variable_name);
+                let target = self.resolve_reference(&variable_name);
                 let target_scope = self.variable_scope(&target);
                 self.binding_mut_at(target_scope, &target).readonly = false;
             }
             if array_element.is_some()
                 && !indexed
                 && !associative
-                && !self.is_array_at(scope, variable_name)
+                && !self.is_array_at(scope, &variable_name)
                 && value.is_some_and(|value| value.starts_with('(') && value.ends_with(')'))
             {
                 diagnostics.report_runtime(format_args!(
@@ -5240,12 +5254,12 @@ impl ShellState {
                 ));
             }
             if associative {
-                if let Err(error) = self.declare_associative_array(scope, variable_name) {
+                if let Err(error) = self.declare_associative_array(scope, &variable_name) {
                     diagnostics.report(format_args!("{error}"));
                     status = 1;
                     continue;
                 }
-            } else if self.is_associative_array_at(scope, variable_name) {
+            } else if self.is_associative_array_at(scope, &variable_name) {
                 if indexed {
                     diagnostics.report(format_args!(
                         "{variable_name}: cannot convert associative to indexed array"
@@ -5254,26 +5268,26 @@ impl ShellState {
                     continue;
                 }
             } else if (indexed || array_element.is_some())
-                && let Err(error) = self.declare_indexed_array_at(scope, variable_name)
+                && let Err(error) = self.declare_indexed_array_at(scope, &variable_name)
             {
                 diagnostics.report(format_args!("{error}"));
                 status = 1;
                 continue;
             }
             if let Some(enabled) = integer
-                && let Err(error) = self.set_integer_attribute(scope, variable_name, enabled)
+                && let Err(error) = self.set_integer_attribute(scope, &variable_name, enabled)
             {
                 diagnostics.report(format_args!("{error}"));
                 status = 1;
                 continue;
             }
             if let Some(enabled) = export {
-                self.set_export_attribute(scope, variable_name, enabled);
+                self.set_export_attribute(scope, &variable_name, enabled);
             }
-            self.set_case_attributes(scope, variable_name, &case);
+            self.set_case_attributes(scope, &variable_name, &case);
             if let Some(value) = value {
-                let assignment: Result<(), String> = if let Some(index) = array_element
-                    && self.is_associative_array_at(scope, variable_name)
+                let assignment: Result<(), String> = if let Some(index) = array_element.as_ref()
+                    && self.is_associative_array_at(scope, &variable_name)
                 {
                     crate::shell::associative_key_word(index)
                         .and_then(|word| {
@@ -5282,14 +5296,14 @@ impl ShellState {
                             }
                             self.assign_associative_element_at(
                                 scope,
-                                variable_name,
+                                &variable_name,
                                 &word.text,
                                 value,
                                 append,
                             )
                         })
                         .map_err(|error| error.to_string())
-                } else if let Some(index) = array_element {
+                } else if let Some(index) = array_element.as_ref() {
                     let expression = crate::shell::arithmetic_word(index)
                         .map(|word| word.text)
                         .map_err(|error| error.to_string());
@@ -5298,7 +5312,7 @@ impl ShellState {
                             .map_err(|error| error.to_string())
                     }) {
                         Ok(index) => {
-                            match self.update_array_element(variable_name, index, value, append) {
+                            match self.update_array_element(&variable_name, index, value, append) {
                                 Ok(true) => Ok(()),
                                 Ok(false) => Err("bad array subscript".to_owned()),
                                 Err(error) => Err(error.to_string()),
@@ -5307,7 +5321,7 @@ impl ShellState {
                         Err(error) => Err(error),
                     }
                 } else {
-                    self.assign_at(scope, variable_name, value, append)
+                    self.assign_at(scope, &variable_name, value, append)
                         .map_err(|error| error.to_string())
                 };
                 if let Err(error) = assignment {
@@ -5317,7 +5331,7 @@ impl ShellState {
                 }
             }
             if readonly {
-                self.binding_mut_at(scope, variable_name).readonly = true;
+                self.binding_mut_at(scope, &variable_name).readonly = true;
             }
         }
         status
@@ -5397,13 +5411,25 @@ impl ShellState {
     fn print_namerefs(&self, output: &mut dyn Write) -> i32 {
         let mut status = 0;
         for name in self.bound_names() {
-            let Some(target) = self
-                .binding(name)
-                .and_then(|binding| binding.nameref.clone())
-            else {
+            let Some(binding) = self.binding(name) else {
                 continue;
             };
-            if write_declaration(output, format_args!("declare -n {name}=\"{target}\"\n")).is_err()
+            let Some(target) = binding.nameref.clone() else {
+                continue;
+            };
+            let flags = binding.declaration_flags();
+            let flags = if flags == "--" {
+                "-n".to_owned()
+            } else if let Some(stripped) = flags.strip_prefix('-') {
+                format!("-n{stripped}")
+            } else {
+                "-n".to_owned()
+            };
+            if write_declaration(
+                output,
+                format_args!("declare {flags} {name}=\"{target}\"\n"),
+            )
+            .is_err()
             {
                 status = 1;
             }

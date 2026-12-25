@@ -16,7 +16,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 `posixpipe`/`time`、`intl`/UTF-8 字节语义、历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词、`getopts` 局部状态、`unset` 变量优先级和脚本内建诊断位置修复后的验收结果。
+本表记录 `posixpipe`/`time`、`intl`/UTF-8 字节语义、历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词、`getopts` 局部状态、`unset` 变量优先级、脚本内建诊断位置和 nameref 目标声明修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `8dd9876f6ec033f8dc9a20544425c285e234e4aa56cdf1b6533b03c398f268db` |
+| 最后一次发布包 SHA-256 | `b96cce68154910d378881d9fe82f1e7976b791e85aa89914037c6330fa075488` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -41,6 +41,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 - 本批登记 GNU `history` 并完成最新闭环：官方 `history` 组 **1/1** 通过，Windows release 串行 **446/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **882/883**，唯一失败仍为 `acl-named`，`upstream-run-*` **68/68** 通过；最新包 SHA-256 为 `73dc51720865038c6de1ebf74476fadf9c9c0d09bfb9907d5239212fd4b8a4f2`。
 - 本批登记并通过 GNU `intl` 组：将 CentOS 缺失的 UTF-8 locale 映射到 `C.UTF-8`，仅移除 Windows 无法提供的 ISO-8859-1、Big5、SJIS codepage 子测试，并同步 `intl2.sub` 的 `/usr/bin/printf` 路径；`read -n/-N` 按 UTF-8 字符计数且不截断最后一个多字节字符，`test` 字符串比较、参数模式删除和错误/xtrace 显示统一按 Shell 字节语义处理。新增原始字节比较与 UTF-8 `read -n` 回归各 **1/1**。Windows release 串行测试 **448/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **883/884**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **69/69**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `03b6bc23ed62dabbbf7166ca37cf32cedcacdc15b0eccf9d6d12db95238fa890`。
 - 本批登记并通过 GNU `posixpipe` 组：支持空反转命令 `!`/`! !`、`time`/`time -p`/`time --`、`time ! command`、嵌套 `time` 的单组计时输出和 `TIMEFORMAT` 的 `%R/%U/%S/%P` 基础格式；空 pipeline 在脚本行号更新时不再触发 panic，函数规范化打印也保留独立 `time` 的 Bash 形式。新增 Windows 回归 `timed_and_empty_negated_commands_match_bash_statuses`。Windows release 串行测试 **449/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **883/884**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **70/70**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `09e24c18a7c6a7029cc8154940f4fa3b763f25f9dd213f46fab498ed6f41fa78`。
+- 本批修复普通 `declare/typeset` 对 nameref 目标的属性操作：`-a/-A/-i/-x` 和元素赋值先解析引用目标，再执行声明、数组元素写入和属性更新；复合数组下标保持原始表达式，既有引用链、数组元素和 `for` nameref 回归继续通过。新增 `declarations_follow_nameref_targets_for_array_and_integer_attributes`，Windows release 串行测试 **453/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **886/887**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **72/72**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `b96cce68154910d378881d9fe82f1e7976b791e85aa89914037c6330fa075488`。GNU 官方 `nameref` 组仍未登记，避免把未通过的长尾差分混入正式矩阵。
 
 ## 3. 环境与安全边界
 

@@ -4650,6 +4650,28 @@ declare -p values"#,
 }
 
 #[test]
+fn declarations_follow_nameref_targets_for_array_and_integer_attributes() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"typeset -n ref=target
+typeset -A ref
+ref[key]=value
+typeset -p target
+typeset -n integer_ref=number
+typeset -i integer_ref
+number=4+3
+printf '%s\n' "$number""#,
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"declare -A target=([key]=\"value\" )\n7\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn namerefs_preserve_array_element_targets_and_for_loop_targets() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
