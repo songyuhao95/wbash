@@ -16,7 +16,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词和 `getopts` 局部状态修复后的验收结果。
+本表记录历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词、`getopts` 局部状态和 `unset` 变量优先级修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
@@ -29,13 +29,14 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `82ab00aed20ecf26b663f4b9ef31431c4a39262b36926231671666c4b719809a` |
+| 最后一次发布包 SHA-256 | `4c7fe785bc9c6911f86a7f1dcb29ae09b9bc6d31ddc730eb4f6874632e0cce4c` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
 - 上面的发布包哈希是最后一次构建实测值；不同机器/工具链重建可能产生不同哈希，以新构建后的 `verify-package.py` 输出为准。
 - 本批固定 CentOS 客体增加 proc 挂载和 `/dev/fd -> /proc/self/fd` 链接，修复参考环境中 Bash 进程替换的 `/dev/fd/N` 缺失；同时移除因该环境缺陷遗留的 `redir` 状态特判。官方比较器完成 **881** 项组合验证，唯一失败仍为 `acl-named`，`upstream-run-*` 为 **66/66** 通过。
 - 矩阵比较使用独立的临时根目录以避开 ACL 回归用例对旧 `target/tmp` 的拒绝删除权限；这不会改变客体或功能断言。
+- 本批修复 `unset` 的变量/函数优先级：裸 `unset name` 现在优先删除内部 binding 或仅存在于环境中的变量，只有变量不存在时才删除同名函数；空的关联数组等已声明变量仍按变量处理。新增环境变量和同名函数回归，并补充脚本中 `exit` 数字参数诊断的位置前缀。
 
 ## 3. 环境与安全边界
 
@@ -260,6 +261,7 @@ python .\scripts\centos-reference.py `
 - 2026-12-24，新增 `enable` 内建并统一禁用内建状态在 `type`、`command`、命令分派和补全中的投影；`umask` 数字输出改为 Bash 四位八进制，`set -p/+p` 接受兼容选项。定向 `enable`/`umask` 回归 **4/4**，`cargo fmt --check`、Clippy、Windows release 串行测试 **441/0/1** 通过，发布入口 **133/133**，固定 CentOS 组合验证 **880/881**，`upstream-run-*` **66/66**，唯一失败仍为环境 ACL 限制 `acl-named`；包 SHA-256 为 `d4cb27bc08b15e0b3efa5b730d26244c81bb2b316007eb1c02fd050cc8a9af93`。
 - 2026-12-24，继续深化历史共享能力：`fc` 支持多重 `pat=rep`、复用上一条替换规则、负数历史规格、默认/逆序范围和 Bash 风格无编号列表；`fc -e cat` 可回放多行命令；历史/`fc` 诊断接入脚本名与行号；Windows 仅将 `/dev/null` 映射到 `NUL` 的历史文件路径，避免影响普通路径语义。定向历史回归 **2/2**，`fmt`、Clippy、Windows release 串行、发布入口 **133/133** 通过，最新包 SHA-256 为 `bb6e7ceb115e2bd95f161ef1de2ff09de8dcb011343746a879edae07e0159638`。官方 `history` 组仍未登记；固定矩阵 CentOS 侧全部通过，Windows 夹具本轮出现 `dirstack` 宿主超时与一次作业启动拒绝访问，重试后仅剩 `acl-named` 与 `dirstack` 宿主超时，未作为新的功能失败登记。
 - 2026-12-25，修复 `eval` 前置赋值作用域：默认模式下 `eval` 的前置赋值仅在本次调用中可见，POSIX 模式下仍按特殊内建规则保留；`umask -p -S` 现在打印可重放的 `umask -S ...` 形式。新增针对性回归 **2/2**；`cargo fmt --check`、Clippy `-D warnings`、Windows release 串行测试 **443/0/1** 通过，发布入口 **133/133**。固定 CentOS 矩阵 **880/881**，唯一失败 `acl-named`，GNU 组 **66/66** 通过；发布包 SHA-256 为 `82ab00aed20ecf26b663f4b9ef31431c4a39262b36926231671666c4b719809a`。完整 GNU `builtins` 组试跑仍失败于多项尚未兼容的 Shell 语义及 Windows 夹具平台差异，因此未登记进正式矩阵；继续推进时需拆解这些差异并保持官方 `.right` 断言。
+- 2026-12-25，修复裸 `unset` 的变量优先级：环境变量与空关联数组等变量先于同名函数处理，`unset -v` 仍只操作变量，脚本 `exit` 数字参数诊断补齐脚本名和行号。新增定向回归 **2/2**，并验证 `BASH_ALIASES` 空数组回归；`cargo fmt --check`、Clippy `-D warnings`、Windows release 串行测试 **443/0/1** 通过，发布入口 **133/133**。固定 CentOS 矩阵 **880/881**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **66/66**；发布包 SHA-256 为 `4c7fe785bc9c6911f86a7f1dcb29ae09b9bc6d31ddc730eb4f6874632e0cce4c`。GNU `builtins` 仍未登记，继续保留其平台夹具和 Shell 长尾差异。
 
 ## 9. 接手第一步
 

@@ -6339,6 +6339,24 @@ fn unset_function_removes_a_defined_function() {
 }
 
 #[test]
+fn unset_without_mode_prefers_variables_then_functions() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            "f() { :; }; unset f; kind=$(type -t f); printf 'plain:%s:%s\\n' \"$kind\" \"$?\"; f() { :; }; f=scalar; unset f; kind=$(type -t f); printf 'variable:%s:%s\\n' \"$kind\" \"$?\"; unset -v f; kind=$(type -t f); printf 'explicit-variable:%s:%s\\n' \"$kind\" \"$?\"",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"plain::1\nvariable:function:0\nexplicit-variable:function:0\n"
+    );
+}
+
+#[test]
 fn bare_assignments_persist_without_splitting_or_leaking_from_pipelines() {
     let directory = TestDirectory::new();
     fs::write(directory.path().join("input"), b"present\n").unwrap();
@@ -7201,15 +7219,18 @@ fn test_and_bracket_read_current_shell_options_and_variables() {
 fn test_diagnostics_in_scripts_use_builtin_names() {
     let directory = TestDirectory::new();
     let script = directory.path().join("diagnostics.sh");
-    fs::write(&script, "test invalid -eq 3\n[\n").unwrap();
+    fs::write(&script, "test invalid -eq 3\n[\nexit status\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .arg(&script)
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
-        output.stderr,
-        b"test: invalid: integer expression expected\n[: missing `]'\n"
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "test: invalid: integer expression expected\n[: missing `]'\n{}: line 3: exit: status: numeric argument required\n",
+            script.display()
+        )
     );
 }
 

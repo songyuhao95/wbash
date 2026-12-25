@@ -5973,11 +5973,11 @@ impl ShellState {
         let arguments = arguments
             .strip_prefix(&[OsString::from("--")])
             .unwrap_or(arguments);
-        let (function_mode, nameref_mode, arguments) = match arguments {
-            [option, rest @ ..] if option == "-f" => (true, false, rest),
-            [option, rest @ ..] if option == "-v" => (false, false, rest),
-            [option, rest @ ..] if option == "-n" => (false, true, rest),
-            _ => (false, false, arguments),
+        let (function_mode, variable_mode, nameref_mode, arguments) = match arguments {
+            [option, rest @ ..] if option == "-f" => (true, false, false, rest),
+            [option, rest @ ..] if option == "-v" => (false, true, false, rest),
+            [option, rest @ ..] if option == "-n" => (false, true, true, rest),
+            _ => (false, false, false, arguments),
         };
         let arguments = arguments
             .strip_prefix(&[OsString::from("--")])
@@ -6057,6 +6057,15 @@ impl ShellState {
             } else if self.check_writable(&name).is_err() {
                 diagnostics.report(format_args!("{name}: cannot unset: readonly variable"));
                 status = 1;
+            } else if !variable_mode
+                && self.binding(&name).is_none()
+                && !self.variable_is_set(&name)
+            {
+                self.functions.remove(name.as_str());
+                self.function_lines.remove(name.as_str());
+                if self.exported_functions.remove(name.as_str()) {
+                    self.sync_function_environment(&name);
+                }
             } else {
                 self.unset_variable(&name);
             }

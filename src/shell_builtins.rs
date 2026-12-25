@@ -38,6 +38,7 @@ pub fn exit(
     previous_status: i32,
     interactive: bool,
     errors: &mut dyn Write,
+    location: Option<(&OsStr, usize)>,
 ) -> (i32, bool) {
     let arguments = match arguments {
         [first, rest @ ..] if first == "--" => rest,
@@ -48,11 +49,16 @@ pub fn exit(
     };
     let status = status.to_string_lossy();
     let Ok(code) = status.trim_ascii().parse::<i64>() else {
-        let _ = writeln!(errors, "exit: {status}: numeric argument required");
+        write_builtin_message(
+            errors,
+            location,
+            "exit",
+            format_args!("{status}: numeric argument required"),
+        );
         return (2, true);
     };
     if !rest.is_empty() {
-        let _ = writeln!(errors, "exit: too many arguments");
+        write_builtin_message(errors, location, "exit", "too many arguments");
         return (1, !interactive);
     }
     (i32::from(code as u8), true)

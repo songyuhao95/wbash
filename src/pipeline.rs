@@ -5841,10 +5841,21 @@ fn execute_prepared(
     if program == "exit" {
         let previous_status = session.status;
         let interactive = session.mode == RunMode::Interactive && !in_pipeline;
+        let location = session
+            .diagnostic_location()
+            .map(|(name, line)| (name.to_owned(), line));
         let status = streams.utility(
             |arguments, _, _, errors| {
-                let (status, exit) =
-                    crate::shell_builtins::exit(arguments, previous_status, interactive, errors);
+                let location = location
+                    .as_ref()
+                    .map(|(name, line)| (name.as_os_str(), *line));
+                let (status, exit) = crate::shell_builtins::exit(
+                    arguments,
+                    previous_status,
+                    interactive,
+                    errors,
+                    location,
+                );
                 session.exit_requested = exit && !in_pipeline;
                 status
             },
