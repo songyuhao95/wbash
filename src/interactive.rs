@@ -255,7 +255,9 @@ fn execute_line(source: &str, status: i32, state: &mut ShellState) -> pipeline::
     ) {
         Ok(commands) if commands.is_empty() => status,
         Ok(commands) => {
-            return pipeline::run(commands, status, state, pipeline::RunMode::Interactive, 0);
+            let outcome = pipeline::run(commands, status, state, pipeline::RunMode::Interactive, 0);
+            state.history.cancel_record_suppression();
+            return outcome;
         }
         Err(error) => {
             eprintln!("wbash: {error}");

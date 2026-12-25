@@ -4836,6 +4836,10 @@ impl ShellState {
                 );
                 continue;
             }
+            if mode == 'q' {
+                status |= i32::from(!self.set_option_enabled(option));
+                continue;
+            }
             self.set_option(option, mode == 's');
         }
         status

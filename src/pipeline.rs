@@ -1524,7 +1524,8 @@ fn run_stdin_inputs(session: &mut Session<'_>) {
                 if !history_print_only {
                     run_sequence_at(commands, session, None, Some(first_line));
                 }
-                if record_history && !unit.trim().is_empty() {
+                let suppress_history_record = session.state.history.take_record_suppression();
+                if record_history && !unit.trim().is_empty() && !suppress_history_record {
                     let command = session
                         .state
                         .fc_history_command
@@ -1534,6 +1535,8 @@ fn run_stdin_inputs(session: &mut Session<'_>) {
                         .state
                         .history
                         .record_script_command(&command, cmdhist, lithist);
+                } else if !record_history {
+                    session.state.history.cancel_record_suppression();
                 }
                 if let Some(input) = session.exec_streams.input.as_ref()
                     && let Ok(file) = input.try_clone()
@@ -1717,7 +1720,8 @@ fn run_script_inputs(
                 if !history_print_only {
                     run_sequence_at(commands, session, inherited, Some(first_line));
                 }
-                if record_history && !unit.trim().is_empty() {
+                let suppress_history_record = session.state.history.take_record_suppression();
+                if record_history && !unit.trim().is_empty() && !suppress_history_record {
                     let command = session
                         .state
                         .fc_history_command
@@ -1727,6 +1731,8 @@ fn run_script_inputs(
                         .state
                         .history
                         .record_script_command(&command, cmdhist, lithist);
+                } else if !record_history {
+                    session.state.history.cancel_record_suppression();
                 }
             }
             Err(error) => {

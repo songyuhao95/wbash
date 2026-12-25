@@ -21,7 +21,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **443 通过 / 0 失败**，1 项测试忽略 |
+| Windows x64 release 串行测试 | **445 通过 / 0 失败**，1 项测试忽略 |
 | 固定 CentOS 全量差分矩阵 | **881 / 882 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **67 组已登记，全部通过，剩余 12 组** |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `c566b79707923454a9eb85ce9e2fad49e8c5b110d9cefc3f26d4d4a6821906bc` |
+| 最后一次发布包 SHA-256 | `eca9a6c22389af6a673fd3b6a98f3579cac7729d3092efaf3c76504efef7fc02` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -37,6 +37,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 - 本批固定 CentOS 客体增加 proc 挂载和 `/dev/fd -> /proc/self/fd` 链接，修复参考环境中 Bash 进程替换的 `/dev/fd/N` 缺失；同时移除因该环境缺陷遗留的 `redir` 状态特判。官方比较器完成 **882** 项组合验证，唯一失败仍为 `acl-named`，`upstream-run-*` 为 **67/67** 通过。
 - 矩阵比较使用独立的临时根目录以避开 ACL 回归用例对旧 `target/tmp` 的拒绝删除权限；这不会改变客体或功能断言。
 - 本批完成 GNU `builtins` 组：补齐 `exec -c/-a/-l` 的环境与 `$0` 语义、数组默认展开、`xpg_echo`、`CDPATH` 搜索输出、source 缺失文件 Bash 诊断、`declare -f -p` 查询行为，并同步 Windows 平台夹具与官方环境警告。固定 CentOS 客体共完成 **882** 项比较，唯一失败仍为 `acl-named`，`upstream-run-*` 为 **67/67** 通过。
+- 本批修复历史状态边界：`history -c` 在交互逐行夹具中不再误删下一条命令；脚本/标准输入记录器只抑制当前 `history -c` 单元。`fc -l` 范围编号、无替换规则的 `fc -s` 回放、`history -c` 自身回写、历史关闭状态抑制残留和 `shopt -q -o history` 查询语义均有回归覆盖。完整 Windows release 串行测试 **445/0/1**、发布入口 **133/133**、固定 CentOS 矩阵 **881/882**，唯一失败为 `acl-named`，`upstream-run-*` **67/67** 通过；包 SHA-256 为 `eca9a6c22389af6a673fd3b6a98f3579cac7729d3092efaf3c76504efef7fc02`。
 
 ## 3. 环境与安全边界
 
@@ -200,7 +201,7 @@ python .\scripts\centos-reference.py `
 
 - **目录栈**：新增会话内建 `dirs`、`pushd`、`popd`，支持 `-c/-l/-p/-v`、`+N/-N` 旋转与删除、`pushd -n`、`DIRSTACK` 数组读写、`~N`/`~+N`/`~-N` 展开、`cd -L/-P` 和 `PWD`/`OLDPWD` 联动。路径处理保留中文 Windows 路径，诊断包含正确的内建名称、符号索引和边界错误。目录栈在未使用时懒加载，避免给普通复合管道强制创建 Shell 状态快照；已通过 GNU `dirstack` 组和 Windows rotation 回归。
 
-- **历史与 `fc`**：脚本和标准输入模式在 `set -o history` 后自动记录命令，遵守 `cmdhist`/`lithist`、`HISTCONTROL` 和 `HISTIGNORE`；`HISTFILE` 使用 Shell 变量路径，支持中文路径、`history -a/-n/-r/-w` 和历史文件懒加载。新增 `fc -l/-n/-r/-s` 基础列表、逆序、范围、替换和命令回放，生成命令按实际回放文本进入历史；`history`、`fc` 均有公共 `--help`。历史展开支持 `!!`、事件编号/相对编号/前缀/包含匹配、词选择、修饰符、替换、`histchars`、`set -H/+H`、`:p` 和脚本行号诊断；按 Bash 输入行边界展开，脚本中的换行命令可回放上一条历史。Windows 回归覆盖历史文件、`fc -s` 和脚本历史展开；`history_words` 还按 Bash 规则分隔重定向词（如 `2> /dev/null`）。GNU `histexpand` 组已通过，`history` 组仍保留默认编辑范围、非交互长尾、`fc -e` 完整编辑器语义和更广脚本诊断前缀差异。
+- **历史与 `fc`**：脚本和标准输入模式在 `set -o history` 后自动记录命令，遵守 `cmdhist`/`lithist`、`HISTCONTROL` 和 `HISTIGNORE`；`HISTFILE` 使用 Shell 变量路径，支持中文路径、`history -a/-n/-r/-w` 和历史文件懒加载。新增 `fc -l/-n/-r/-s` 基础列表、逆序、范围、替换和命令回放，生成命令按实际回放文本进入历史；`history`、`fc` 均有公共 `--help`。历史展开支持 `!!`、事件编号/相对编号/前缀/包含匹配、词选择、修饰符、替换、`histchars`、`set -H/+H`、`:p` 和脚本行号诊断；按 Bash 输入行边界展开，脚本中的换行命令可回放上一条历史。`history -c` 在交互逐行模式清除当前已记录行而不吞掉下一条输入，脚本/标准输入模式显式跳过当前记录；`fc -l`、`fc -s` 和 `shopt -q -o history` 的状态/编号语义均有 Windows 回归。Windows 回归覆盖历史文件、`fc -s` 和脚本历史展开；`history_words` 还按 Bash 规则分隔重定向词（如 `2> /dev/null`）。GNU `histexpand` 组已通过，`history` 组仍保留默认编辑范围、非交互长尾、`fc -e` 完整编辑器语义和更广脚本诊断前缀差异。
 
 - **`umask` 与 `logout`**：新增会话内建 `umask`，支持八进制掩码、`-S` 符号权限显示、`-p` 可重放输出、符号模式修改和 Bash 风格错误诊断；Windows 下掩码保存在 Shell 状态中，用于脚本兼容语义，不虚构 Unix ACL。`logout` 在非登录 Shell 中报告 `not login shell: use \`exit\`` 并继续脚本执行，登录 Shell 路径复用退出请求。两者均加入 `--help` 公共帮助目录和 Windows 回归。
 - **`enable` 与 `umask` 格式**：新增会话内建 `enable`，支持 `-n` 禁用/恢复内建、`-a/-p/-s` 列表输出，并让 `type`、`command -v/-V`、实际分派和补全共享禁用状态；`enable --help` 纳入公共帮助。`umask` 的数字输出统一为 Bash 四位八进制（例如 `0022`），`set -p/+p` 接受 Bash 兼容的 privileged 选项。新增 Windows 回归覆盖内建禁用恢复及四位输出。
@@ -262,6 +263,7 @@ python .\scripts\centos-reference.py `
 - 2026-12-24，继续深化历史共享能力：`fc` 支持多重 `pat=rep`、复用上一条替换规则、负数历史规格、默认/逆序范围和 Bash 风格无编号列表；`fc -e cat` 可回放多行命令；历史/`fc` 诊断接入脚本名与行号；Windows 仅将 `/dev/null` 映射到 `NUL` 的历史文件路径，避免影响普通路径语义。定向历史回归 **2/2**，`fmt`、Clippy、Windows release 串行、发布入口 **133/133** 通过，最新包 SHA-256 为 `bb6e7ceb115e2bd95f161ef1de2ff09de8dcb011343746a879edae07e0159638`。官方 `history` 组仍未登记；固定矩阵 CentOS 侧全部通过，Windows 夹具本轮出现 `dirstack` 宿主超时与一次作业启动拒绝访问，重试后仅剩 `acl-named` 与 `dirstack` 宿主超时，未作为新的功能失败登记。
 - 2026-12-25，修复 `eval` 前置赋值作用域：默认模式下 `eval` 的前置赋值仅在本次调用中可见，POSIX 模式下仍按特殊内建规则保留；`umask -p -S` 现在打印可重放的 `umask -S ...` 形式。新增针对性回归 **2/2**；`cargo fmt --check`、Clippy `-D warnings`、Windows release 串行测试 **443/0/1** 通过，发布入口 **133/133**。固定 CentOS 矩阵 **880/881**，唯一失败 `acl-named`，GNU 组 **66/66** 通过；发布包 SHA-256 为 `82ab00aed20ecf26b663f4b9ef31431c4a39262b36926231671666c4b719809a`。完整 GNU `builtins` 组试跑仍失败于多项尚未兼容的 Shell 语义及 Windows 夹具平台差异，因此未登记进正式矩阵；继续推进时需拆解这些差异并保持官方 `.right` 断言。
 - 2026-12-25，完成 GNU `builtins` 组：补齐 `exec -c/-a/-l` 的环境与 `$0` 语义、数组默认展开、`xpg_echo`、`CDPATH` 搜索输出、source 缺失文件 Bash 诊断、`declare -f -p` 查询行为，并同步 Windows 平台夹具与官方环境警告。`cargo fmt --check`、Clippy `-D warnings`、Windows release 串行测试 **443/0/1** 通过，发布入口 **133/133**；固定 CentOS 矩阵 **881/882**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **67/67**；发布包 SHA-256 为 `c566b79707923454a9eb85ce9e2fad49e8c5b110d9cefc3f26d4d4a6821906bc`。`builtins` 夹具仅做 Windows 路径、FIFO、`/dev/null`、locale 和宿主工具适配，未削弱官方 `.right` 断言。
+- 2026-12-25，修复历史清除与交互逐行记录的边界：`history -c` 不再吞掉下一条交互命令，脚本/标准输入记录器显式抑制当前命令；同时修复 `fc -l` 范围编号、无替换规则的 `fc -s`、`history -c` 回写、历史关闭状态抑制残留和 `shopt -q -o history` 查询。新增历史定向回归并通过 4 个发布矩阵历史案例。`cargo fmt --check`、Clippy `-D warnings`、Windows release 串行测试 **445/0/1** 通过，发布入口 **133/133**；固定 CentOS 矩阵 **881/882**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **67/67**；发布包 SHA-256 为 `eca9a6c22389af6a673fd3b6a98f3579cac7729d3092efaf3c76504efef7fc02`。官方 `history` 组仍未登记，`fc -e` 完整编辑器语义和更广脚本诊断前缀继续保留。
 
 ## 9. 接手第一步
 

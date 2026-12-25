@@ -35,6 +35,8 @@ pub struct History {
     #[serde(default)]
     last_substitution: Option<(String, String)>,
     #[serde(skip)]
+    skip_next_record: bool,
+    #[serde(skip)]
     loaded_path: Option<PathBuf>,
 }
 
@@ -174,6 +176,14 @@ impl History {
         self.record(&normalized);
     }
 
+    pub fn cancel_record_suppression(&mut self) {
+        self.skip_next_record = false;
+    }
+
+    pub fn take_record_suppression(&mut self) -> bool {
+        std::mem::take(&mut self.skip_next_record)
+    }
+
     pub fn fc(
         &mut self,
         arguments: &[OsString],
@@ -270,7 +280,7 @@ impl History {
                     return (2, None);
                 }
             }
-            if replacements.is_empty() {
+            if replacements.is_empty() && specification.is_none() {
                 if let Some((pattern, replacement)) = self.last_substitution.clone() {
                     replacements.push((pattern, replacement));
                 } else {
@@ -312,7 +322,6 @@ impl History {
             .enumerate()
             .skip(start)
             .take(end - start)
-            .map(|(offset, entry)| (start + offset, entry))
             .collect::<Vec<_>>();
         if reverse {
             selected.reverse();
@@ -505,6 +514,7 @@ impl History {
 
         let operands = arguments.collect::<Vec<_>>();
         if clear && action.is_none() && offset.is_none() && operands.is_empty() {
+            self.skip_next_record = true;
             return 0;
         }
         match action {

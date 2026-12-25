@@ -86,6 +86,21 @@ fn shell_history_expands_previous_commands_in_script_mode() {
 }
 
 #[test]
+fn history_fc_ranges_and_shopt_queries_match_bash_state() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "HISTIGNORE='history*'\nset -o history\nhistory -s alpha\nhistory -s beta\nhistory -s gamma\nfc -l 2\nset +o history\nshopt -q -o history\nprintf 'status=%s\\n' \"$?\"\n",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"2\t beta\n3\t gamma\nstatus=1\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 #[cfg(windows)]
 fn public_bc_runs_arbitrary_precision_decimal_expressions() {
     let directory = TestDirectory::new();
