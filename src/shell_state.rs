@@ -184,7 +184,7 @@ const SET_OPTIONS: &[(&str, bool)] = &[
     ("histexpand", false),
     ("history", false),
     ("ignoreeof", false),
-    ("interactive-comments", false),
+    ("interactive-comments", true),
     ("keyword", false),
     ("monitor", false),
     ("noclobber", false),
@@ -614,6 +614,8 @@ pub struct ShellState {
     pub(crate) random_seed: Cell<i64>,
     #[serde(skip)]
     pub(crate) last_random_value: Cell<i32>,
+    #[serde(skip)]
+    pub(crate) temporary_assignments: BTreeMap<String, usize>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -666,7 +668,7 @@ pub(crate) struct VariableBinding {
 }
 
 impl VariableBinding {
-    fn declaration_flags(&self) -> String {
+    pub(crate) fn declaration_flags(&self) -> String {
         let mut flags = String::from("-");
         if self.indexed.is_some() {
             flags.push('a');
@@ -1347,12 +1349,12 @@ impl ShellState {
     ) -> Result<(), ReadonlyVariable> {
         if scope != VariableScope::GLOBAL && self.binding_at(scope, name).is_none() {
             self.check_writable_at(VariableScope::GLOBAL, name)?;
-            let inherited_value = if name == "OPTIND" {
-                None
-            } else {
-                self.variable(name)
-                    .and_then(|value| value.into_string().ok())
-            };
+            let inherited_value = self
+                .temporary_assignments
+                .contains_key(name)
+                .then(|| self.variable(name))
+                .flatten()
+                .and_then(|value| value.into_string().ok());
             self.binding_mut_at(VariableScope::GLOBAL, name);
             let exported = self.binding(name).is_some_and(|binding| binding.exported);
             let binding = self.binding_mut_at(scope, name);
@@ -1360,7 +1362,9 @@ impl ShellState {
             binding.scalar = inherited_value;
         }
         self.binding_mut_at(scope, name).declared = true;
-        self.sync_environment(name);
+        if scope == VariableScope::GLOBAL {
+            self.sync_environment(name);
+        }
         Ok(())
     }
 
@@ -1378,17 +1382,19 @@ impl ShellState {
         };
         let environment = std::env::var_os(&name);
         let previous = self.binding_at(scope, &name).cloned();
+        let allexport = self.allexport;
         let binding = self.binding_mut_at(scope, &name);
+        binding.exported |= allexport;
         binding.scalar = Some(value);
         binding.integer = false;
         binding.case = None;
-        binding.exported = true;
         unsafe {
             std::env::set_var(
                 &name,
                 shell_text::to_native(OsStr::new(binding.scalar.as_ref().unwrap())),
             )
         };
+        *self.temporary_assignments.entry(name.clone()).or_default() += 1;
         Ok(TemporaryAssignment {
             scope,
             name,
@@ -1398,6 +1404,12 @@ impl ShellState {
     }
 
     pub(crate) fn pop_temporary_assignment(&mut self, saved: TemporaryAssignment) {
+        if let Some(count) = self.temporary_assignments.get_mut(&saved.name) {
+            *count -= 1;
+            if *count == 0 {
+                self.temporary_assignments.remove(&saved.name);
+            }
+        }
         let bindings = self.scope_bindings_mut(saved.scope);
         if let Some(previous) = saved.previous {
             bindings.insert(saved.name.clone(), previous);
@@ -1411,6 +1423,20 @@ impl ShellState {
                 std::env::remove_var(saved.name);
             }
         }
+    }
+
+    pub(crate) fn temporary_assignment_is_exported(&self, saved: &TemporaryAssignment) -> bool {
+        let was_exported = saved
+            .previous
+            .as_ref()
+            .is_some_and(|binding| binding.exported)
+            || saved.previous.is_none() && saved.environment.is_some();
+        self.binding(&saved.name)
+            .is_some_and(|binding| binding.exported && !was_exported)
+    }
+
+    pub(crate) fn export_temporary_assignment(&mut self, saved: &TemporaryAssignment) {
+        self.set_export_attribute(saved.scope, &saved.name, true);
     }
 
     pub(crate) fn initialize_bash(&mut self, source: Option<&OsStr>) {
@@ -1739,6 +1765,15 @@ impl ShellState {
         if name == "RANDOM" {
             return Some(OsString::from(self.random_number().to_string()));
         }
+        if name == "SHELLOPTS" {
+            let value = SET_OPTIONS
+                .iter()
+                .filter(|(option, _)| self.set_option_enabled(option))
+                .map(|(option, _)| *option)
+                .collect::<Vec<_>>()
+                .join(":");
+            return Some(OsString::from(value));
+        }
         match self.binding(name) {
             Some(binding) => {
                 if let Some(values) = &binding.associative {
@@ -1768,6 +1803,9 @@ impl ShellState {
 
     pub(crate) fn variable_is_set(&self, name: &str) -> bool {
         let name = self.resolve_reference(name);
+        if name == "SHELLOPTS" {
+            return true;
+        }
         if let Some((array_name, index)) = crate::shell::array_parameter(&name) {
             let array_name = self.resolve_reference(array_name);
             if matches!(index, "@" | "*") {
@@ -4643,6 +4681,17 @@ impl ShellState {
                     self.disabled_shopt.remove("inherit_errexit");
                 }
             }
+            "ignoreeof" => {
+                if enabled {
+                    let _ = self.assign("IGNOREEOF", "10");
+                } else if self
+                    .binding("IGNOREEOF")
+                    .is_none_or(|binding| !binding.readonly)
+                {
+                    self.unset_variable("IGNOREEOF");
+                }
+                self.set_options.insert(name.to_owned(), enabled);
+            }
             _ => {
                 if name == "monitor" && enabled && !self.set_option_enabled(name) {
                     self.monitor_generation = self.monitor_generation.wrapping_add(1);
@@ -5278,7 +5327,28 @@ impl ShellState {
         if names.is_empty() {
             return 0;
         }
-        self.print_declarations(&names, output, diagnostics)
+        for name in names {
+            let name = name.to_string_lossy();
+            if let Some(values) = self.indexed_array(&name) {
+                let elements = values
+                    .iter()
+                    .map(|(index, value)| {
+                        format!("[{index}]={}", quote_declaration_value(OsStr::new(value)))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if write_declaration(output, format_args!("{name}=({elements})\n")).is_err() {
+                    return 1;
+                }
+            } else if let Some(value) = self.variable(&name)
+                && write_declaration(output, format_args!("{name}={}\n", quote_set_value(&value)))
+                    .is_err()
+            {
+                return 1;
+            }
+        }
+        let _ = diagnostics;
+        0
     }
 
     pub(crate) fn nameref_target(&self, name: &str) -> Option<String> {
@@ -5290,6 +5360,10 @@ impl ShellState {
             Some(index) => format!("{target}[{index}]"),
             None => target,
         })
+    }
+
+    pub(crate) fn declaration_binding(&self, name: &str) -> Option<&VariableBinding> {
+        self.binding(name)
     }
 
     pub(crate) fn nameref_is_set(&self, name: &str) -> bool {
@@ -5352,15 +5426,6 @@ impl ShellState {
                 if target.as_deref() == Some(name) {
                     diagnostics.report(format_args!(
                         "{name}: nameref variable self references not allowed"
-                    ));
-                    status = 1;
-                    continue;
-                }
-                if let Some(target_name) = target.as_deref()
-                    && self.is_array(target_name)
-                {
-                    diagnostics.report(format_args!(
-                        "{name}: reference variable cannot be an array"
                     ));
                     status = 1;
                     continue;
@@ -5777,6 +5842,17 @@ impl ShellState {
     }
 
     fn print_readonly(&self, output: &mut dyn Write) -> i32 {
+        if write_declaration(
+            output,
+            format_args!(
+                "declare -r SHELLOPTS={}\n",
+                quote_printed_scalar("SHELLOPTS", &self.variable("SHELLOPTS").unwrap())
+            ),
+        )
+        .is_err()
+        {
+            return 1;
+        }
         for name in self.bound_names() {
             let Some(binding) = self.binding(name).filter(|binding| binding.readonly) else {
                 continue;
@@ -6569,7 +6645,7 @@ fn set(
         if !short.bytes().all(|letter| {
             matches!(
                 letter,
-                b'u' | b'a' | b'H' | b'f' | b'r' | b'm' | b'e' | b'x' | b'E' | b'p'
+                b'u' | b'a' | b'k' | b'H' | b'f' | b'r' | b'm' | b'e' | b'x' | b'E' | b'p'
             )
         }) {
             write_set_diagnostic(
@@ -6583,6 +6659,7 @@ fn set(
             let name = match letter {
                 b'u' => "nounset",
                 b'a' => "allexport",
+                b'k' => "keyword",
                 b'f' => "noglob",
                 b'm' => "monitor",
                 b'e' => "errexit",

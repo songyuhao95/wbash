@@ -186,6 +186,9 @@ pub trait ExpansionContext {
     fn array_keys(&self, name: &str) -> Vec<OsString>;
     fn array_element(&self, name: &str, index: i64) -> Option<OsString>;
     fn is_associative_array(&self, name: &str) -> bool;
+    fn declaration_transform(&self, _name: &str) -> Option<String> {
+        None
+    }
     fn associative_array_element(&self, name: &str, key: &str) -> Option<OsString>;
     fn nounset(&self) -> bool;
     fn assign(&mut self, name: &str, value: &str) -> io::Result<()>;
@@ -921,9 +924,12 @@ impl Word {
                             .map(quote_q_value)?
                             .into(),
                         "P" => value,
-                        "A" => {
-                            format!("{name}={}", crate::shell_state::quote_set_value(&value)).into()
-                        }
+                        "A" => context
+                            .declaration_transform(name)
+                            .unwrap_or_else(|| {
+                                format!("{name}={}", crate::shell_state::quote_set_value(&value))
+                            })
+                            .into(),
                         _ => value,
                     })
                 }
@@ -8654,6 +8660,9 @@ fn positional_values(
 }
 
 fn quote_transform_assignment(name: &str, context: &impl ExpansionContext) -> String {
+    if let Some(value) = context.declaration_transform(name) {
+        return value;
+    }
     if context.is_associative_array(name) {
         let elements = context
             .array_keys(name)

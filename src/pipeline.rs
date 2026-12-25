@@ -2897,6 +2897,23 @@ impl<'a> Session<'a> {
         streams.diagnostic(format_args!("{}", self.runtime_diagnostic_message(message)));
     }
 
+    fn runtime_diagnostic_at_line(
+        &self,
+        streams: &mut Streams,
+        line: usize,
+        message: &dyn std::fmt::Display,
+    ) {
+        if let Some((name, _)) = self.diagnostic_location() {
+            streams.diagnostic(format_args!(
+                "{}: line {}: {message}",
+                shell_text::to_native(name).to_string_lossy(),
+                line.max(1),
+            ));
+        } else {
+            self.runtime_diagnostic(streams, message);
+        }
+    }
+
     fn runtime_diagnostic_shared(&self, streams: &Streams, message: &dyn std::fmt::Display) {
         streams.diagnostic_shared(format_args!("{}", self.runtime_diagnostic_message(message)));
     }
@@ -3868,6 +3885,7 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
                 ('x', "xtrace"),
                 ('B', "braceexpand"),
                 ('E', "errtrace"),
+                ('P', "physical"),
             ];
             let flags: String = options
                 .into_iter()
@@ -3918,6 +3936,27 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
 
     fn is_associative_array(&self, name: &str) -> bool {
         self.session.state.is_associative_array(name)
+    }
+
+    fn declaration_transform(&self, name: &str) -> Option<String> {
+        let binding = self.session.state.declaration_binding(name)?;
+        if self.array_entries(name).is_some() || self.session.state.is_associative_array(name) {
+            return None;
+        }
+        let value = self.session.state.variable(name)?;
+        let flags = binding.declaration_flags();
+        Some(if flags == "--" {
+            format!(
+                "{name}={}",
+                crate::shell_state::quote_declaration_value(&value)
+            )
+        } else {
+            let value = value
+                .to_string_lossy()
+                .replace('\\', "\\\\")
+                .replace('\'', "'\\''");
+            format!("declare {flags} {name}='{value}'")
+        })
     }
 
     fn associative_array_element(&self, name: &str, key: &str) -> Option<OsString> {
@@ -4368,7 +4407,25 @@ fn assign_parsed_array(
             session.runtime_diagnostic(streams, &error);
             Err(StageResult::Status(1))
         }
-        Err(error) => Err(expansion_failed(streams, error, session)),
+        Err(error) => {
+            let message = session
+                .state
+                .function_stack
+                .last()
+                .map_or_else(|| error.to_string(), |name| format!("{name}: {error}"));
+            let line = session
+                .state
+                .function_stack
+                .last()
+                .is_some()
+                .then(|| session.line.saturating_sub(1));
+            if let Some(line) = line {
+                session.runtime_diagnostic_at_line(streams, line, &message);
+            } else {
+                session.runtime_diagnostic(streams, &message);
+            }
+            Err(StageResult::Status(1))
+        }
         Ok(()) => Ok(()),
     }
 }
@@ -4489,7 +4546,11 @@ fn start(
         matches!(word.text.as_str(), "." | "source")
             && !session.state.functions.contains_key(&word.text)
     });
-    if prefix_count > 0 && prefix_count < stage.words.len() && !source_command {
+    if prefix_count > 0
+        && prefix_count < stage.words.len()
+        && !source_command
+        && !session.state.set_option_enabled("keyword")
+    {
         let assignment_words: Vec<_> = stage.words.drain(..prefix_count).collect();
         let mut assignments = Vec::with_capacity(assignment_words.len());
         let mut temporary = Vec::with_capacity(assignment_words.len());
@@ -4709,6 +4770,7 @@ fn start(
         Vec::new()
     };
     let assignment_only = !stage.words.is_empty() && stage.words.iter().all(Word::is_assignment);
+    let keyword_assignments = session.state.set_option_enabled("keyword") && !assignment_only;
     let mut words: Vec<OsString> = Vec::new();
     let mut assignment_temporaries = Vec::new();
     let associative_declaration = declaration_attribute(&stage, b'A') == Some(true);
@@ -4760,7 +4822,8 @@ fn start(
             || words.first().is_some_and(|program| {
                 matches!(program.to_str(), Some("export" | "alias" | "readonly"))
             }) && word.is_assignment()
-            || declaration && word.is_assignment();
+            || declaration && word.is_assignment()
+            || keyword_assignments && word.is_assignment();
         let word = match session.resolve_word(word, assignment, &mut substitution_status, &streams)
         {
             Ok(word) => word,
@@ -4778,6 +4841,15 @@ fn start(
                 return expansion_failed(&mut streams, error, session);
             }
         };
+        if keyword_assignments
+            && !assignment
+            && !word.text.is_empty()
+            && !assignment_temporaries.is_empty()
+        {
+            for assignment in assignment_temporaries.drain(..).rev() {
+                session.state.pop_temporary_assignment(assignment);
+            }
+        }
         if assignment {
             if declaration
                 && let Some((name, key, value, append)) = shell::indexed_assignment(&word.text)
@@ -4798,7 +4870,7 @@ fn start(
                 let operator = if append { "+=" } else { "=" };
                 words.push(format!("{name}['{key}']{operator}{value}").into());
             } else {
-                if assignment_only
+                if (assignment_only || keyword_assignments)
                     && let Some((name, value, append)) = shell::scalar_assignment(&word.text)
                 {
                     match session.state.push_temporary_assignment(
@@ -4814,8 +4886,22 @@ fn start(
                             return expansion_failed(&mut streams, error, session);
                         }
                     }
+                    if assignment_only {
+                        words.push(word.text.into());
+                    } else {
+                        stage
+                            .prefix_assignments
+                            .push((name.to_owned(), value.to_owned(), append));
+                    }
+                } else if keyword_assignments
+                    && let Some((name, value, append)) = shell::scalar_assignment(&word.text)
+                {
+                    stage
+                        .prefix_assignments
+                        .push((name.to_owned(), value.to_owned(), append));
+                } else {
+                    words.push(word.text.into());
                 }
-                words.push(word.text.into());
             }
         } else {
             match session.expand_pathnames(word) {
@@ -4979,6 +5065,20 @@ fn start_prepared(
     session: &mut Session<'_>,
 ) -> StageResult {
     let Some((program, arguments)) = words.split_first() else {
+        for (name, value, append) in assignments {
+            let result = if in_pipeline {
+                session
+                    .state
+                    .check_writable(&name)
+                    .map_err(io::Error::other)
+            } else {
+                session.state.update_variable(&name, &value, append)
+            };
+            if let Err(error) = result {
+                session.runtime_diagnostic(&mut streams, &error);
+                return StageResult::Status(1);
+            }
+        }
         return StageResult::Status(empty_status);
     };
     if !program
@@ -4989,9 +5089,24 @@ fn start_prepared(
         return result;
     }
     let mut saved = Vec::with_capacity(assignments.len());
+    let preserve_assignment_export = program.to_str().is_some_and(|name| match name {
+        "declare" => declaration_persists_assignment(arguments),
+        "readonly" | "export" => !arguments
+            .iter()
+            .any(|argument| matches!(argument.to_str(), Some("-p" | "--"))),
+        _ => false,
+    });
+    let export_assignment_environment = program.to_str() == Some("declare")
+        && (preserve_assignment_export || declaration_prints_assignment(arguments));
+    let has_assignments = !assignments.is_empty();
     for (name, value, append) in assignments {
         match session.state.push_temporary_assignment(name, value, append) {
-            Ok(assignment) => saved.push(assignment),
+            Ok(assignment) => {
+                if export_assignment_environment {
+                    session.state.export_temporary_assignment(&assignment);
+                }
+                saved.push(assignment);
+            }
             Err(error) => {
                 for assignment in saved.into_iter().rev() {
                     session.state.pop_temporary_assignment(assignment);
@@ -5139,8 +5254,15 @@ fn start_prepared(
     }
     let persistent = program.to_str().is_some_and(|name| {
         is_posix_special_builtin(name) && (name != "eval" || session.state.posix)
-            || session.state.posix && session.state.functions.contains_key(name)
-            || name == "declare" && declaration_exports(arguments)
+            || name == "declare" && declaration_persists_assignment(arguments)
+            || matches!(name, "readonly" | "export")
+            || has_assignments
+                && session.state.posix
+                && session
+                    .state
+                    .functions
+                    .get(name)
+                    .is_some_and(|function| function.body.contains("return"))
     });
     let result = execute_prepared(
         program,
@@ -5150,9 +5272,15 @@ fn start_prepared(
         streams,
         session,
     );
+    let discard_declaration_assignments =
+        program.to_str() == Some("declare") && !declaration_persists_assignment(arguments);
     if !persistent {
         for assignment in saved.into_iter().rev() {
-            session.state.pop_temporary_assignment(assignment);
+            if discard_declaration_assignments
+                || !session.state.temporary_assignment_is_exported(&assignment)
+            {
+                session.state.pop_temporary_assignment(assignment);
+            }
         }
     }
     result
@@ -5322,7 +5450,7 @@ fn is_posix_special_builtin(name: &str) -> bool {
     )
 }
 
-fn declaration_exports(arguments: &[OsString]) -> bool {
+fn declaration_persists_assignment(arguments: &[OsString]) -> bool {
     let mut options = true;
     for argument in arguments {
         let Some(argument) = argument.to_str() else {
@@ -5334,11 +5462,34 @@ fn declaration_exports(arguments: &[OsString]) -> bool {
         if argument == "--" {
             break;
         }
-        if argument == "+x" {
-            return false;
+        if argument.starts_with('-') && argument.len() > 1 {
+            if argument[1..].contains(['r', 'x']) {
+                return true;
+            }
+            continue;
+        }
+        if argument.starts_with('+') && argument.len() > 1 {
+            continue;
+        }
+        options = false;
+    }
+    false
+}
+
+fn declaration_prints_assignment(arguments: &[OsString]) -> bool {
+    let mut options = true;
+    for argument in arguments {
+        let Some(argument) = argument.to_str() else {
+            continue;
+        };
+        if !options {
+            break;
+        }
+        if argument == "--" {
+            break;
         }
         if argument.starts_with('-') && argument.len() > 1 {
-            if argument[1..].contains('x') {
+            if argument[1..].contains('p') {
                 return true;
             }
             continue;

@@ -4202,6 +4202,12 @@ def upstream_bash_tests(archive_path):
             "unicode3.sub",
         ],
         "posixpipe": ["posixpipe.tests", "posixpipe.right"],
+        "varenv": [
+            "run-varenv",
+            "varenv.sh",
+            "varenv.right",
+            *(f"varenv{index}.sub" for index in range(1, 9)),
+        ],
         "builtins": [
             "run-builtins",
             "builtins.tests",
@@ -5113,6 +5119,15 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
     ).replace(
         b"rm 'x*x'", b"rm x-star-x"
     )
+    windows_varenv_files = dict(fixtures["varenv"])
+    for name, contents in list(windows_varenv_files.items()):
+        if contents is not None and name.endswith((".sh", ".sub")):
+            contents = contents.replace(b"/bin/echo", b"echo")
+            contents = contents.replace(b"/bin/true", b"true")
+            windows_varenv_files[name] = contents
+    windows_varenv_files["run-varenv"] = windows_varenv_files["run-varenv"].replace(
+        b"${THIS_SH} ./varenv.sh", b'"$WBASH_VARENV_EXEC" ./varenv.sh'
+    )
     windows_assoc_files = dict(fixtures["assoc"])
     windows_assoc_files["assoc-helper"] = array_helper
     windows_assoc_files["assoc.tests"] = windows_assoc_files["assoc.tests"].replace(
@@ -5217,6 +5232,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 else windows_redir_files if group == "redir"
                 else windows_trap_files if group == "trap"
                 else windows_heredoc_files if group == "heredoc"
+                else windows_varenv_files if group == "varenv"
                 else windows_lastpipe_files if group == "lastpipe"
                 else None
             ),
@@ -5249,6 +5265,9 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 **({"TMPDIR": "."} if group == "alias" else {}),
                 **({"TMPDIR": "."} if group == "mapfile" else {}),
                 **({"TMPDIR": "{cwd_posix}"} if group == "history" else {}),
+                **({"TMPDIR": "{cwd_posix}", "CHMOD": "", "MODE": "", "FN": "",
+                    "ECHO": "", "WBASH_VARENV_EXEC": "{package}/wbash.exe"}
+                   if group == "varenv" else {}),
                 **({"TMPDIR": "{cwd}"} if group == "test" else {}),
                 **({"TMPDIR": "."} if group == "posixexp" else {}),
                 **({"TMPDIR": "{cwd_posix}"} if group == "extglob" else {}),

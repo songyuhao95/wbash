@@ -128,6 +128,24 @@ fn timed_and_empty_negated_commands_match_bash_statuses() {
 }
 
 #[test]
+fn keyword_assignments_reach_commands_without_becoming_arguments() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "set -k\nunset WBASH_KEYWORD_TEST\nprintenv WBASH_KEYWORD_TEST WBASH_KEYWORD_TEST=temporary\nprintf 'global:<%s>\\n' \"${WBASH_KEYWORD_TEST-unset}\"\nWBASH_KEYWORD_TEST=persistent\nprintf 'persisted:<%s>\\n' \"$WBASH_KEYWORD_TEST\"\n",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"temporary\nglobal:<unset>\npersisted:<persistent>\n"
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 #[cfg(windows)]
 fn public_bc_runs_arbitrary_precision_decimal_expressions() {
     let directory = TestDirectory::new();

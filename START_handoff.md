@@ -22,14 +22,14 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
 | Windows x64 release 串行测试 | **449 通过 / 0 失败**，1 项测试忽略 |
-| 固定 CentOS 全量差分矩阵 | **883 / 884 通过** |
+| 固定 CentOS 全量差分矩阵 | **885 / 886 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **70 组已登记，全部通过，剩余 9 组** |
-| 上游差分组 | **70 / 70 通过** |
+| GNU Bash 4.4 默认 79 组 | **71 组已登记，全部通过，剩余 8 组** |
+| 上游差分组 | **71 / 71 通过** |
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `09e24c18a7c6a7029cc8154940f4fa3b763f25f9dd213f46fab498ed6f41fa78` |
+| 最后一次发布包 SHA-256 | `93ca5bf572c18627b918797063677a46c45c59ee9259519fe1535110b3513dc0` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -170,7 +170,7 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 70 组
+### 6.1 GNU 已登记并全部通过的 71 组
 `cprint` 组已通过。
 `vredir` 组已通过。
 `cond` 组已通过。
@@ -178,10 +178,10 @@ python .\scripts\centos-reference.py `
 `ifs-posix` 组已通过。
 `func` 组已通过。
 `builtins`、`dirstack`、`heredoc`、`histexpand`、`history`、`intl`、`jobs`、`trap` 组已通过。
-`alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`posixpipe`、`precedence`、`printf`、`quote`、`read`、`redir`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`test`、`tilde`、`tilde2`、`type`。
+`alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`dollars`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`posixpipe`、`precedence`、`printf`、`quote`、`read`、`redir`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`test`、`tilde`、`tilde2`、`type`、`varenv`。
 
-### 6.2 剩余 9 组
-- 大特性（9）包括 `comsub-posix`、`dbg-support`、`dbg-support2`、`errors`、`execscript`、`exportfunc`、`nameref`、`new-exp`、`varenv`。
+### 6.2 剩余 8 组
+- 大特性（8）包括 `comsub-posix`、`dbg-support`、`dbg-support2`、`errors`、`execscript`、`exportfunc`、`nameref`、`new-exp`。
 
 ### 6.3 共享前置能力与关键缺口
 1. **非 0/1/2 描述符与动态 fd**：支持数字描述符、`{fd}` 分配、复制、移动和关闭，支持数组元素及 `read -u`、`mapfile`。Shell 子进程通过显式继承的 Win32 句柄恢复描述符，覆盖子 Shell、命令替换、管道、后台任务和脚本；stdin/`-c` Shell 入口也会恢复继承描述符。原生 Windows 程序没有 POSIX fd 编号映射。GNU `vredir` 与 `redir` 已通过。重定向支持 `<>`、`>|`、`noclobber`、`&>`、`&>>`、`|&`、POSIX 输入路径规则和输入进程替换；命令替换 worker 的内建错误保留父脚本名与行号。`ulimit -n` 的软硬限制由 Shell 状态保存并用于动态描述符分配。其他资源限制和数字描述符的完整上限语义仍待完善。Bash 4.4 未提供 `varredir_close` 选项。
@@ -269,6 +269,7 @@ python .\scripts\centos-reference.py `
 - 2026-12-25，修复历史清除与交互逐行记录的边界：`history -c` 不再吞掉下一条交互命令，脚本/标准输入记录器显式抑制当前命令；同时修复 `fc -l` 范围编号、无替换规则的 `fc -s`、`history -c` 回写、历史关闭状态抑制残留和 `shopt -q -o history` 查询。新增历史定向回归并通过 4 个发布矩阵历史案例。`cargo fmt --check`、Clippy `-D warnings`、Windows release 串行测试 **445/0/1** 通过，发布入口 **133/133**；固定 CentOS 矩阵 **881/882**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **67/67**；发布包 SHA-256 为 `eca9a6c22389af6a673fd3b6a98f3579cac7729d3092efaf3c76504efef7fc02`。官方 `history` 组仍未登记，`fc -e` 完整编辑器语义和更广脚本诊断前缀继续保留。
 
 - 2026-12-25，登记并通过 GNU `history` 组：脚本历史在直接执行 `history` 内建时预先记录当前命令，保持 `history -c` 抑制语义；here-document 历史项保留 Bash 所需的尾换行，普通历史项继续去除尾部空白；同时初始化非交互 Shell 的 `BASH_VERSION=4.4.20(1)-release`。新增官方 `history` 夹具、Windows 临时历史路径和 `/bin/sh -c` 入口适配。Windows release 串行测试 **446/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **882/883**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **68/68**；`fmt`、Clippy 均通过；包 SHA-256 为 `73dc51720865038c6de1ebf74476fadf9c9c0d09bfb9907d5239212fd4b8a4f2`。`fc -e` 完整编辑器语义和更广脚本诊断前缀继续保留。
+- 2026-12-25，登记并通过 GNU `varenv` 组：实现 `set -k/+k` 关键字赋值、赋值按左到右展开、无命令赋值持久化和临时赋值的函数/特殊内建生命周期；修复 POSIX 函数带 `return` 时的赋值保留，补充动态 `SHELLOPTS`、默认 `interactive-comments`、`ignoreeof`/`IGNOREEOF`、`$-` 的 `physical` 标志、`local` 与 `${var@A}` 的 Bash 风格声明输出，并完善 nameref 数组目标及运行期数组诊断。Windows `varenv` 夹具仅做命令路径、临时目录和 Shell 入口适配。Windows release 串行测试 **449/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **885/886**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **71/71**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `93ca5bf572c18627b918797063677a46c45c59ee9259519fe1535110b3513dc0`。
 
 ## 9. 接手第一步
 
