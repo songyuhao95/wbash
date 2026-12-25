@@ -529,6 +529,7 @@ pub(crate) fn write_function_body(output: &mut dyn Write, body: &str) -> io::Res
         }
         let final_command = index + 1 == lines.len();
         let command = line.trim_end_matches(';');
+        let command = if command == "time" { "time " } else { command };
         let suffix = if final_command { "" } else { ";" };
         write_indented(output, depth, &format!("{command}{suffix}"))?;
     }

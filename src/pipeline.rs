@@ -494,6 +494,17 @@ impl Streams {
         }
     }
 
+    fn diagnostic_text(&mut self, message: &str) {
+        match &mut self.errors {
+            Some(file) => {
+                let _ = file.write_all(message.as_bytes());
+            }
+            None => {
+                let _ = io::stderr().lock().write_all(message.as_bytes());
+            }
+        }
+    }
+
     fn diagnostic_shared(&self, message: std::fmt::Arguments<'_>) {
         match &self.errors {
             Some(file) => {
@@ -2088,7 +2099,9 @@ fn run_sequence_at(
             if session.discard_input {
                 continue;
             }
-            session.line = first_line + stages.last().unwrap().line - 1;
+            if let Some(stage) = stages.last() {
+                session.line = first_line + stage.line - 1;
+            }
         }
         if session.sequence_stopped() {
             return;
@@ -4029,6 +4042,10 @@ fn run_pipeline_inner(
     session: &mut Session,
     inherited: Option<&Streams>,
 ) -> Option<i32> {
+    if stages.is_empty() {
+        session.state.update_pipeline_status([0]);
+        return Some(0);
+    }
     let base = if session.exec_redirected {
         session.exec_streams.try_clone()
     } else if let Some(inherited) = inherited {
@@ -5141,6 +5158,149 @@ fn start_prepared(
     result
 }
 
+fn run_time(
+    arguments: &[OsString],
+    source_prefix: Vec<Word>,
+    in_pipeline: bool,
+    mut streams: Streams,
+    session: &mut Session<'_>,
+) -> StageResult {
+    let mut index = 0;
+    let mut posix = false;
+    while let Some(argument) = arguments.get(index).and_then(|argument| argument.to_str()) {
+        match argument {
+            "-p" => posix = true,
+            "--" => {
+                index += 1;
+                break;
+            }
+            _ if argument.starts_with('-') && argument != "-" => {
+                streams.diagnostic(format_args!("time: {argument}: invalid option"));
+                return StageResult::Status(2);
+            }
+            _ => break,
+        }
+        index += 1;
+    }
+    let Some((first, rest)) = arguments
+        .get(index)
+        .map(|argument| (argument, &arguments[index + 1..]))
+    else {
+        write_time_result(&mut streams, session, posix, 0.0);
+        return StageResult::Status(0);
+    };
+    let negate = first == "!";
+    let (mut inner, mut rest) = if negate {
+        let Some((inner, rest)) = rest.split_first() else {
+            write_time_result(&mut streams, session, posix, 0.0);
+            return StageResult::Status(1);
+        };
+        (inner, rest)
+    } else {
+        (first, rest)
+    };
+    while inner == "time" {
+        let mut nested_index = 0;
+        while let Some(argument) = rest
+            .get(nested_index)
+            .and_then(|argument| argument.to_str())
+        {
+            if argument == "-p" {
+                nested_index += 1;
+            } else if argument == "--" {
+                nested_index += 1;
+                break;
+            } else {
+                break;
+            }
+        }
+        let Some((next, next_rest)) = rest[nested_index..].split_first() else {
+            write_time_result(&mut streams, session, posix, 0.0);
+            return StageResult::Status(0);
+        };
+        inner = next;
+        rest = next_rest;
+    }
+    let mut timing_streams = streams.try_clone().unwrap_or_default();
+    let started = std::time::Instant::now();
+    let status = execute_prepared(inner, rest, source_prefix, in_pipeline, streams, session)
+        .wait()
+        .unwrap_or(1);
+    let elapsed = started.elapsed().as_secs_f64();
+    let status = if negate {
+        i32::from(status == 0)
+    } else {
+        status
+    };
+    write_time_result(&mut timing_streams, session, posix, elapsed);
+    StageResult::Status(status)
+}
+
+fn write_time_result(streams: &mut Streams, session: &Session<'_>, posix: bool, elapsed: f64) {
+    let format = if posix {
+        "real %R\nuser %U\nsys %S\n".to_owned()
+    } else {
+        session
+            .state
+            .variable("TIMEFORMAT")
+            .and_then(|value| value.into_string().ok())
+            .unwrap_or_else(|| "\nreal %3lR\nuser %3lU\nsys %3lS\n".to_owned())
+    };
+    let mut output = String::new();
+    let mut characters = format.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character != '%' {
+            output.push(character);
+            continue;
+        }
+        if characters.next_if_eq(&'%').is_some() {
+            output.push('%');
+            continue;
+        }
+        while characters
+            .peek()
+            .is_some_and(|character| character.is_ascii_digit())
+        {
+            characters.next();
+        }
+        let long_format = characters.next_if_eq(&'l').is_some();
+        let precision = if characters.next_if_eq(&'.').is_some() {
+            let mut digits = String::new();
+            while characters
+                .peek()
+                .is_some_and(|character| character.is_ascii_digit())
+            {
+                digits.push(characters.next().unwrap());
+            }
+            digits.parse::<usize>().unwrap_or(2)
+        } else {
+            2
+        };
+        let Some(specification) = characters.next() else {
+            break;
+        };
+        let value = match specification {
+            'R' => elapsed,
+            'U' | 'S' => 0.0,
+            'P' => 0.0,
+            _ => {
+                output.push('%');
+                output.push(specification);
+                continue;
+            }
+        };
+        if long_format {
+            output.push_str(&format!("0m{value:.precision$}s"));
+        } else {
+            output.push_str(&format!("{value:.precision$}"));
+        }
+    }
+    if !output.ends_with('\n') {
+        output.push('\n');
+    }
+    streams.diagnostic_text(&output);
+}
+
 fn is_posix_special_builtin(name: &str) -> bool {
     matches!(
         name,
@@ -5641,6 +5801,9 @@ fn execute_prepared(
             return result;
         }
         return execute_prepared(name, rest, source_prefix, in_pipeline, streams, session);
+    }
+    if program == "time" {
+        return run_time(arguments, source_prefix, in_pipeline, streams, session);
     }
     if program == "jobs"
         && !session.state.functions.contains_key("jobs")

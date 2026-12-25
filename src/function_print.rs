@@ -175,6 +175,9 @@ fn if_text(
 
 fn simple(source: &str) -> String {
     let source = normalize_function_words(source);
+    if source.trim() == "time" {
+        return "time ".to_owned();
+    }
     let mut result = String::new();
     let mut quote = None;
     let mut escaped = false;

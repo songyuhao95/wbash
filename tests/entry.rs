@@ -113,6 +113,21 @@ fn bash_version_is_available_in_noninteractive_shells() {
 }
 
 #[test]
+fn timed_and_empty_negated_commands_match_bash_statuses() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "TIMEFORMAT=$'real %2R\\nuser %2U\\nsys %2S'\n!\nprintf 'empty=%s\\n' \"$?\"\n! !\nprintf 'double=%s\\n' \"$?\"\ntime ! echo timed\nprintf 'timed=%s\\n' \"$?\"\n",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"empty=1\ndouble=0\ntimed\ntimed=1\n");
+    assert_eq!(output.stderr, b"real 0.00\nuser 0.00\nsys 0.00\n");
+}
+
+#[test]
 #[cfg(windows)]
 fn public_bc_runs_arbitrary_precision_decimal_expressions() {
     let directory = TestDirectory::new();

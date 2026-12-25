@@ -4201,6 +4201,7 @@ def upstream_bash_tests(archive_path):
             "unicode2.sub",
             "unicode3.sub",
         ],
+        "posixpipe": ["posixpipe.tests", "posixpipe.right"],
         "builtins": [
             "run-builtins",
             "builtins.tests",

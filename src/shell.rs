@@ -3173,6 +3173,7 @@ fn parse_tokens(
     let mut pipeline_start = 0;
     let mut condition = Condition::Always;
     let mut inverted = false;
+    let mut negated_command = false;
     while let Some(token) = tokens.next() {
         match token {
             Token::ArrayElement(_) => return Err("unexpected array initializer element"),
@@ -3180,7 +3181,20 @@ fn parse_tokens(
                 coproc_start = Some(start);
             }
             Token::CoprocPrefix(_) => return Err("unexpected coprocess command"),
-            Token::Negate if stage.is_empty() && pipeline.is_empty() => inverted = !inverted,
+            Token::Negate if stage.is_empty() && pipeline.is_empty() => {
+                inverted = !inverted;
+                negated_command = true;
+            }
+            Token::Negate
+                if pipeline.is_empty()
+                    && stage.words.len() <= 3
+                    && stage.words.first().is_some_and(|word| word.text == "time")
+                    && stage.words[1..]
+                        .iter()
+                        .all(|word| word.text == "-p" || word.text == "--") =>
+            {
+                stage.words.push(Word::literal("!"));
+            }
             Token::Negate => return Err("unexpected '!'"),
             Token::FunctionDefinition {
                 name, body, end, ..
@@ -3345,6 +3359,7 @@ fn parse_tokens(
                         source: None,
                     });
                     condition = next;
+                    negated_command = false;
                     pipeline_start = operator.end;
                 }
             }
@@ -3387,14 +3402,23 @@ fn parse_tokens(
                     )),
                 });
                 condition = Condition::Always;
+                negated_command = false;
                 stage_start = operator.end;
                 pipeline_start = operator.end;
             }
             Token::LineBreak(position) if stage.is_empty() && coproc_start.is_none() => {
-                if inverted {
-                    return Err("expected a command after '!'");
-                }
                 if pipeline.is_empty() && matches!(condition, Condition::Always) {
+                    if negated_command {
+                        sequence.push(Pipeline {
+                            condition,
+                            stages: Vec::new(),
+                            input_end: true,
+                            inverted: std::mem::replace(&mut inverted, false),
+                            background: false,
+                            source: None,
+                        });
+                        negated_command = false;
+                    }
                     if let Some(previous) = sequence.last_mut() {
                         previous.input_end = true;
                     }
@@ -3420,6 +3444,7 @@ fn parse_tokens(
                     source: None,
                 });
                 condition = Condition::Always;
+                negated_command = false;
                 pipeline_start = position + 1;
             }
             Token::LineBreak(_) => {
@@ -3448,8 +3473,15 @@ fn parse_tokens(
         });
     } else if !pipeline.is_empty() {
         return Err(MISSING_PIPELINE_COMMAND);
-    } else if inverted {
-        return Err("expected a command after '!'");
+    } else if negated_command {
+        sequence.push(Pipeline {
+            condition,
+            stages: Vec::new(),
+            input_end: true,
+            inverted,
+            background: false,
+            source: None,
+        });
     } else if !matches!(condition, Condition::Always) {
         return Err("expected a command after '&&' or '||'");
     }

@@ -6332,7 +6332,12 @@ pub(crate) fn write_function_definition(
     if let Some(statements) = function_statements(body) {
         for (position, statement) in statements.iter().enumerate() {
             text.push_str("    ");
-            text.push_str(&crate::type_builtin::normalize_function_words(statement));
+            let statement = crate::type_builtin::normalize_function_words(statement);
+            if statement == "time" {
+                text.push_str("time ");
+            } else {
+                text.push_str(&statement);
+            }
             if position + 1 != statements.len() {
                 text.push(';');
             }
