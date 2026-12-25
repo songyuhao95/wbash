@@ -4223,6 +4223,14 @@ def upstream_bash_tests(archive_path):
             *(f"builtins{index}.sub" for index in range(1, 7)),
             *(f"source{index}.sub" for index in range(1, 8)),
         ],
+        "exportfunc": [
+            "run-exportfunc",
+            "exportfunc.tests",
+            "exportfunc.right",
+            "exportfunc1.sub",
+            "exportfunc2.sub",
+            "exportfunc3.sub",
+        ],
         "test": ["run-test", "run-all", "test.tests", "test.right"],
         "redir": [
             "run-redir", "redir.tests", "redir.right", "redir1.sub", "redir2.sub",
@@ -4380,6 +4388,7 @@ def upstream_bash_tests(archive_path):
         "glob-test",
         "builtins",
         "comsub-posix",
+        "exportfunc",
     }
     gnu_helper = (
         b"""recho() {
@@ -4627,6 +4636,9 @@ coproc_fds() {
     fixtures["test"]["test.right"] = fixtures["test"]["test.right"].replace(
         b"t -t 0\n0\n", b"t -t 0\n1\n", 1
     )
+    fixtures["exportfunc"]["exportfunc.tests"] = fixtures["exportfunc"][
+        "exportfunc.tests"
+    ].replace(b"perl -e '{print \"A\"x100000}'", b"printf '%100000s' ''")
     fixtures["set-x"]["run-set-x"] = fixtures["set-x"]["run-set-x"].replace(
         b'"/tmp/${TEST_NAME}.check"', b'"${TMPDIR}/${TEST_NAME}.check"'
     )
@@ -5139,6 +5151,13 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
     windows_varenv_files["run-varenv"] = windows_varenv_files["run-varenv"].replace(
         b"${THIS_SH} ./varenv.sh", b'"$WBASH_VARENV_EXEC" ./varenv.sh'
     )
+    windows_exportfunc_files = dict(fixtures["exportfunc"])
+    windows_exportfunc_files["exportfunc.tests"] = windows_exportfunc_files[
+        "exportfunc.tests"
+    ].replace(b"${THIS_SH} -c '/bin/echo bar'", b"${THIS_SH} -c 'echo bar'")
+    windows_exportfunc_files["exportfunc3.sub"] = windows_exportfunc_files[
+        "exportfunc3.sub"
+    ].replace(b"${THIS_SH} -c '/bin/echo bar'", b"${THIS_SH} -c 'echo bar'")
     windows_comsub_posix_files = dict(fixtures["comsub-posix"])
     for name, contents in list(windows_comsub_posix_files.items()):
         if contents is not None and name.endswith((".tests", ".sub")):
@@ -5249,6 +5268,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 else windows_heredoc_files if group == "heredoc"
                 else windows_comsub_posix_files if group == "comsub-posix"
                 else windows_varenv_files if group == "varenv"
+                else windows_exportfunc_files if group == "exportfunc"
                 else windows_lastpipe_files if group == "lastpipe"
                 else None
             ),
@@ -5302,6 +5322,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
                 **({"WBASH_JOBS_EXEC": "{package}/wbash.exe"} if group == "jobs" else {}),
                 **({"WBASH_DSTACK_ROOT": "{cwd}"} if group == "dirstack" else {}),
                 **({"TMPDIR": "{cwd_posix}"} if group == "histexpand" else {}),
+                **({"TMPDIR": "{cwd_posix}"} if group == "exportfunc" else {}),
             },
         )
         for group, files in fixtures.items()

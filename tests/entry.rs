@@ -6492,14 +6492,14 @@ fn parameter_pattern_replacement_updates_the_requested_matches() {
     let output = Command::new(WBASH)
         .args([
             "-c",
-            r#"value=abcabc; replacement='two words'; printf '<%s>\n' "${value/b/X}" "${value//b/X}" "${value/#a/X}" "${value/%c/X}" "${value/z/X}" "${value/b/$replacement}" "${value/b*c/X}""#,
+            r#"value=abcabc; replacement='two words'; values=(abcde abcfg abchi); printf '<%s>\n' "${value/b/X}" "${value//b/X}" "${value/#a/X}" "${value/%c/X}" "${value/z/X}" "${value/b/$replacement}" "${value/b*c/X}"; printf 'array:<%s>\n' "${values[*]//#abc/foo}" "${values[*]/#abc/foo}""#,
         ])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         output.stdout,
-        b"<aXcabc>\n<aXcaXc>\n<Xbcabc>\n<abcabX>\n<abcabc>\n<atwo wordscabc>\n<aX>\n"
+        b"<aXcabc>\n<aXcaXc>\n<Xbcabc>\n<abcabX>\n<abcabc>\n<atwo wordscabc>\n<aX>\narray:<foode foofg foohi>\narray:<foode foofg foohi>\n"
     );
     assert!(output.stderr.is_empty(), "{output:?}");
 }
@@ -7022,6 +7022,23 @@ fn function_keyword_defines_functions_with_optional_parentheses() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"greet:<one two>\ngreet:<three>\n");
     assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn function_keyword_keeps_non_identifier_names_for_export_diagnostics() {
+    let output = Command::new(WBASH)
+        .args([
+            "-c",
+            r#"function foo=bar { printf 'equals\n'; }; foo\=bar; export -f 'foo=bar'; printf 'status:%s\n' "$?"; function /bin/echo { printf 'function\n'; }; /bin/echo; export -f '/bin/echo'; /bin/echo"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"equals\nstatus:1\nfunction\nfunction\n");
+    assert_eq!(
+        output.stderr,
+        b"export: foo=bar: cannot export\nexport: /bin/echo: cannot export\n"
+    );
 }
 
 #[test]

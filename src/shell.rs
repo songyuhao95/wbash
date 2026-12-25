@@ -3033,6 +3033,9 @@ fn prepare_here_documents(source: &mut String) -> Result<PreparedHereDocuments, 
             if truncated {
                 break;
             }
+            if documents.len() >= 16 {
+                return Err("maximum here-document count exceeded");
+            }
             let Some(mut current) = body_start else {
                 return Err("expected here-document terminator");
             };
@@ -6164,31 +6167,35 @@ fn function_definition_at(
         }
     }
     let name_start = cursor;
-    let Some(first) = source[cursor..].chars().next() else {
-        return if function_keyword {
-            Err(INCOMPLETE_COMPOUND_COMMAND)
-        } else {
-            Ok(None)
+    let name = if function_keyword {
+        while let Some(character) = source[cursor..].chars().next()
+            && !matches!(character, ' ' | '\t' | '\n' | '(')
+        {
+            cursor += character.len_utf8();
+        }
+        if cursor == name_start {
+            return Err("invalid function name");
+        }
+        source[name_start..cursor].to_owned()
+    } else {
+        let Some(first) = source[cursor..].chars().next() else {
+            return Ok(None);
         };
+        if !(first == '_' || first.is_ascii_alphabetic()) {
+            return Ok(None);
+        }
+        cursor += first.len_utf8();
+        while let Some(character) = source[cursor..].chars().next()
+            && (character == '_'
+                || character == '-'
+                || character == '.'
+                || character == '%'
+                || character.is_ascii_alphanumeric())
+        {
+            cursor += character.len_utf8();
+        }
+        source[name_start..cursor].to_owned()
     };
-    if !(first == '_' || first.is_ascii_alphabetic()) {
-        return if function_keyword {
-            Err("invalid function name")
-        } else {
-            Ok(None)
-        };
-    }
-    cursor += first.len_utf8();
-    while let Some(character) = source[cursor..].chars().next()
-        && (character == '_'
-            || character == '-'
-            || character == '.'
-            || character == '%'
-            || character.is_ascii_alphanumeric())
-    {
-        cursor += character.len_utf8();
-    }
-    let name = source[name_start..cursor].to_owned();
     while source[cursor..].starts_with([' ', '\t', '\n']) {
         let Some(character) = source[cursor..].chars().next() else {
             return Err(INCOMPLETE_COMPOUND_COMMAND);
@@ -8400,6 +8407,9 @@ fn find_parameter_pattern(
     mode: PatternReplacementMode,
     context: &impl ExpansionContext,
 ) -> Option<(usize, usize)> {
+    if mode.prefix && search_from > 0 {
+        return None;
+    }
     let starts = if mode.prefix {
         vec![0]
     } else {

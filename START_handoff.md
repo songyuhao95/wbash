@@ -1,6 +1,6 @@
 # START_handoff — wbash 项目唯一权威交接文档
 
-> 更新日期：2026-12-25（Asia/Shanghai）
+> 更新日期：2026-12-26（Asia/Shanghai）
 > 项目根目录：`D:\syh_code\dsh-shell`  
 > 文档地位：本文件是 wbash 唯一的权威项目文档、架构说明、开发规则与交接文档。`README.md` 只是入口指针，不承载状态或验收口径。发现新事实时先更新本文件，再开展下一批工作。
 
@@ -22,14 +22,14 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
 | Windows x64 release 串行测试 | **458 通过 / 0 失败**，1 项测试忽略 |
-| 固定 CentOS 全量差分矩阵 | **886 / 887 通过** |
+| 固定 CentOS 全量差分矩阵 | **887 / 888 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
-| GNU Bash 4.4 默认 79 组 | **72 组已登记，全部通过，剩余 7 组** |
-| 上游差分组 | **72 / 72 通过** |
+| GNU Bash 4.4 默认 79 组 | **73 组已登记，全部通过，剩余 6 组** |
+| 上游差分组 | **73 / 73 通过** |
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `7b147173ff0f01c8cc6b56fe1ff46d969b2d08b8b0f15cfe4c51d95b363c93f6` |
+| 最后一次发布包 SHA-256 | `df12cf5b1af6f63cdabf7d7a8f8987715b59a9e64183133e2068531e785dd290` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -43,6 +43,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 - 本批登记并通过 GNU `posixpipe` 组：支持空反转命令 `!`/`! !`、`time`/`time -p`/`time --`、`time ! command`、嵌套 `time` 的单组计时输出和 `TIMEFORMAT` 的 `%R/%U/%S/%P` 基础格式；空 pipeline 在脚本行号更新时不再触发 panic，函数规范化打印也保留独立 `time` 的 Bash 形式。新增 Windows 回归 `timed_and_empty_negated_commands_match_bash_statuses`。Windows release 串行测试 **449/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **883/884**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **70/70**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `09e24c18a7c6a7029cc8154940f4fa3b763f25f9dd213f46fab498ed6f41fa78`。
 - 本批修复普通 `declare/typeset` 对 nameref 目标的属性操作：`-a/-A/-i/-x` 和元素赋值先解析引用目标，再执行声明、数组元素写入和属性更新；复合数组下标保持原始表达式，既有引用链、数组元素和 `for` nameref 回归继续通过。新增 `declarations_follow_nameref_targets_for_array_and_integer_attributes`，Windows release 串行测试 **453/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **886/887**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **72/72**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `b96cce68154910d378881d9fe82f1e7976b791e85aa89914037c6330fa075488`。GNU 官方 `nameref` 组仍未登记，避免把未通过的长尾差分混入正式矩阵。
 - 本批补齐 `set -n`/`set +n` 到 `noexec` 选项，并在运行阶段跳过命令；为 Shell 快照、显式子 Shell 和管道 worker 暴露正确的 `BASH_SUBSHELL` 深度；`shopt -s execfail` 下失败的 `exec` 保留脚本执行并返回失败状态。新增 3 项 Windows 回归，release 串行测试 **458/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **886/887**，唯一失败仍为环境 ACL 限制 `acl-named`，所有 `upstream-run-*` **72/72** 通过；包 SHA-256 为 `7b147173ff0f01c8cc6b56fe1ff46d969b2d08b8b0f15cfe4c51d95b363c93f6`。GNU `execscript` 仍未登记：完整官方组在 Windows 上涉及 Unix 执行位、`/bin/*`、设备文件和终端语义，不能通过削弱 `.right` 断言或单侧夹具伪造。
+- 本批完成 GNU `exportfunc` 组：支持非标准函数名的 `function` 定义与打印、`export -f`/`declare -fx` 的函数导出、子 Shell 函数导入、here-document 函数体保留，以及超过 16 个 here-document 的 Bash 风格诊断。同步修复参数全局替换的数组边界、脚本位置/行号诊断和 Windows 缺失文件错误；Windows release 串行测试 **458/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，所有 `upstream-run-*` **73/73** 通过；包 SHA-256 为 `df12cf5b1af6f63cdabf7d7a8f8987715b59a9e64183133e2068531e785dd290`。GNU `dbg-support`、`dbg-support2`、`errors`、`execscript`、`nameref`、`new-exp` 仍未登记为通过。
 
 ## 3. 环境与安全边界
 
@@ -172,7 +173,7 @@ python .\scripts\centos-reference.py `
 
 ## 6. 当前能力与测试覆盖
 
-### 6.1 GNU 已登记并全部通过的 72 组
+### 6.1 GNU 已登记并全部通过的 73 组
 `cprint` 组已通过。
 `vredir` 组已通过。
 `cond` 组已通过。
@@ -180,24 +181,24 @@ python .\scripts\centos-reference.py `
 `ifs-posix` 组已通过。
 `func` 组已通过。
 `builtins`、`dirstack`、`heredoc`、`histexpand`、`history`、`intl`、`jobs`、`trap` 组已通过。
-`alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`comsub-posix`、`dollars`、`exp-tests`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`posixpipe`、`precedence`、`printf`、`quote`、`read`、`redir`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`test`、`tilde`、`tilde2`、`type`、`varenv`。
+`alias`、`appendop`、`arith`、`arith-for`、`array`、`array2`、`assoc`、`attr`、`braces`、`case`、`casemod`、`comsub`、`comsub-eof`、`comsub-posix`、`dollars`、`exp-tests`、`exportfunc`、`extglob`、`extglob2`、`extglob3`、`getopts`、`glob-test`、`globstar`、`herestr`、`ifs`、`input-test`、`invert`、`iquote`、`lastpipe`、`mapfile`、`more-exp`、`nquote`、`nquote1`、`nquote2`、`nquote3`、`nquote4`、`nquote5`、`parser`、`posix2`、`posixexp`、`posixexp2`、`posixpat`、`posixpipe`、`precedence`、`printf`、`quote`、`read`、`redir`、`rhs-exp`、`rsh`、`set-e`、`set-x`、`shopt`、`strip`、`test`、`tilde`、`tilde2`、`type`、`varenv`。
 
-### 6.2 剩余 7 组
-- 大特性（7）包括 `dbg-support`、`dbg-support2`、`errors`、`execscript`、`exportfunc`、`nameref`、`new-exp`。
+### 6.2 剩余 6 组
+- 大特性（6）包括 `dbg-support`、`dbg-support2`、`errors`、`execscript`、`nameref`、`new-exp`。
 
 ### 6.3 共享前置能力与关键缺口
 1. **非 0/1/2 描述符与动态 fd**：支持数字描述符、`{fd}` 分配、复制、移动和关闭，支持数组元素及 `read -u`、`mapfile`。Shell 子进程通过显式继承的 Win32 句柄恢复描述符，覆盖子 Shell、命令替换、管道、后台任务和脚本；stdin/`-c` Shell 入口也会恢复继承描述符。原生 Windows 程序没有 POSIX fd 编号映射。GNU `vredir` 与 `redir` 已通过。重定向支持 `<>`、`>|`、`noclobber`、`&>`、`&>>`、`|&`、POSIX 输入路径规则和输入进程替换；命令替换 worker 的内建错误保留父脚本名与行号。`ulimit -n` 的软硬限制由 Shell 状态保存并用于动态描述符分配。其他资源限制和数字描述符的完整上限语义仍待完善。Bash 4.4 未提供 `varredir_close` 选项。
 2. **Shell 选项行为引擎**支持 `set -e`、`set -o errexit`、`wbash -ce` 和 `set -euo pipefail`。失败退出遵循 `if`/`while`/`until` 的条件、`&&`/`||` 的短路判断和 `!` 的例外规则，子 Shell 和命令替换按各自执行上下文处理。`inherit_errexit` 和 POSIX 模式可让命令替换继承 `-e`。前台管道按阶段记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，结束后恢复管道输入。`set -x`、`set -o xtrace` 和 `wbash -x` 支持输出展开后的命令、赋值、算术、条件和循环跟踪。跟踪默认写入标准错误。`PS4` 可引用 Shell 变量，命令替换与 `eval` 按嵌套层级重复前缀首字符。`BASH_XTRACEFD` 可将跟踪导向脚本中由 `exec` 持久打开的描述符，取消变量会关闭它并恢复默认跟踪目标。`shopt`、`lastpipe`、`set-e` 和 `set-x` 已纳入固定矩阵。额外描述符跨 worker 或交互输入继承、全部 `PS4` 提示符转义和完整作业控制仍待完善。
 3. **`type`/函数系统**：关键字、内建、别名和哈希查找分类已接入。函数打印覆盖常见循环、here-document、嵌套函数、复合命令及 ANSI-C 引用。`type`、`func` 和 `heredoc` 组已通过。复杂语法格式和更广的复合重定向长尾仍需继续推进。
 4. **`nameref`**：支持标量引用、多级引用、数组和关联数组元素目标的读写、`unset`，并在 `for` 循环中维护 nameref 控制变量的目标名称。已增加 Windows 回归覆盖。GNU 官方 `nameref` 组仍未登记，属性传播、动态下标、循环引用诊断和复杂 `declare -n` 组合仍有差异。
-5. **其他大特性**：作业状态通知的长尾、历史扩展、`export -f`、`RETURN` trap 与更广的信号长尾、`eval`/here-doc 复杂解析、`varenv`、`errors` 等。
+5. **其他大特性**：作业状态通知的长尾、历史扩展、`RETURN` trap 与更广的信号长尾、`eval`/here-doc 复杂解析、`errors` 等。
 6. **locale 与原始字节**：`C`/`C.UTF-8` 的参数长度、模式删除、`read` 计数、`test` 字符串比较和诊断显示已统一覆盖主要 UTF-8/不可解码字节场景；Windows 不提供的 legacy codepage 测试仅做明确平台适配，剩余 locale 长尾仍需在 `intl` 之外继续验证。
 
 ### 6.4 已实现命令的深水区现状（本次周期新增/完善）
 
 - **函数调用**维护 `FUNCNAME` 调用栈，支持正数 `FUNCNEST` 限制。递归调用按需扩展栈，避免固定深度限制。函数定义尾部的重定向在调用时求值，导出和导入函数时保留重定向。`declare -F/-f/-xf` 与 `type` 共享函数信息。POSIX 模式下函数调用前的赋值按 Bash 规则保留。GNU `func` 组已通过，另有 600 层递归回归。
 
-- **函数导出**支持 `export -f`、`export -nf`、`declare -fx`、重定义和 `unset -f`。子 Shell 通过 `BASH_FUNC_name%%` 导入函数，支持连字符名称及 here-document。导入只接受单个函数定义，拒绝附加命令。GNU `exportfunc` 试跑仍有历史语法诊断差异，固定参考环境也缺少该组调用的 Perl，尚未登记。
+- **函数导出**支持 `export -f`、`export -nf`、`declare -fx`、重定义和 `unset -f`。子 Shell 通过 `BASH_FUNC_name%%` 导入函数，支持连字符名称、非标准 `function` 名称及 here-document。导入只接受单个函数定义，拒绝附加命令。GNU `exportfunc` 组已通过；Windows 夹具以 `printf` 替代参考环境缺失的 Perl 生成器，不改变官方输出断言。
 - **IFS 与 `read`** 保留混合空白和非空白分隔符产生的空字段，处理位置参数及数组展开。`read` 的最后一个变量保留应有的剩余分隔符和转义空白。GNU `ifs-posix` 与 `read` 组均通过。
 - **`test`、`[`** 在 Shell 中读取当前选项、变量与 nameref 状态，支持 `-o/-v/-R`，包括数组元素和已设置的数组引用。`-O/-G` 比较 Windows 文件安全描述符和当前令牌。`-r/-w/-x` 检查 Windows 访问权限，`-x` 也支持目录。`-t` 根据当前重定向和额外描述符检查终端。`-c/-p` 检查 Windows 设备类型，`-N` 比较访问和修改时间。`/dev/fd/N`、`/dev/stdin`、`/dev/stdout` 和 `/dev/stderr` 在 Shell 重定向与文件谓词中使用当前描述符，`/dev/tty` 重定向连接原生控制台。Windows 不提供 Unix 块设备、套接字和特殊权限位，`-b/-S/-u/-g/-k` 返回假。GNU `test` 组已通过；特殊权限位仍按 Windows 平台语义返回假，夹具使用 Windows 可验证的路径和权限条件。
 - **局部声明与 `getopts`**：普通函数局部声明继承外层标量值、整数属性和导出属性；`local OPTIND` 按 Bash 语义从空状态开始，避免嵌套 `getopts` 跳过选项，同时不破坏局部整数变量的继承。官方 `getopts` 组与 `test` 组均通过。

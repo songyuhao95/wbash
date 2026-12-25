@@ -376,7 +376,7 @@ impl Streams {
         file.map_err(|error| {
             let message = if cfg!(windows)
                 && (error.kind() == io::ErrorKind::InvalidInput
-                    || error.raw_os_error() == Some(123))
+                    || matches!(error.raw_os_error(), Some(2 | 123)))
             {
                 "No such file or directory".to_owned()
             } else {
@@ -1882,8 +1882,19 @@ fn run_script_inputs(
                         session.status = 2;
                     }
                 } else {
-                    session.status =
-                        script_syntax_error(error, last_line, line, session, streams, source_file);
+                    let syntax_line = if error == "maximum here-document count exceeded" {
+                        first_line
+                    } else {
+                        line
+                    };
+                    session.status = script_syntax_error(
+                        error,
+                        last_line,
+                        syntax_line,
+                        session,
+                        streams,
+                        source_file,
+                    );
                     return;
                 }
             }
@@ -1903,6 +1914,11 @@ fn script_syntax_error(
     streams: &mut Streams,
     source_file: Option<&OsStr>,
 ) -> i32 {
+    let line = if error == "maximum here-document count exceeded" {
+        line.saturating_sub(text.matches('\n').count())
+    } else {
+        line
+    };
     let array_operator = shell::array_operator_token(error);
     let unexpected_token = match error {
         shell::UNEXPECTED_LEFT_PAREN => Some("("),
@@ -1954,6 +1970,13 @@ fn script_syntax_error(
         } else {
             2
         };
+    }
+    if session.mode == RunMode::Script {
+        streams.diagnostic(format_args!(
+            "{}: line {line}: {error}",
+            shell_text::to_native(&session.state.invocation.name).to_string_lossy()
+        ));
+        return 2;
     }
     streams.error(format_args!(
         "{}: {error}",
@@ -6232,7 +6255,24 @@ fn execute_prepared(
                     streams.diagnostic(format_args!("{location}: `{source}'"));
                     return StageResult::Status(2);
                 }
-                streams.error(format_args!("eval: {error}"));
+                if error == crate::shell::INCOMPLETE_COMPOUND_COMMAND
+                    || error == "unexpected end of file"
+                {
+                    if let Some((name, line)) =
+                        session.diagnostic_location().filter(|(_, line)| *line > 0)
+                    {
+                        let native_name = shell_text::to_native(name);
+                        let name = native_name.to_string_lossy();
+                        streams.diagnostic(format_args!(
+                            "{name}: eval: line {}: syntax error: unexpected end of file",
+                            line + 2
+                        ));
+                    } else {
+                        streams.error(format_args!("eval: syntax error: unexpected end of file"));
+                    }
+                } else {
+                    streams.error(format_args!("eval: {error}"));
+                }
                 return StageResult::Status(2);
             }
         };

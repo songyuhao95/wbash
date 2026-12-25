@@ -121,6 +121,23 @@ fn report_getopts_runtime(
     }
 }
 
+fn report_builtin_runtime(
+    program: &str,
+    location: Option<(&OsStr, usize)>,
+    errors: &mut dyn Write,
+    message: std::fmt::Arguments<'_>,
+) {
+    if let Some((name, line)) = location.filter(|(_, line)| *line > 0) {
+        let _ = writeln!(
+            errors,
+            "{}: line {line}: {program}: {message}",
+            shell_text::to_native(name).to_string_lossy()
+        );
+    } else {
+        let _ = writeln!(errors, "{program}: {message}");
+    }
+}
+
 const SHOPT_OPTIONS: &[(&str, bool)] = &[
     ("autocd", false),
     ("cdable_vars", false),
@@ -2572,7 +2589,7 @@ impl ShellState {
                 )
             }
             "let" => self.let_arithmetic(arguments, location, errors)?,
-            "export" => self.export(arguments, output, errors),
+            "export" => self.export_with_location(arguments, output, errors, location),
             "readonly" => self.mark_readonly(arguments, output, &mut diagnostics),
             "unset" => self.unset(arguments, &mut diagnostics),
             "hash" => self.hash_builtin(arguments, output, errors),
@@ -5936,6 +5953,16 @@ impl ShellState {
         output: &mut dyn Write,
         errors: &mut dyn Write,
     ) -> i32 {
+        self.export_with_location(arguments, output, errors, None)
+    }
+
+    fn export_with_location(
+        &mut self,
+        arguments: &[OsString],
+        output: &mut dyn Write,
+        errors: &mut dyn Write,
+        location: Option<(&OsStr, usize)>,
+    ) -> i32 {
         let mut index = 0;
         let mut functions = false;
         let mut enabled = true;
@@ -5973,7 +6000,12 @@ impl ShellState {
             for operand in operands {
                 let name = operand.to_string_lossy();
                 if let Err(error) = self.set_function_export(&name, enabled) {
-                    let _ = writeln!(errors, "export: {name}: {error}");
+                    report_builtin_runtime(
+                        "export",
+                        location,
+                        errors,
+                        format_args!("{name}: {error}"),
+                    );
                     status = 1;
                 }
             }
@@ -5986,7 +6018,12 @@ impl ShellState {
             return self.print_exported(output, false, false);
         }
         if arguments.iter().any(|argument| argument == "-p") {
-            let _ = writeln!(errors, "export: -p must be used without operands");
+            report_builtin_runtime(
+                "export",
+                location,
+                errors,
+                format_args!("-p must be used without operands"),
+            );
             return 2;
         }
         let mut status = 0;
@@ -5997,7 +6034,12 @@ impl ShellState {
                     (name, Some(value), append)
                 });
             if !valid_variable_name(name) {
-                let _ = writeln!(errors, "export: not a valid identifier: {operand}");
+                report_builtin_runtime(
+                    "export",
+                    location,
+                    errors,
+                    format_args!("not a valid identifier: {operand}"),
+                );
                 status = 1;
                 continue;
             }
