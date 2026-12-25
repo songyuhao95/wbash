@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::io::{self, Write};
 
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,7 @@ impl Aliases {
         arguments: &[OsString],
         output: &mut dyn Write,
         errors: &mut dyn Write,
+        location: Option<(&OsStr, usize)>,
     ) -> i32 {
         let unalias = program == "unalias";
         let usage = if unalias {
@@ -86,7 +88,12 @@ impl Aliases {
             };
             let flag = if unalias { 'a' } else { 'p' };
             if let Some(invalid) = flags.chars().find(|character| *character != flag) {
-                let _ = writeln!(errors, "wbash: {program}: -{invalid}: invalid option");
+                write_alias_message(
+                    errors,
+                    location,
+                    program,
+                    format_args!("-{invalid}: invalid option"),
+                );
                 let _ = writeln!(errors, "{program}: usage: {usage}");
                 return 2;
             }
@@ -114,14 +121,24 @@ impl Aliases {
             let argument = argument.to_string_lossy();
             if unalias {
                 if !self.undefine(argument.as_ref()) {
-                    let _ = writeln!(errors, "wbash: unalias: {argument}: not found");
+                    write_alias_message(
+                        errors,
+                        location,
+                        "unalias",
+                        format_args!("{argument}: not found"),
+                    );
                     status = 1;
                 }
             } else if let Some((name, value)) = argument.split_once('=') {
                 if valid_alias_name(name) && !value.contains('\0') {
                     self.define(name, value.to_owned());
                 } else {
-                    let _ = writeln!(errors, "wbash: alias: `{name}': invalid alias name");
+                    write_alias_message(
+                        errors,
+                        location,
+                        "alias",
+                        format_args!("`{name}': invalid alias name"),
+                    );
                     status = 1;
                 }
             } else if let Some(value) = self.get(&argument) {
@@ -129,11 +146,33 @@ impl Aliases {
                     return 1;
                 }
             } else {
-                let _ = writeln!(errors, "wbash: alias: {argument}: not found");
+                write_alias_message(
+                    errors,
+                    location,
+                    "alias",
+                    format_args!("{argument}: not found"),
+                );
                 status = 1;
             }
         }
         status
+    }
+}
+
+fn write_alias_message(
+    errors: &mut dyn Write,
+    location: Option<(&OsStr, usize)>,
+    program: &str,
+    message: fmt::Arguments<'_>,
+) {
+    if let Some((name, line)) = location {
+        let _ = writeln!(
+            errors,
+            "{}: line {line}: {program}: {message}",
+            crate::shell_text::to_native(name).to_string_lossy()
+        );
+    } else {
+        let _ = writeln!(errors, "wbash: {program}: {message}");
     }
 }
 

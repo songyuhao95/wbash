@@ -7361,6 +7361,28 @@ fn test_diagnostics_in_scripts_use_builtin_names() {
 }
 
 #[test]
+fn alias_diagnostics_in_scripts_include_location() {
+    let directory = TestDirectory::new();
+    fs::write(
+        directory.path().join("aliases.sh"),
+        "alias -x\nunalias missing\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .arg("./aliases.sh")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        output.stderr,
+        b"./aliases.sh: line 1: alias: -x: invalid option\n\
+alias: usage: alias [-p] [name[=value] ... ]\n\
+./aliases.sh: line 2: unalias: missing: not found\n"
+    );
+}
+
+#[test]
 fn shell_identity_matches_windows_token_projection() {
     let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

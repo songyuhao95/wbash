@@ -661,7 +661,10 @@ impl Streams {
             };
             let location = matches!(
                 program,
-                "cd" | "set"
+                "alias"
+                    | "unalias"
+                    | "cd"
+                    | "set"
                     | "declare"
                     | "local"
                     | "typeset"
@@ -685,6 +688,22 @@ impl Streams {
                     | "popd"
                     | "history"
                     | "fc"
+                    | "hash"
+                    | "umask"
+                    | "enable"
+                    | "trap"
+                    | "source"
+                    | "."
+                    | "eval"
+                    | "command"
+                    | "exec"
+                    | "builtin"
+                    | "export"
+                    | "break"
+                    | "continue"
+                    | "shift"
+                    | "return"
+                    | "logout"
             )
             .then(|| {
                 session

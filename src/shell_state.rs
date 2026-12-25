@@ -2627,7 +2627,9 @@ impl ShellState {
             "set" => set(self, arguments, output, errors, location),
             "shift" => shift_positional(&mut self.invocation, arguments, errors),
             _ => {
-                let status = self.aliases.execute(program, arguments, output, errors);
+                let status = self
+                    .aliases
+                    .execute(program, arguments, output, errors, location);
                 self.refresh_alias_array();
                 status
             }

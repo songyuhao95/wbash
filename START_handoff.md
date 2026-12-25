@@ -16,7 +16,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 `posixpipe`/`time`、`intl`/UTF-8 字节语义、历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词、`getopts` 局部状态和 `unset` 变量优先级修复后的验收结果。
+本表记录 `posixpipe`/`time`、`intl`/UTF-8 字节语义、历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词、`getopts` 局部状态、`unset` 变量优先级和脚本内建诊断位置修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `6eca0828a3efafe3e0f53f36baf42d7ce5db88414225e2a2d717b5c480f472c3` |
+| 最后一次发布包 SHA-256 | `b1c19e5ee48c1a55ee673810ae584f9440e8a935d501b22edb8d14da3d9059e5` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -270,6 +270,7 @@ python .\scripts\centos-reference.py `
 
 - 2026-12-25，登记并通过 GNU `history` 组：脚本历史在直接执行 `history` 内建时预先记录当前命令，保持 `history -c` 抑制语义；here-document 历史项保留 Bash 所需的尾换行，普通历史项继续去除尾部空白；同时初始化非交互 Shell 的 `BASH_VERSION=4.4.20(1)-release`。新增官方 `history` 夹具、Windows 临时历史路径和 `/bin/sh -c` 入口适配。Windows release 串行测试 **446/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **882/883**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **68/68**；`fmt`、Clippy 均通过；包 SHA-256 为 `73dc51720865038c6de1ebf74476fadf9c9c0d09bfb9907d5239212fd4b8a4f2`。`fc -e` 完整编辑器语义和更广脚本诊断前缀继续保留。
 - 2026-12-25，登记并通过 GNU `comsub-posix` 组：修复 `$((...))` 与命令替换的歧义解析、跨行算术展开函数打印中的 `<<`/`>>` 保留，以及不完整 `if` 命令替换的 Bash 风格诊断行号和源码空格；新增对应 Windows 回归，夹具仅做 `/bin/cat` 路径适配。Windows release 串行测试 **449/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **886/887**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **72/72**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `6eca0828a3efafe3e0f53f36baf42d7ce5db88414225e2a2d717b5c480f472c3`。
+- 2026-12-25，统一 `alias`、`unalias` 及其他会话内建的脚本诊断位置：脚本调用时错误包含脚本名和行号，交互调用仍保持 `wbash:` 前缀；新增 `alias`/`unalias` 位置回归，未将尚未通过的 GNU `errors` 组登记入正式矩阵。最新 release 串行测试各套件合计 **453 通过 / 0 失败 / 1 忽略**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **886/887**，唯一失败仍为环境 ACL 限制 `acl-named`，所有 `upstream-run-*` **72/72** 通过；包 SHA-256 为 `b1c19e5ee48c1a55ee673810ae584f9440e8a935d501b22edb8d14da3d9059e5`。
 
 ## 9. 接手第一步
 
