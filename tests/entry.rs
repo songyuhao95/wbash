@@ -4764,6 +4764,37 @@ fn namerefs_preserve_array_element_targets_and_for_loop_targets() {
 }
 
 #[test]
+fn circular_nameref_assignment_stays_on_the_repeated_variable() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "typeset -n v=w; typeset -n w=x; typeset -n x=v; x=4; printf '%s\\n' \"$x\"",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"4\n");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("circular name reference"));
+}
+
+#[test]
+fn nameref_does_not_replace_existing_array() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "x=(the browns suck); y=(one two three); typeset -n x=y; printf '%s -- %s\\n' \"$x\" \"$?\"",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.stdout, b"the -- 1\n");
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("reference variable cannot be an array")
+    );
+}
+
+#[test]
 fn indexed_array_words_keep_quoted_shell_operators_as_literal_elements() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

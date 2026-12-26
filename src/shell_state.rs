@@ -1786,7 +1786,11 @@ impl ShellState {
 
     fn resolve_reference(&self, name: &str) -> String {
         let mut current = name.to_owned();
+        let mut seen = BTreeSet::new();
         for _ in 0..32 {
+            if !seen.insert(current.clone()) {
+                break;
+            }
             let binding_name = crate::shell::array_parameter(&current)
                 .map(|(name, _)| name)
                 .unwrap_or(current.as_str());
@@ -5634,6 +5638,15 @@ impl ShellState {
             }
             let scope = self.declaration_scope(false);
             if enabled {
+                if self.binding_at(scope, name).is_some_and(|binding| {
+                    binding.indexed.is_some() || binding.associative.is_some()
+                }) {
+                    diagnostics.report(format_args!(
+                        "{name}: reference variable cannot be an array"
+                    ));
+                    status = 1;
+                    continue;
+                }
                 let target = value.map(str::to_owned).or_else(|| {
                     self.binding_at(scope, name)
                         .and_then(|binding| binding.scalar.clone())
