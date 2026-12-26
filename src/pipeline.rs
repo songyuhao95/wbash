@@ -4874,10 +4874,18 @@ fn start(
                 } else {
                     session.line
                 };
-                session
+                if session
                     .state
-                    .define_function(name, body, redirects, first_line);
-                0
+                    .define_function(name.clone(), body, redirects, first_line)
+                {
+                    0
+                } else {
+                    session.runtime_diagnostic(
+                        &mut streams,
+                        &format_args!("{name}: readonly function"),
+                    );
+                    1
+                }
             }
             crate::shell::CompoundCommand::Coproc { name, source } => {
                 match session.start_coprocess(&name, &source, &streams) {
@@ -6482,7 +6490,14 @@ fn execute_prepared(
             session.runtime_diagnostic(&mut streams, &format!("{program}: {path}: restricted"));
             return StageResult::Status(1);
         }
-        return start_source(in_pipeline, source_prefix, arguments, session, &mut streams);
+        return start_source(
+            program.to_str().unwrap_or("source"),
+            in_pipeline,
+            source_prefix,
+            arguments,
+            session,
+            &mut streams,
+        );
     }
     if program == "exit" {
         let previous_status = session.status;
@@ -6518,13 +6533,25 @@ fn execute_prepared(
         return StageResult::Status(1);
     }
     if let Some(name @ ("break" | "continue")) = program.to_str() {
+        let location = if matches!(session.mode, RunMode::Script | RunMode::Worker) {
+            session
+                .diagnostic_location()
+                .filter(|(_, line)| *line > 0)
+                .map(|(source, line)| (source.to_owned(), line))
+        } else {
+            None
+        };
         let status = streams.utility(
             |arguments, _, _, errors| {
+                let location = location
+                    .as_ref()
+                    .map(|(source, line)| (source.as_os_str(), *line));
                 let (status, levels) = crate::shell_builtins::loop_control(
                     name,
                     arguments,
                     session.loop_depth,
                     errors,
+                    location,
                 );
                 if !in_pipeline {
                     session.abort_sequence |= levels.is_none();
@@ -6772,6 +6799,7 @@ fn shell_help(
 }
 
 fn start_source(
+    program: &str,
     in_pipeline: bool,
     assignments: Vec<Word>,
     arguments: &[OsString],
@@ -6809,9 +6837,9 @@ fn start_source(
     }
     let result = status.unwrap_or_else(|| {
         if in_pipeline {
-            spawn_source(arguments, session, streams)
+            spawn_source(program, arguments, session, streams)
         } else {
-            StageResult::Status(run_source(arguments, session, streams))
+            StageResult::Status(run_source(program, arguments, session, streams))
         }
     });
     if !session.state.posix {
@@ -6823,11 +6851,12 @@ fn start_source(
 }
 
 fn spawn_source(
+    program: &str,
     arguments: &[OsString],
     session: &mut Session<'_>,
     streams: &mut Streams,
 ) -> StageResult {
-    let program = OsStr::new("source");
+    let program = OsStr::new(program);
     let (executable, snapshot) = match std::env::current_exe()
         .and_then(|executable| Ok((executable, session.snapshot()?)))
     {
@@ -6869,24 +6898,40 @@ pub fn run_source_worker(
             .disabled_shopt
             .insert("expand_aliases".to_owned());
     }
-    let status = run_source(arguments, &mut session, &mut Streams::default());
+    let status = run_source("source", arguments, &mut session, &mut Streams::default());
     session.finish(status)
 }
 
-fn run_source(arguments: &[OsString], session: &mut Session<'_>, streams: &mut Streams) -> i32 {
+fn run_source(
+    program: &str,
+    arguments: &[OsString],
+    session: &mut Session<'_>,
+    streams: &mut Streams,
+) -> i32 {
     let arguments = match arguments {
         [marker, more @ ..] if marker == "--" => more,
         [option, ..] if option != "-" && option.as_encoded_bytes().starts_with(b"-") => {
-            streams.error(format_args!(
-                "source: {}: invalid option",
-                option.to_string_lossy()
-            ));
+            session.runtime_diagnostic(
+                streams,
+                &format_args!("{program}: {}: invalid option", option.to_string_lossy()),
+            );
+            session.runtime_diagnostic(
+                streams,
+                &format_args!("{program}: usage: {program} filename [arguments]"),
+            );
             return 2;
         }
         _ => arguments,
     };
     let Some(filename) = arguments.first() else {
-        streams.error(format_args!("source: filename argument required"));
+        session.runtime_diagnostic(
+            streams,
+            &format_args!("{program}: filename argument required"),
+        );
+        session.runtime_diagnostic(
+            streams,
+            &format_args!("{program}: usage: {program} filename [arguments]"),
+        );
         return 2;
     };
     let path = resolve_source_path(filename, session);
@@ -6908,7 +6953,7 @@ fn run_source(arguments: &[OsString], session: &mut Session<'_>, streams: &mut S
                 ));
             } else {
                 streams.error(format_args!(
-                    "source: {}: {message}",
+                    "{program}: {}: {message}",
                     filename.to_string_lossy()
                 ));
             }

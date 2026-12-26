@@ -428,6 +428,7 @@ pub(crate) fn write_function_body(output: &mut dyn Write, body: &str) -> io::Res
                     let function = ShellFunction {
                         body: body.clone(),
                         redirects: redirects.clone(),
+                        readonly: false,
                     };
                     let mut printed = Vec::new();
                     crate::shell_state::write_function_definition(name, &function, &mut printed)?;

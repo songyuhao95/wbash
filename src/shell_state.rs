@@ -94,7 +94,7 @@ fn report_getopts(
     errors: &mut dyn Write,
     message: std::fmt::Arguments<'_>,
 ) {
-    if let Some((name, line)) = location {
+    if let Some((name, line)) = location.filter(|(_, line)| *line > 0) {
         let _ = writeln!(
             errors,
             "{}: line {line}: getopts: {message}",
@@ -652,6 +652,8 @@ pub(crate) struct CallFrame {
 pub(crate) struct ShellFunction {
     pub(crate) body: String,
     pub(crate) redirects: String,
+    #[serde(default)]
+    pub(crate) readonly: bool,
 }
 
 impl ShellFunction {
@@ -1643,8 +1645,14 @@ impl ShellState {
                 .to_str()
                 .and_then(|value| crate::shell::parse_exported_function(name, value))
             {
-                self.functions
-                    .insert(name.to_owned(), ShellFunction { body, redirects });
+                self.functions.insert(
+                    name.to_owned(),
+                    ShellFunction {
+                        body,
+                        redirects,
+                        readonly: false,
+                    },
+                );
                 self.exported_functions.insert(name.to_owned());
             } else {
                 unsafe { std::env::remove_var(&key) };
@@ -1681,13 +1689,27 @@ impl ShellState {
         body: String,
         redirects: String,
         line: usize,
-    ) {
+    ) -> bool {
+        if self
+            .functions
+            .get(&name)
+            .is_some_and(|function| function.readonly)
+        {
+            return false;
+        }
         self.function_lines.insert(name.clone(), line);
-        self.functions
-            .insert(name.clone(), ShellFunction { body, redirects });
+        self.functions.insert(
+            name.clone(),
+            ShellFunction {
+                body,
+                redirects,
+                readonly: false,
+            },
+        );
         if self.exported_functions.contains(&name) {
             self.sync_function_environment(&name);
         }
+        true
     }
 
     pub(crate) fn initialize_directory_variables(&mut self) {
@@ -2741,7 +2763,7 @@ impl ShellState {
             "export" => self.export_with_location(arguments, output, errors, location),
             "readonly" => self.mark_readonly(arguments, output, &mut diagnostics),
             "unset" => self.unset(arguments, &mut diagnostics),
-            "hash" => self.hash_builtin(arguments, output, errors),
+            "hash" => self.hash_builtin(arguments, output, errors, location),
             "getopts" => self.getopts(arguments, location, errors),
             "printf" => self.printf_builtin(arguments, input, output, errors, location),
             "history" => {
@@ -2801,7 +2823,10 @@ impl ShellState {
             "wait" => self.wait(arguments, output, errors, location),
             "disown" => self.disown(arguments, output, errors, location),
             "set" => set(self, arguments, output, errors, location),
-            "shift" => shift_positional(&mut self.invocation, arguments, errors),
+            "shift" => {
+                let verbose = self.shopt_enabled("shift_verbose");
+                shift_positional(&mut self.invocation, arguments, errors, verbose, location)
+            }
             _ => {
                 let status = self
                     .aliases
@@ -3293,6 +3318,7 @@ impl ShellState {
         arguments: &[OsString],
         output: &mut dyn Write,
         errors: &mut dyn Write,
+        location: Option<(&OsStr, usize)>,
     ) -> i32 {
         let mut expunge = false;
         let mut delete = false;
@@ -3335,8 +3361,12 @@ impl ShellState {
                                     value.clone()
                                 }
                                 None => {
-                                    let _ =
-                                        writeln!(errors, "hash: -p: option requires an argument");
+                                    report_builtin_runtime(
+                                        "hash",
+                                        location,
+                                        errors,
+                                        format_args!("-p: option requires an argument"),
+                                    );
                                     return 2;
                                 }
                             }
@@ -3347,6 +3377,12 @@ impl ShellState {
                         flag_index = bytes.len();
                     }
                     _ => {
+                        report_builtin_runtime(
+                            "hash",
+                            location,
+                            errors,
+                            format_args!("-{}: invalid option", char::from(flag)),
+                        );
                         let _ = writeln!(
                             errors,
                             "hash: usage: hash [-lr] [-p pathname] [-dt] [name ...]"
@@ -3362,7 +3398,12 @@ impl ShellState {
             return 0;
         }
         if list_targets && operands.is_empty() {
-            let _ = writeln!(errors, "hash: -t: option requires an argument");
+            report_builtin_runtime(
+                "hash",
+                location,
+                errors,
+                format_args!("-t: option requires an argument"),
+            );
             return 2;
         }
         if operands.is_empty() {
@@ -3390,8 +3431,23 @@ impl ShellState {
                 continue;
             }
             if let Some(path) = &pathname {
+                if !self.set_option_enabled("hashall") {
+                    report_builtin_runtime(
+                        "hash",
+                        location,
+                        errors,
+                        format_args!("hashing disabled"),
+                    );
+                    status = 1;
+                    continue;
+                }
                 if crate::files::windows_path(OsStr::new(path)).is_dir() {
-                    let _ = writeln!(errors, "hash: {path}: Is a directory");
+                    report_builtin_runtime(
+                        "hash",
+                        location,
+                        errors,
+                        format_args!("{path}: Is a directory"),
+                    );
                     status = 1;
                     continue;
                 }
@@ -3403,14 +3459,24 @@ impl ShellState {
                 if self.commands.remove(&name) {
                     self.refresh_command_array();
                 } else {
-                    let _ = writeln!(errors, "hash: {name}: not found");
+                    report_builtin_runtime(
+                        "hash",
+                        location,
+                        errors,
+                        format_args!("{name}: not found"),
+                    );
                     status = 1;
                 }
                 continue;
             }
             if list_targets {
                 let Some(path) = self.commands.search(&name) else {
-                    let _ = writeln!(errors, "hash: {name}: not found");
+                    report_builtin_runtime(
+                        "hash",
+                        location,
+                        errors,
+                        format_args!("{name}: not found"),
+                    );
                     status = 1;
                     continue;
                 };
@@ -3437,7 +3503,12 @@ impl ShellState {
                     self.refresh_command_array();
                 }
                 Err(_) => {
-                    let _ = writeln!(errors, "hash: {name}: not found");
+                    report_builtin_runtime(
+                        "hash",
+                        location,
+                        errors,
+                        format_args!("{name}: not found"),
+                    );
                     status = 1;
                 }
             }
@@ -5098,6 +5169,18 @@ impl ShellState {
         location: Option<(&OsStr, usize)>,
         errors: &mut dyn Write,
     ) -> Result<i32, UnboundParameter> {
+        if arguments.is_empty() {
+            if let Some((name, line)) = location {
+                let _ = writeln!(
+                    errors,
+                    "{}: line {line}: let: expression expected",
+                    shell_text::to_native(name).to_string_lossy()
+                );
+            } else {
+                let _ = writeln!(errors, "let: expression expected");
+            }
+            return Ok(1);
+        }
         let mut result = 0;
         let prefix = location
             .map(|(name, line)| {
@@ -5163,7 +5246,11 @@ impl ShellState {
         ) = match DeclarationOptions::parse(arguments) {
             Ok(options) => options,
             Err(option) => {
-                diagnostics.report(format_args!("unsupported option {option}"));
+                diagnostics.report(format_args!("{option}: invalid option"));
+                let _ = writeln!(
+                    diagnostics.errors,
+                    "declare: usage: declare [-aAfFgilnrtux] [-p] [name[=value] ...]"
+                );
                 return 2;
             }
         };
@@ -5217,6 +5304,51 @@ impl ShellState {
             }
         }
         if function || function_names {
+            if function
+                && operands.iter().any(|operand| {
+                    crate::shell::scalar_assignment(&operand.to_string_lossy()).is_some()
+                })
+            {
+                diagnostics.report(format_args!("cannot use `-f' to make functions"));
+                return 1;
+            }
+            if (readonly || remove_readonly) && !print {
+                let mut status = 0;
+                if operands.is_empty() && function_names {
+                    let mut names = self.functions.keys().cloned().collect::<Vec<_>>();
+                    names.sort();
+                    for name in names {
+                        let is_readonly = self
+                            .functions
+                            .get(&name)
+                            .is_some_and(|function| function.readonly);
+                        if readonly == is_readonly {
+                            let flags = if is_readonly { "-fr" } else { "-f" };
+                            let _ = writeln!(output, "declare {flags} {name}");
+                        }
+                    }
+                    return 0;
+                }
+                for operand in operands {
+                    let name = operand.to_string_lossy();
+                    let Some(function_definition) = self.functions.get_mut(name.as_ref()) else {
+                        diagnostics.report(format_args!("{name}: not found"));
+                        status = 1;
+                        continue;
+                    };
+                    if remove_readonly {
+                        if function_definition.readonly {
+                            diagnostics.report(format_args!("{name}: readonly function"));
+                            status = 1;
+                        }
+                    } else if readonly {
+                        function_definition.readonly = true;
+                    }
+                }
+                if !function_names {
+                    return status;
+                }
+            }
             if function_trace && !print && !operands.is_empty() {
                 let mut status = 0;
                 for operand in operands {
@@ -6305,11 +6437,65 @@ impl ShellState {
         if arguments.is_empty() || arguments == ["-p"] {
             return self.print_readonly(output);
         }
-        let (indexed, associative, operands) = match arguments.first() {
-            Some(option) if option == "-a" => (true, false, &arguments[1..]),
-            Some(option) if option == "-A" => (false, true, &arguments[1..]),
-            _ => (false, false, arguments),
-        };
+        let mut indexed = false;
+        let mut associative = false;
+        let mut function = false;
+        let mut index = 0;
+        while let Some(option) = arguments.get(index).and_then(|argument| argument.to_str()) {
+            if option == "--" {
+                index += 1;
+                break;
+            }
+            let Some(flags) = option.strip_prefix('-').filter(|flags| !flags.is_empty()) else {
+                break;
+            };
+            for flag in flags.chars() {
+                match flag {
+                    'a' => indexed = true,
+                    'A' => associative = true,
+                    'f' => function = true,
+                    'n' => {}
+                    'p' if flags == "p" && index == 0 => return self.print_readonly(output),
+                    _ => {
+                        diagnostics.report(format_args!("-{flag}: invalid option"));
+                        let _ = writeln!(
+                            diagnostics.errors,
+                            "readonly: usage: readonly [-aAf] [name[=value] ...] or readonly -p"
+                        );
+                        return 2;
+                    }
+                }
+            }
+            index += 1;
+        }
+        let operands = &arguments[index..];
+        if function {
+            if indexed || associative {
+                diagnostics.report(format_args!("cannot combine -f with -a or -A"));
+                return 2;
+            }
+            if operands.is_empty() {
+                for name in self.functions.keys().filter(|name| {
+                    self.functions
+                        .get(*name)
+                        .is_some_and(|function| function.readonly)
+                }) {
+                    let _ = writeln!(output, "declare -fr {name}");
+                }
+                return 0;
+            }
+            let mut status = 0;
+            for operand in operands {
+                let name = operand.to_string_lossy();
+                if let Some(function) = self.functions.get_mut(name.as_ref()) {
+                    function.readonly = true;
+                } else {
+                    diagnostics.report(format_args!("{name}: not a function"));
+                    status = 1;
+                }
+            }
+            return status;
+        }
         if indexed && operands.is_empty() {
             return self.print_readonly_arrays(output, self.posix);
         }
@@ -6358,15 +6544,45 @@ impl ShellState {
         let arguments = arguments
             .strip_prefix(&[OsString::from("--")])
             .unwrap_or(arguments);
-        let (function_mode, variable_mode, nameref_mode, arguments) = match arguments {
-            [option, rest @ ..] if option == "-f" => (true, false, false, rest),
-            [option, rest @ ..] if option == "-v" => (false, true, false, rest),
-            [option, rest @ ..] if option == "-n" => (false, true, true, rest),
-            _ => (false, false, false, arguments),
-        };
-        let arguments = arguments
-            .strip_prefix(&[OsString::from("--")])
-            .unwrap_or(arguments);
+        let mut function_mode = false;
+        let mut variable_mode = false;
+        let mut nameref_mode = false;
+        let mut index = 0;
+        while let Some(option) = arguments.get(index).and_then(|argument| argument.to_str()) {
+            if option == "--" {
+                index += 1;
+                break;
+            }
+            let Some(flags) = option.strip_prefix('-').filter(|flags| !flags.is_empty()) else {
+                break;
+            };
+            for flag in flags.chars() {
+                match flag {
+                    'f' => function_mode = true,
+                    'v' => variable_mode = true,
+                    'n' => {
+                        variable_mode = true;
+                        nameref_mode = true;
+                    }
+                    _ => {
+                        diagnostics.report(format_args!("-{flag}: invalid option"));
+                        let _ = writeln!(
+                            diagnostics.errors,
+                            "unset: usage: unset [-f] [-v] [-n] [name ...]"
+                        );
+                        return 2;
+                    }
+                }
+            }
+            index += 1;
+        }
+        if function_mode && variable_mode {
+            diagnostics.report(format_args!(
+                "cannot simultaneously unset a function and a variable"
+            ));
+            return 2;
+        }
+        let arguments = &arguments[index..];
         let mut status = 0;
         for argument in arguments {
             let raw = argument.to_string_lossy();
@@ -6384,10 +6600,19 @@ impl ShellState {
                 continue;
             }
             if function_mode {
-                self.functions.remove(name.as_str());
-                self.function_lines.remove(name.as_str());
-                if self.exported_functions.remove(name.as_str()) {
-                    self.sync_function_environment(&name);
+                if self
+                    .functions
+                    .get(name.as_str())
+                    .is_some_and(|function| function.readonly)
+                {
+                    diagnostics.report(format_args!("{name}: cannot unset: readonly function"));
+                    status = 1;
+                } else {
+                    self.functions.remove(name.as_str());
+                    self.function_lines.remove(name.as_str());
+                    if self.exported_functions.remove(name.as_str()) {
+                        self.sync_function_environment(&name);
+                    }
                 }
             } else if let Some((array_name, index)) = crate::shell::array_parameter(&name) {
                 if self.check_writable(array_name).is_err() {
@@ -7006,29 +7231,48 @@ fn shift_positional(
     invocation: &mut Invocation,
     arguments: &[OsString],
     errors: &mut dyn Write,
+    verbose: bool,
+    location: Option<(&OsStr, usize)>,
 ) -> i32 {
+    let prefix = location
+        .filter(|(_, line)| *line > 0)
+        .map(|(source, line)| {
+            format!(
+                "{}: line {line}: ",
+                shell_text::to_native(source).to_string_lossy()
+            )
+        })
+        .unwrap_or_default();
     let amount = match arguments {
         [] => 1,
-        [amount] => match amount
-            .to_str()
-            .and_then(|value| value.parse::<usize>().ok())
-        {
-            Some(amount) => amount,
+        [amount] => match amount.to_str().and_then(|value| value.parse::<i64>().ok()) {
+            Some(amount) if amount >= 0 => amount as usize,
+            Some(_) => {
+                let _ = writeln!(
+                    errors,
+                    "{prefix}shift: {}: shift count out of range",
+                    arguments[0].to_string_lossy()
+                );
+                return 1;
+            }
             None => {
                 let _ = writeln!(
                     errors,
-                    "shift: {}: numeric argument required",
+                    "{prefix}shift: {}: numeric argument required",
                     arguments[0].to_string_lossy()
                 );
                 return 2;
             }
         },
         _ => {
-            let _ = writeln!(errors, "shift: too many arguments");
+            let _ = writeln!(errors, "{prefix}shift: too many arguments");
             return 2;
         }
     };
     if amount > invocation.arguments.len() {
+        if verbose {
+            let _ = writeln!(errors, "{prefix}shift: {amount}: shift count out of range");
+        }
         return 1;
     }
     invocation.arguments.drain(..amount);

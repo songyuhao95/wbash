@@ -16,12 +16,12 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 `posixpipe`/`time`、`intl`/UTF-8 字节语义、历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词、`getopts` 局部状态、`unset` 变量优先级、脚本内建诊断位置、nameref 目标声明/数组保护与间接默认展开、`set -n`、`set -T/+T`、source 调用帧、`BASH_SUBSHELL`、`execfail` 和参数模式替换性能优化修复后的验收结果。
+本表记录 `posixpipe`/`time`、`intl`/UTF-8 字节语义、历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词、`getopts` 局部状态、`unset` 变量优先级、只读函数、`umask`/`enable`、`hash`/`shift`/`source` 诊断、脚本内建诊断位置、nameref 目标声明/数组保护与间接默认展开、`set -n`、`set -T/+T`、source 调用帧、`BASH_SUBSHELL`、`execfail` 和参数模式替换性能优化修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **472 通过 / 0 失败**，1 项测试忽略 |
+| Windows x64 release 串行测试 | **474 通过 / 0 失败**，1 项测试忽略 |
 | 固定 CentOS 全量差分矩阵 | **888 / 889 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **74 组已登记，全部通过，剩余 5 组** |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `d03c5c86d0e4cf712dfb7287fe1a3b75d95f3d64c7d3585503e2f8325229eeae` |
+| 最后一次发布包 SHA-256 | `e4b6fa11217ecf4f6e07dee968dd30cf0695da48128d15d2563f10fdccab16b9` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -54,6 +54,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 - 本批修正 `readonly ref` 的 nameref 语义：只读属性落到引用目标，写目标时报告 Bash 风格的 `readonly variable`，同时保留 `for` 循环修改引用目标名称的既有行为；新增 `readonly_nameref_protects_the_target` 回归。临时 `nameref` 官方组试跑仍因动态下标、复杂属性传播、循环引用诊断和 `mapfile`/`read` 目标差异未登记。完整 Windows release 串行测试 **471/0/1**，发布入口 **133/133**，`cargo fmt --check`、Clippy `-D warnings` 均通过；固定 CentOS 全量矩阵 **888/889**，唯一失败仍为环境 ACL 限制 `acl-named`，正式 `upstream-run-*` **74/74** 通过；最新包 SHA-256 为 `3656fc55670e212709327f68d0436bee57197302fb33e63ed1149adc95d7dfd5`。
 - 本批修复 `read -a` 与 `mapfile` 对 nameref 数组元素目标的 Bash 兼容诊断：先解析最终引用目标，拒绝 `values[0]` 这类数组元素作为整体数组名，并统一使用反引号诊断；新增 `read_and_mapfile_reject_nameref_array_element_targets` 回归。完整 Windows release 串行测试 **472/0/1**，发布入口 **133/133**，`cargo fmt --check`、Clippy `-D warnings` 均通过；固定 CentOS 全量矩阵 **888/889**，唯一失败仍为环境 ACL 限制 `acl-named`，正式 `upstream-run-*` **74/74** 通过；最新包 SHA-256 为 `d03c5c86d0e4cf712dfb7287fe1a3b75d95f3d64c7d3585503e2f8325229eeae`。GNU 官方 `nameref` 组仍未登记，剩余差异集中在循环引用、动态下标、复杂属性传播、readonly 诊断及 `coproc` 长尾语义。
+- 本批深化内建错误兼容：只读函数持久化并禁止重定义/`unset -f`，补齐 `declare -fr`/`readonly -f` 查询；`unset` 支持函数/变量模式组合及变量优先级；`hash`、`shift`、`break`/`continue`、`source`/`.`、`declare`、`let`、`enable`、`umask` 等错误路径统一 Bash 风格诊断，且命令字符串不错误附加 `line 0`。`source` 与 `.` 现在使用正确的命令名、usage 和脚本位置；新增只读函数、错误选项和循环控制回归。完整 Windows release 串行测试 **474/0/1**，发布入口 **133/133**，`cargo fmt --check`、Clippy `-D warnings` 均通过；固定 CentOS 全量矩阵 **888/889**，唯一失败仍为环境 ACL 限制 `acl-named`，所有正式 `upstream-run-*` **74/74** 通过；最新包 SHA-256 为 `e4b6fa11217ecf4f6e07dee968dd30cf0695da48128d15d2563f10fdccab16b9`。GNU `errors` 仍未登记，官方单组差异主要集中在完整命令诊断格式、历史展开、信号/作业长尾和 Windows/Unix 路径语义。
 
 ## 3. 环境与安全边界
 
@@ -135,7 +136,7 @@ python .\scripts\centos-reference.py `
 ```
 
 - 结果解析：`target\centos-reference-run\report.json`，键为用例名，含两侧状态、stdout/stderr/base64 与文件断言。`upstream-run-*` 即 GNU 组。
-- 当前基线为 **887** 项中通过 **886** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。`upstream-run-redir` 的 CentOS 参考客体保留官方 `redir10` 进程替换差异和失败后遗留输出文件，Windows 侧必须无差异；比较器只对该已知客体状态做定点兼容。
+- 当前基线为 **889** 项中通过 **888** 项，唯一失败为 `acl-named`。矩阵因该环境失败通常返回 1，须确认失败集合只有该项且 `upstream-run-*` 全部通过。`upstream-run-redir` 的 CentOS 参考客体保留官方 `redir10` 进程替换差异和失败后遗留输出文件，Windows 侧必须无差异；比较器只对该已知客体状态做定点兼容。
 - GNU 归档固定 SHA-256 由两个脚本校验；`WBASH_GUEST_TIMEOUT`（秒，默认 180）可调大慢机超时；比较阶段临时清理失败不影响结论。
 - 矩阵必须使用**最新源码重建的发布包**运行，否则测到旧二进制。
 - 试跑单个 GNU 组时，从 `bash-4.4.tar.gz` 解出完整 `tests/` 到临时目录，设 `THIS_SH`、`BASH_TSTOUT`、`TMPDIR`、`TEMP/TMP`，按组设置 `BASH_ENV` helper；`scripts/centos-reference.py::upstream_bash_tests` 是正式夹具与 helper 的唯一权威来源。临时试跑脚本和辅助文件留在构建目录。

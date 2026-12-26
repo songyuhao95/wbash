@@ -5320,6 +5320,48 @@ fn declare_readonly_marks_and_prints_scalar_variables() {
 }
 
 #[test]
+fn readonly_functions_reject_redefinition_and_unset() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "func() { printf 'old\\n'; }; readonly -f func; declare -Fr; func() { printf 'new\\n'; }; unset -f func; printf 'status:%s\\n' \"$?\"",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"declare -fr func\nstatus:1\n");
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("func: readonly function"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn builtin_error_options_and_verbose_shift_match_bash() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "let; hash -v; set +o hashall; hash -p C:/none foo; set -- a b; shopt -s shift_verbose; shift 5; shift -2",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let errors = String::from_utf8_lossy(&result.stderr);
+    assert!(errors.contains("let: expression expected"), "{errors}");
+    assert!(errors.contains("hash: -v: invalid option"), "{errors}");
+    assert!(errors.contains("hash: hashing disabled"), "{errors}");
+    assert!(
+        errors.contains("shift: 5: shift count out of range"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("shift: -2: shift count out of range"),
+        "{errors}"
+    );
+}
+
+#[test]
 fn declare_without_attributes_assigns_scalars_and_indexed_elements() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

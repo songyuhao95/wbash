@@ -81,11 +81,20 @@ pub fn loop_control(
     arguments: &[OsString],
     depth: usize,
     errors: &mut dyn Write,
+    location: Option<(&OsStr, usize)>,
 ) -> (i32, Option<usize>) {
+    let prefix = location
+        .map(|(source, line)| {
+            format!(
+                "{}: line {line}: ",
+                crate::shell_text::to_native(source).to_string_lossy()
+            )
+        })
+        .unwrap_or_default();
     if depth == 0 {
         let _ = writeln!(
             errors,
-            "{name}: only meaningful in a `for', `while', or `until' loop"
+            "{prefix}{name}: only meaningful in a `for', `while', or `until' loop"
         );
         return (0, Some(0));
     }
@@ -99,19 +108,19 @@ pub fn loop_control(
     let Some(levels) = parse_shell_integer(count) else {
         let _ = writeln!(
             errors,
-            "{name}: {}: numeric argument required",
+            "{prefix}{name}: {}: numeric argument required",
             count.to_string_lossy()
         );
         return (128, None);
     };
     if !rest.is_empty() {
-        let _ = writeln!(errors, "{name}: too many arguments");
+        let _ = writeln!(errors, "{prefix}{name}: too many arguments");
         return (1, None);
     }
     if levels < 1 {
         let _ = writeln!(
             errors,
-            "{name}: {}: loop count out of range",
+            "{prefix}{name}: {}: loop count out of range",
             count.to_string_lossy()
         );
         return (1, Some(depth));
