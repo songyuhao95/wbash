@@ -4779,6 +4779,24 @@ fn namerefs_preserve_array_element_targets_and_for_loop_targets() {
 }
 
 #[test]
+fn read_and_mapfile_reject_nameref_array_element_targets() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "values=(); declare -n ref='values[0]'; mapfile ref <<< 'one'; read -a ref <<< 'two three'; declare -p values",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"declare -a values=()\n");
+    assert_eq!(
+        result.stderr,
+        b"mapfile: `values[0]': not a valid identifier\nread: `values[0]': not a valid identifier\n"
+    );
+}
+
+#[test]
 fn circular_nameref_assignment_stays_on_the_repeated_variable() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

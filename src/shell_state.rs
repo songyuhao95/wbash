@@ -1812,6 +1812,10 @@ impl ShellState {
         current
     }
 
+    pub(crate) fn resolved_reference_name(&self, name: &str) -> String {
+        self.resolve_reference(name)
+    }
+
     fn brand_random(&self) -> i32 {
         let mut seed = self.random_seed.get();
         if seed == 0 {
@@ -2262,13 +2266,17 @@ impl ShellState {
         name: &str,
         mut values: BTreeMap<usize, String>,
     ) -> io::Result<()> {
-        let scope = self.variable_scope(name);
-        self.check_writable_at(scope, name)
+        let name = self.resolve_reference(name);
+        if crate::shell::array_parameter(&name).is_some() {
+            return Err(io::Error::other(format!("{name}: not a valid identifier")));
+        }
+        let scope = self.variable_scope(&name);
+        self.check_writable_at(scope, &name)
             .map_err(io::Error::other)?;
         for value in values.values_mut() {
-            *value = self.assignment_value(scope, name, value)?;
+            *value = self.assignment_value(scope, &name, value)?;
         }
-        self.replace_indexed_array(scope, name, values);
+        self.replace_indexed_array(scope, &name, values);
         Ok(())
     }
 
@@ -4224,16 +4232,17 @@ impl ShellState {
         }
 
         if array {
-            let Some(name) = names.first().and_then(|name| name.to_str()) else {
+            let Some(raw_name) = names.first().and_then(|name| name.to_str()) else {
                 let _ = writeln!(errors, "read: -a: invalid array name");
                 return 2;
             };
-            if !valid_variable_name(name) {
-                let _ = writeln!(errors, "read: {name}: not a valid identifier");
+            let name = self.resolve_reference(raw_name);
+            if !valid_variable_name(&name) {
+                let _ = writeln!(errors, "read: `{name}': not a valid identifier");
                 return 2;
             }
             let values = fields.into_iter().enumerate().collect();
-            return match self.assign_array(name, values) {
+            return match self.assign_array(&name, values) {
                 Ok(()) => 0,
                 Err(error) => {
                     let _ = writeln!(errors, "read: {error}");

@@ -5965,10 +5965,11 @@ fn run_mapfile(
         ));
         return StageResult::Status(1);
     }
-    let name = operand
+    let raw_name = operand
         .as_ref()
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_else(|| "MAPFILE".to_owned());
+    let name = session.state.resolved_reference_name(&raw_name);
     if name.is_empty() {
         streams.diagnostic(format_args!("{program}: empty array variable name"));
         return StageResult::Status(2);
