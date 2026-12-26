@@ -21,7 +21,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **466 通过 / 0 失败**，1 项测试忽略 |
+| Windows x64 release 串行测试 | **467 通过 / 0 失败**，1 项测试忽略 |
 | 固定 CentOS 全量差分矩阵 | **888 / 889 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **74 组已登记，全部通过，剩余 5 组** |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `430eb8659c3440c0b3d0e20157a49c8350e83a20ef9ba6b54764bfd32b307c4e` |
+| 最后一次发布包 SHA-256 | `e69ab33d50c74ac7701430bcd967df990b02b44a2ecc3aa4d952a2026d417155` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -48,6 +48,8 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 - 本批将 `source` 纳入统一调用帧，补充嵌套 source 的 `FUNCNAME`、`BASH_SOURCE`、`BASH_LINENO` 动态数组上下文；`set -T/+T` 现在切换既有 `functrace` 选项，并新增短选项回归。针对 `dbg-support` 的官方单组试跑仍暴露 DEBUG/RETURN 触发时机、行号和 `BASH_ARGV/BASH_ARGC` 长尾差异，因此未登记该组，也未修改官方断言。完整 Windows release 串行测试 **458/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，所有正式 `upstream-run-*` **73/73**；发布包 SHA-256 为 `148707c0e6b06ceaade6301ef2bc873913699b66a518fc82fc5c8ddab4e02d11`。剩余 GNU 组仍为 `dbg-support`、`dbg-support2`、`errors`、`execscript`、`nameref`、`new-exp`。
 - 本批补齐 Bash 参数转换共享能力：`${var@E}` 反斜杠转义、`${var@a}` 属性、数组与位置参数的 `@Q/@E/@A` 转换，以及 `${!prefix@}`/`${!prefix*}` 前缀变量名枚举；新增 Windows 回归覆盖转义、只读属性、数组声明和 Unicode-safe 变量名展开。完整 Windows release 串行测试 **465/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 均通过；固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，所有正式 `upstream-run-*` **73/73**；最新包 SHA-256 为 `e90ab928e67ccb84b7889aa5d42ce3c6a81b2f769e5131a8cbdd04a7f8b3d819`。GNU `new-exp` 官方组仍因平台路径、历史/模式替换和临时路径等非本批差异未登记，正式通过组仍为 **73/79**。
 - 本批完成 GNU `dbg-support2` 组的 DEBUG trap 返回码语义：DEBUG 处理器返回 `2` 时跳过当前命令，并覆盖被追踪函数入口的清理与状态恢复；新增 Windows 回归。Windows release 串行测试 **466/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 均通过；固定 CentOS 矩阵 **888/889**，唯一失败仍为环境 ACL 限制 `acl-named`，所有正式 `upstream-run-*` **74/74**；最新包 SHA-256 为 `430eb8659c3440c0b3d0e20157a49c8350e83a20ef9ba6b54764bfd32b307c4e`。`dbg-support` 仍因 DEBUG/RETURN 触发时机、行号和调用帧长尾差异未登记，正式通过组为 **74/79**。
+
+- 本批补齐函数和 `source` 返回前的 `RETURN` trap 调度：处理器在返回前运行，恢复原命令状态与 `return` 请求，并新增函数/源码双路径回归。Windows release 串行测试 **467/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 均通过；固定 CentOS 矩阵 **888/889**，唯一失败仍为环境 ACL 权限限制 `acl-named`，所有正式 `upstream-run-*` **74/74**；最新包 SHA-256 为 `e69ab33d50c74ac7701430bcd967df990b02b44a2ecc3aa4d952a2026d417155`。`dbg-support`、`nameref`、`errors`、`execscript`、`new-exp` 仍未登记为通过，正式通过组为 **74/79**。
 
 ## 3. 环境与安全边界
 

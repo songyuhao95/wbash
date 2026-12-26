@@ -3419,6 +3419,35 @@ impl<'a> Session<'a> {
         self.status == 2
     }
 
+    fn run_return_trap(&mut self, inherited: Option<&Streams>) {
+        let Some(action) = self.state.traps.get("RETURN").cloned() else {
+            return;
+        };
+        if action.is_empty() {
+            return;
+        }
+        let streams = inherited
+            .map(Streams::try_clone)
+            .transpose()
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let previous_status = self.status;
+        let previous_return = self.return_requested;
+        let pipeline_status = self.state.save_pipeline_status();
+        shell::set_parser_posix(self.state.posix);
+        if let Ok(commands) =
+            shell::script_commands_with_extglob(&action, self.state.shopt_enabled("extglob"))
+        {
+            run_sequence_at(commands, self, Some(&streams), None);
+        }
+        self.state.pop_temporary_assignment(pipeline_status);
+        if !self.exit_requested {
+            self.status = previous_status;
+            self.return_requested = previous_return;
+        }
+    }
+
     fn dispatch_signals(&mut self, inherited: Option<&Streams>) {
         self.state
             .pending_signals
@@ -6426,6 +6455,7 @@ fn execute_prepared(
             });
         }
         let status = session.status;
+        session.run_return_trap(Some(&streams));
         session.return_requested = false;
         session.function_depth -= 1;
         session.state.leave_named_function();
@@ -6921,6 +6951,7 @@ fn run_source(arguments: &[OsString], session: &mut Session<'_>, streams: &mut S
         Some(filename),
     );
     let status = session.status;
+    session.run_return_trap(Some(streams));
     session.line = previous_line;
     session.source_file = previous_source_file;
     session.return_requested = previous_return_requested;

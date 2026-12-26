@@ -7152,6 +7152,30 @@ fn debug_trap_return_two_skips_the_current_command() {
 }
 
 #[test]
+fn return_trap_runs_before_function_and_source_return() {
+    let directory = TestDirectory::new();
+    fs::write(
+        directory.path().join("return-source.sh"),
+        b"printf 'source-body\\n'\n",
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            r#"trap 'printf "return:%s\n" "$FUNCNAME"' RETURN; f() { printf 'function-body\n'; }; f; source ./return-source.sh; printf 'after\n'"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"function-body\nreturn:f\nsource-body\nreturn:source\nafter\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn caller_reports_nested_function_frames_and_source_arrays() {
     let directory = TestDirectory::new();
     let script = directory.path().join("caller-stack.sh");
