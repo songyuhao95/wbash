@@ -21,7 +21,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 验收项 | 当前实测结果 |
 | --- | --- |
 | Git | 仅 `main` 分支，本地与 `origin/main` 同步，工作区干净 |
-| Windows x64 release 串行测试 | **470 通过 / 0 失败**，1 项测试忽略 |
+| Windows x64 release 串行测试 | **471 通过 / 0 失败**，1 项测试忽略 |
 | 固定 CentOS 全量差分矩阵 | **888 / 889 通过** |
 | 矩阵唯一失败 | `acl-named`，环境 ACL 权限限制，历史已知非回归 |
 | GNU Bash 4.4 默认 79 组 | **74 组已登记，全部通过，剩余 5 组** |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `46ec6f74f68c950fa7b89c8f78897ec2492e946318cb6d9da0a148bc0755fb19` |
+| 最后一次发布包 SHA-256 | `3656fc55670e212709327f68d0436bee57197302fb33e63ed1149adc95d7dfd5` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -51,6 +51,8 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 - 本批补齐函数和 `source` 返回前的 `RETURN` trap 调度：处理器在返回前运行，恢复原命令状态与 `return` 请求，并新增函数/源码双路径回归。Windows release 串行测试 **467/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 均通过；固定 CentOS 矩阵 **888/889**，唯一失败仍为环境 ACL 权限限制 `acl-named`，所有正式 `upstream-run-*` **74/74**；最新包 SHA-256 为 `e69ab33d50c74ac7701430bcd967df990b02b44a2ecc3aa4d952a2026d417155`。`dbg-support`、`nameref`、`errors`、`execscript`、`new-exp` 仍未登记为通过，正式通过组为 **74/79**。
 - 本批深化 `nameref` 的共享解析：引用环路检测改为基于已访问节点，避免固定步数后把赋值落到错误变量；已有 indexed/associative 数组不能被 `typeset -n` 错误替换，返回 Bash 风格的 `reference variable cannot be an array` 诊断。新增循环引用和数组保护回归。Windows release 串行测试 **470/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 均通过；固定 CentOS 矩阵 **888/889**，唯一失败仍为环境 ACL 权限限制 `acl-named`，所有正式 `upstream-run-*` **74/74**；最新包 SHA-256 为 `506f0c1fb98fcb5c772a26c20a7e2c9c20ba746bb6cb81b2eb12a101350863c1`。GNU 官方 `nameref` 组仍未登记，长尾差异集中在动态下标、复杂属性传播、readonly/诊断格式和 mapfile/read/coproc 目标。
+
+- 本批修正 `readonly ref` 的 nameref 语义：只读属性落到引用目标，写目标时报告 Bash 风格的 `readonly variable`，同时保留 `for` 循环修改引用目标名称的既有行为；新增 `readonly_nameref_protects_the_target` 回归。临时 `nameref` 官方组试跑仍因动态下标、复杂属性传播、循环引用诊断和 `mapfile`/`read` 目标差异未登记。完整 Windows release 串行测试 **471/0/1**，发布入口 **133/133**，`cargo fmt --check`、Clippy `-D warnings` 均通过；固定 CentOS 全量矩阵 **888/889**，唯一失败仍为环境 ACL 限制 `acl-named`，正式 `upstream-run-*` **74/74** 通过；最新包 SHA-256 为 `3656fc55670e212709327f68d0436bee57197302fb33e63ed1149adc95d7dfd5`。
 
 ## 3. 环境与安全边界
 

@@ -4746,6 +4746,21 @@ printf '%s\n' "$number""#,
 }
 
 #[test]
+fn readonly_nameref_protects_the_target() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "typeset -n ref=foo; readonly ref; foo=4"])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(result.stdout.is_empty(), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("foo: readonly variable"),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn namerefs_preserve_array_element_targets_and_for_loop_targets() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

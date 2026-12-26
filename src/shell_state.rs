@@ -6338,7 +6338,8 @@ impl ShellState {
                     continue;
                 }
             }
-            self.binding_mut_at(self.variable_scope(name), name)
+            let target = self.resolve_reference(name);
+            self.binding_mut_at(self.variable_scope(&target), &target)
                 .readonly = true;
         }
         status
