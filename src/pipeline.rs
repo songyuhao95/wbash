@@ -2165,8 +2165,11 @@ fn run_sequence_at(
                 matches!(compound, shell::CompoundCommand::FunctionDefinition { .. })
             })
         });
-        if !debug_command.is_empty() && !function_definition {
-            session.run_debug_trap(&debug_command, inherited);
+        if !debug_command.is_empty()
+            && !function_definition
+            && session.run_debug_trap(&debug_command, inherited)
+        {
+            continue;
         }
         if session.sequence_stopped() {
             return;
@@ -3385,15 +3388,15 @@ impl<'a> Session<'a> {
         status
     }
 
-    fn run_debug_trap(&mut self, command: &str, inherited: Option<&Streams>) {
+    fn run_debug_trap(&mut self, command: &str, inherited: Option<&Streams>) -> bool {
         if self.mode == RunMode::Worker
             || self.debug_trap_active
             || !self.state.debug_trap_allowed()
         {
-            return;
+            return false;
         }
         let Some(action) = self.state.traps.get("DEBUG").cloned() else {
-            return;
+            return false;
         };
         let streams = inherited
             .map(Streams::try_clone)
@@ -3413,6 +3416,7 @@ impl<'a> Session<'a> {
         self.state.pop_temporary_assignment(pipeline_status);
         self.state.debug_trap_command = previous_command;
         self.debug_trap_active = false;
+        self.status == 2
     }
 
     fn dispatch_signals(&mut self, inherited: Option<&Streams>) {
@@ -6393,14 +6397,22 @@ fn execute_prepared(
             .enter_named_function(name, &call_source, call_line);
         session.function_depth += 1;
         session.return_requested = false;
-        if traced_function {
-            let caller_line = session.line;
-            session.line = definition_line.saturating_sub(2).max(1);
-            session.run_debug_trap(name, Some(&streams));
-            session.line = caller_line;
-        }
         let positionals_set = session.positionals_set;
         let caller_line = session.line;
+        if traced_function {
+            session.line = definition_line.saturating_sub(2).max(1);
+            if session.run_debug_trap(name, Some(&streams)) {
+                session.return_requested = false;
+                session.function_depth -= 1;
+                session.state.leave_named_function();
+                session.state.suppressed_err_trap = suppressed_err_trap;
+                session.state.invocation.arguments = previous_arguments;
+                session.positionals_set = positionals_set;
+                session.line = caller_line;
+                return StageResult::Status(2);
+            }
+            session.line = caller_line;
+        }
         if commands.is_empty() {
             session.status = 0;
         } else {

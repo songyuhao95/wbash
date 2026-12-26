@@ -4231,6 +4231,7 @@ def upstream_bash_tests(archive_path):
             "exportfunc2.sub",
             "exportfunc3.sub",
         ],
+        "dbg-support2": ["run-dbg-support2", "dbg-support2.tests", "dbg-support2.right", "dbg-support3.sub"],
         "test": ["run-test", "run-all", "test.tests", "test.right"],
         "redir": [
             "run-redir", "redir.tests", "redir.right", "redir1.sub", "redir2.sub",
@@ -4596,6 +4597,10 @@ coproc_fds() {
         fixtures["builtins"]["source5.sub"] = fixtures["builtins"]["source5.sub"].replace(
             b"LC_ALL=en_US.UTF-8", b"LC_ALL=C"
         )
+        for group in ("dbg-support2",):
+            fixtures[group][f"run-{group}"] = fixtures[group][f"run-{group}"].replace(
+                b'"/tmp/${TEST_NAME}.check"', b'"${TMPDIR}/${TEST_NAME}.check"'
+            )
         intl = fixtures["intl"]
         for name in ("intl.tests", "intl1.sub", "intl3.sub", "unicode2.sub", "unicode3.sub"):
             intl[name] = intl[name].replace(b"en_US.UTF-8", b"C.UTF-8")

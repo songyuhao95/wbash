@@ -7138,6 +7138,20 @@ fn functrace_short_options_toggle_the_shell_option() {
 }
 
 #[test]
+fn debug_trap_return_two_skips_the_current_command() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "debug_exit=0; print_trap() { printf 'debug:%s\\n' \"$1\"; if [ \"$debug_exit\" -eq 2 ]; then debug_exit=0; return 2; fi; }; trap 'print_trap $LINENO' DEBUG; x=1; debug_exit=2; x=2; printf 'x=%s\\n' \"$x\"",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"debug:1\ndebug:1\ndebug:1\ndebug:1\nx=1\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn caller_reports_nested_function_frames_and_source_arrays() {
     let directory = TestDirectory::new();
     let script = directory.path().join("caller-stack.sh");
