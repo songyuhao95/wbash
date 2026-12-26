@@ -16,7 +16,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 `posixpipe`/`time`、`intl`/UTF-8 字节语义、历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词、`getopts` 局部状态、`unset` 变量优先级、脚本内建诊断位置、nameref 目标声明、`set -n`、`BASH_SUBSHELL` 和 `execfail` 修复后的验收结果。
+本表记录 `posixpipe`/`time`、`intl`/UTF-8 字节语义、历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词、`getopts` 局部状态、`unset` 变量优先级、脚本内建诊断位置、nameref 目标声明、`set -n`、`set -T/+T`、source 调用帧、`BASH_SUBSHELL` 和 `execfail` 修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `2976c79f9e42b94b04d01fbc3fb20cdb5e9f7d2817778ef8e506c71e3cc883e3` |
+| 最后一次发布包 SHA-256 | `148707c0e6b06ceaade6301ef2bc873913699b66a518fc82fc5c8ddab4e02d11` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -45,6 +45,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 - 本批补齐 `set -n`/`set +n` 到 `noexec` 选项，并在运行阶段跳过命令；为 Shell 快照、显式子 Shell 和管道 worker 暴露正确的 `BASH_SUBSHELL` 深度；`shopt -s execfail` 下失败的 `exec` 保留脚本执行并返回失败状态。新增 3 项 Windows 回归，release 串行测试 **458/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **886/887**，唯一失败仍为环境 ACL 限制 `acl-named`，所有 `upstream-run-*` **72/72** 通过；包 SHA-256 为 `7b147173ff0f01c8cc6b56fe1ff46d969b2d08b8b0f15cfe4c51d95b363c93f6`。GNU `execscript` 仍未登记：完整官方组在 Windows 上涉及 Unix 执行位、`/bin/*`、设备文件和终端语义，不能通过削弱 `.right` 断言或单侧夹具伪造。
 - 本批完成 GNU `exportfunc` 组：支持非标准函数名的 `function` 定义与打印、`export -f`/`declare -fx` 的函数导出、子 Shell 函数导入、here-document 函数体保留，以及超过 16 个 here-document 的 Bash 风格诊断。同步修复参数全局替换的数组边界、脚本位置/行号诊断和 Windows 缺失文件错误；Windows release 串行测试 **458/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，所有 `upstream-run-*` **73/73** 通过；包 SHA-256 为 `df12cf5b1af6f63cdabf7d7a8f8987715b59a9e64183133e2068531e785dd290`。GNU `dbg-support`、`dbg-support2`、`errors`、`execscript`、`nameref`、`new-exp` 仍未登记为通过。
 - 本批实现 `caller` 会话内建和可序列化函数调用帧；支持调用层级输出、Bash 风格 `invalid number` 诊断，并让函数内 `FUNCNAME`、`BASH_SOURCE`、`BASH_LINENO` 共享调用帧数据。新增嵌套函数/源码数组回归。完整 Windows release 串行测试 **458/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，所有 `upstream-run-*` **73/73**；发布包 SHA-256 为 `2976c79f9e42b94b04d01fbc3fb20cdb5e9f7d2817778ef8e506c71e3cc883e3`。GNU `dbg-support`、`dbg-support2`、`errors`、`execscript`、`nameref`、`new-exp` 仍未登记为通过。
+- 本批将 `source` 纳入统一调用帧，补充嵌套 source 的 `FUNCNAME`、`BASH_SOURCE`、`BASH_LINENO` 动态数组上下文；`set -T/+T` 现在切换既有 `functrace` 选项，并新增短选项回归。针对 `dbg-support` 的官方单组试跑仍暴露 DEBUG/RETURN 触发时机、行号和 `BASH_ARGV/BASH_ARGC` 长尾差异，因此未登记该组，也未修改官方断言。完整 Windows release 串行测试 **458/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，所有正式 `upstream-run-*` **73/73**；发布包 SHA-256 为 `148707c0e6b06ceaade6301ef2bc873913699b66a518fc82fc5c8ddab4e02d11`。剩余 GNU 组仍为 `dbg-support`、`dbg-support2`、`errors`、`execscript`、`nameref`、`new-exp`。
 
 ## 3. 环境与安全边界
 
@@ -190,7 +191,7 @@ python .\scripts\centos-reference.py `
 ### 6.3 共享前置能力与关键缺口
 1. **非 0/1/2 描述符与动态 fd**：支持数字描述符、`{fd}` 分配、复制、移动和关闭，支持数组元素及 `read -u`、`mapfile`。Shell 子进程通过显式继承的 Win32 句柄恢复描述符，覆盖子 Shell、命令替换、管道、后台任务和脚本；stdin/`-c` Shell 入口也会恢复继承描述符。原生 Windows 程序没有 POSIX fd 编号映射。GNU `vredir` 与 `redir` 已通过。重定向支持 `<>`、`>|`、`noclobber`、`&>`、`&>>`、`|&`、POSIX 输入路径规则和输入进程替换；命令替换 worker 的内建错误保留父脚本名与行号。`ulimit -n` 的软硬限制由 Shell 状态保存并用于动态描述符分配。其他资源限制和数字描述符的完整上限语义仍待完善。Bash 4.4 未提供 `varredir_close` 选项。
 2. **Shell 选项行为引擎**支持 `set -e`、`set -o errexit`、`wbash -ce` 和 `set -euo pipefail`。失败退出遵循 `if`/`while`/`until` 的条件、`&&`/`||` 的短路判断和 `!` 的例外规则，子 Shell 和命令替换按各自执行上下文处理。`inherit_errexit` 和 POSIX 模式可让命令替换继承 `-e`。前台管道按阶段记录 `PIPESTATUS`，启用 `pipefail` 时取最右侧非零状态。开启 `lastpipe` 且关闭 `monitor` 时，末段在当前 Shell 中运行，结束后恢复管道输入。`set -x`、`set -o xtrace` 和 `wbash -x` 支持输出展开后的命令、赋值、算术、条件和循环跟踪。跟踪默认写入标准错误。`PS4` 可引用 Shell 变量，命令替换与 `eval` 按嵌套层级重复前缀首字符。`BASH_XTRACEFD` 可将跟踪导向脚本中由 `exec` 持久打开的描述符，取消变量会关闭它并恢复默认跟踪目标。`shopt`、`lastpipe`、`set-e` 和 `set-x` 已纳入固定矩阵。额外描述符跨 worker 或交互输入继承、全部 `PS4` 提示符转义和完整作业控制仍待完善。
-3. **`type`/函数系统**：关键字、内建、别名和哈希查找分类已接入。函数打印覆盖常见循环、here-document、嵌套函数、复合命令及 ANSI-C 引用。`type`、`func` 和 `heredoc` 组已通过。复杂语法格式和更广的复合重定向长尾仍需继续推进。
+3. **`type`/函数系统**：关键字、内建、别名和哈希查找分类已接入。函数打印覆盖常见循环、here-document、嵌套函数、复合命令及 ANSI-C 引用。函数和 `source` 共用可序列化调用帧，动态维护 `FUNCNAME`、`BASH_SOURCE`、`BASH_LINENO`，`set -T/+T` 映射 `functrace`。`type`、`func` 和 `heredoc` 组已通过。复杂语法格式、DEBUG/RETURN 触发时机和更广的复合重定向长尾仍需继续推进。
 4. **`nameref`**：支持标量引用、多级引用、数组和关联数组元素目标的读写、`unset`，并在 `for` 循环中维护 nameref 控制变量的目标名称。已增加 Windows 回归覆盖。GNU 官方 `nameref` 组仍未登记，属性传播、动态下标、循环引用诊断和复杂 `declare -n` 组合仍有差异。
 5. **其他大特性**：作业状态通知的长尾、历史扩展、`RETURN` trap 与更广的信号长尾、`eval`/here-doc 复杂解析、`errors` 等。
 6. **locale 与原始字节**：`C`/`C.UTF-8` 的参数长度、模式删除、`read` 计数、`test` 字符串比较和诊断显示已统一覆盖主要 UTF-8/不可解码字节场景；Windows 不提供的 legacy codepage 测试仅做明确平台适配，剩余 locale 长尾仍需在 `intl` 之外继续验证。

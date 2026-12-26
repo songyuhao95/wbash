@@ -7098,6 +7098,20 @@ printf 'status:%s count:%s\n' "$?" "$count""#,
 }
 
 #[test]
+fn functrace_short_options_toggle_the_shell_option() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "set -T; test -o functrace; printf '<%s>\\n' \"$?\"; set +T; test -o functrace; printf '<%s>\\n' \"$?\"",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"<0>\n<1>\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn caller_reports_nested_function_frames_and_source_arrays() {
     let directory = TestDirectory::new();
     let script = directory.path().join("caller-stack.sh");
@@ -7115,6 +7129,28 @@ fn caller_reports_nested_function_frames_and_source_arrays() {
     assert_eq!(
         result.stdout,
         b"1 ./caller-stack.sh\n4 outer ./caller-stack.sh\ninner|outer|./caller-stack.sh|1\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn source_contexts_extend_function_source_and_line_arrays() {
+    let directory = TestDirectory::new();
+    fs::write(
+        directory.path().join("child.sh"),
+        b"inner() { printf 'source:%s:%s:%s:%s:%s:%s\\n' \"${FUNCNAME[0]}\" \"${FUNCNAME[1]}\" \"${BASH_SOURCE[0]}\" \"${BASH_SOURCE[1]}\" \"${BASH_LINENO[0]}\" \"${BASH_LINENO[1]}\"; }; inner\n",
+    )
+    .unwrap();
+    fs::write(directory.path().join("main.sh"), b"source ./child.sh\n").unwrap();
+    let result = Command::new(WBASH)
+        .current_dir(directory.path())
+        .arg("./main.sh")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"source:inner:source:./child.sh:./main.sh:1:1\n"
     );
     assert!(result.stderr.is_empty(), "{result:?}");
 }

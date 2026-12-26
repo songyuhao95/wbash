@@ -6853,6 +6853,16 @@ fn run_source(arguments: &[OsString], session: &mut Session<'_>, streams: &mut S
             return 1;
         }
     };
+    let (caller_source, caller_line) = session
+        .diagnostic_location()
+        .map(|(source, line)| {
+            (
+                shell_text::encode(&source.to_string_lossy()).into_owned(),
+                line.max(1),
+            )
+        })
+        .unwrap_or_else(|| ("wbash".to_owned(), session.line.max(1)));
+    let source_name = shell_text::encode(&filename.to_string_lossy()).into_owned();
     let previous_arguments = if arguments.len() > 1 {
         Some(std::mem::replace(
             &mut session.state.invocation.arguments,
@@ -6866,6 +6876,9 @@ fn run_source(arguments: &[OsString], session: &mut Session<'_>, streams: &mut S
     let previous_line = session.line;
     let previous_source_file = session.source_file.replace(filename.clone());
     session.source_depth += 1;
+    session
+        .state
+        .enter_source_context(&source_name, &caller_source, caller_line);
     session.return_requested = false;
     run_script_inputs(
         &shell_text::encode(&source),
@@ -6878,6 +6891,7 @@ fn run_source(arguments: &[OsString], session: &mut Session<'_>, streams: &mut S
     session.source_file = previous_source_file;
     session.return_requested = previous_return_requested;
     session.source_depth -= 1;
+    session.state.leave_source_context();
     if let Some(previous_arguments) = previous_arguments {
         if session.function_depth != 0 || !session.positionals_set {
             session.state.invocation.arguments = previous_arguments;

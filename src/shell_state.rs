@@ -644,6 +644,8 @@ pub(crate) struct CallFrame {
     pub(crate) name: String,
     pub(crate) source: String,
     pub(crate) line: usize,
+    #[serde(default)]
+    pub(crate) caller_source: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1344,6 +1346,16 @@ impl ShellState {
             name: name.to_owned(),
             source: source.to_owned(),
             line: line.max(1),
+            caller_source: None,
+        });
+    }
+
+    pub(crate) fn enter_source_context(&mut self, source: &str, caller_source: &str, line: usize) {
+        self.call_stack.push(CallFrame {
+            name: "source".to_owned(),
+            source: source.to_owned(),
+            line: line.max(1),
+            caller_source: Some(caller_source.to_owned()),
         });
     }
 
@@ -1353,46 +1365,40 @@ impl ShellState {
         self.leave_function();
     }
 
+    pub(crate) fn leave_source_context(&mut self) {
+        if self
+            .call_stack
+            .last()
+            .is_some_and(|frame| frame.name == "source")
+        {
+            self.call_stack.pop();
+        }
+    }
+
     fn caller(
         &self,
         arguments: &[OsString],
         output: &mut dyn Write,
         errors: &mut dyn Write,
-        location: Option<(&OsStr, usize)>,
+        _location: Option<(&OsStr, usize)>,
     ) -> i32 {
         let index = match arguments {
             [] => 0,
             [value] => match value.to_str().and_then(|value| value.parse::<usize>().ok()) {
                 Some(index) => index,
                 None => {
-                    if let Some((name, line)) = location {
-                        let _ = writeln!(
-                            errors,
-                            "{}: line {line}: caller: {value}: invalid number",
-                            shell_text::to_native(name).to_string_lossy(),
-                            value = value.to_string_lossy()
-                        );
-                    } else {
-                        let _ = writeln!(
-                            errors,
-                            "caller: {}: invalid number",
-                            value.to_string_lossy()
-                        );
-                    }
+                    let _ = writeln!(
+                        errors,
+                        "caller: {}: invalid number",
+                        value.to_string_lossy()
+                    );
                     let _ = writeln!(errors, "caller: usage: caller [expr]");
                     return 1;
                 }
             },
             _ => {
-                if let Some((name, line)) = location {
-                    let _ = writeln!(
-                        errors,
-                        "{}: line {line}: caller: too many arguments",
-                        shell_text::to_native(name).to_string_lossy()
-                    );
-                } else {
-                    let _ = writeln!(errors, "caller: too many arguments");
-                }
+                let _ = writeln!(errors, "caller: too many arguments");
+                let _ = writeln!(errors, "caller: usage: caller [expr]");
                 return 1;
             }
         };
@@ -2026,11 +2032,11 @@ impl ShellState {
         match name {
             "FUNCNAME" => {
                 let mut values = self
-                    .function_stack
+                    .call_stack
                     .iter()
                     .rev()
                     .enumerate()
-                    .map(|(index, function)| (index, function.clone()))
+                    .map(|(index, frame)| (index, frame.name.clone()))
                     .collect::<BTreeMap<_, _>>();
                 if !values.is_empty() {
                     let index = values.len();
@@ -2047,8 +2053,18 @@ impl ShellState {
                     .call_stack
                     .iter()
                     .rev()
-                    .map(|frame| frame.source.clone())
                     .enumerate()
+                    .map(|(index, frame)| {
+                        let source = if index == 0 && frame.name == "source" {
+                            frame.source.clone()
+                        } else {
+                            frame
+                                .caller_source
+                                .clone()
+                                .unwrap_or_else(|| frame.source.clone())
+                        };
+                        (index, source)
+                    })
                     .collect::<BTreeMap<_, _>>();
                 let base = self.call_stack.first()?.source.clone();
                 values.insert(values.len(), base);
@@ -6843,7 +6859,18 @@ fn set(
         if !short.bytes().all(|letter| {
             matches!(
                 letter,
-                b'u' | b'a' | b'k' | b'H' | b'f' | b'r' | b'm' | b'e' | b'x' | b'E' | b'n' | b'p'
+                b'u' | b'a'
+                    | b'k'
+                    | b'H'
+                    | b'f'
+                    | b'r'
+                    | b'm'
+                    | b'e'
+                    | b'x'
+                    | b'E'
+                    | b'T'
+                    | b'n'
+                    | b'p'
             )
         }) {
             write_set_diagnostic(
@@ -6863,6 +6890,7 @@ fn set(
                 b'e' => "errexit",
                 b'x' => "xtrace",
                 b'E' => "errtrace",
+                b'T' => "functrace",
                 b'n' => "noexec",
                 b'p' => continue,
                 b'H' => {
