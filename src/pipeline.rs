@@ -4135,6 +4135,14 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
         )
     }
 
+    fn pattern_matcher(&self, pattern: &Word) -> glob::PatternMatcher {
+        glob::PatternMatcher::new(
+            pattern,
+            self.session.pattern_locale(),
+            self.session.state.shopt_enabled("extglob"),
+        )
+    }
+
     fn shell_pid(&self) -> u32 {
         self.session.state.shell_pid()
     }

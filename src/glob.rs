@@ -107,6 +107,72 @@ pub fn matches_word_bytes(
     matches_word_against_bytes(pattern, text, locale, false, extglob)
 }
 
+pub(crate) struct PatternMatcher {
+    locale: PatternLocale,
+    pattern_utf8: bool,
+    native: Option<Vec<Atom>>,
+    c: Option<Vec<Atom>>,
+    native_fixed_length: Option<usize>,
+    c_fixed_length: Option<usize>,
+}
+
+impl PatternMatcher {
+    pub(crate) fn new(pattern: &Word, locale: PatternLocale, extglob: bool) -> Self {
+        let pattern_utf8 = std::str::from_utf8(&shell_text::bytes(&pattern.text)).is_ok();
+        let native = compile_word(pattern, locale, extglob);
+        let c = compile_word(pattern, PatternLocale::C, extglob);
+        let native_fixed_length = native.as_deref().and_then(fixed_atom_length);
+        let c_fixed_length = c.as_deref().and_then(fixed_atom_length);
+        Self {
+            locale,
+            pattern_utf8,
+            native,
+            c,
+            native_fixed_length,
+            c_fixed_length,
+        }
+    }
+
+    pub(crate) fn matches_bytes(&self, text: &[u8]) -> bool {
+        let utf8 = std::str::from_utf8(text).ok();
+        let use_c = self.locale == PatternLocale::C || !self.pattern_utf8 || utf8.is_none();
+        let (locale, pattern, name) = if use_c {
+            (
+                PatternLocale::C,
+                self.c.as_deref(),
+                text.iter().copied().map(char::from).collect::<Vec<_>>(),
+            )
+        } else {
+            (
+                self.locale,
+                self.native.as_deref(),
+                utf8.unwrap().chars().collect::<Vec<_>>(),
+            )
+        };
+        pattern.is_some_and(|pattern| {
+            match_ends(pattern, &name, 0, locale, false, false).contains(&name.len())
+        })
+    }
+
+    pub(crate) fn fixed_length(&self, text: &[u8]) -> Option<usize> {
+        if self.locale == PatternLocale::C
+            || !self.pattern_utf8
+            || std::str::from_utf8(text).is_err()
+        {
+            self.c_fixed_length
+        } else {
+            self.native_fixed_length
+        }
+    }
+}
+
+fn fixed_atom_length(atoms: &[Atom]) -> Option<usize> {
+    atoms.iter().try_fold(0, |length, atom| match atom {
+        Atom::Literal(_) | Atom::Character | Atom::Class { .. } => Some(length + 1),
+        Atom::Sequence | Atom::Extended(_, _) => None,
+    })
+}
+
 fn matches_word_with_case(
     pattern: &Word,
     text: &str,

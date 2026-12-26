@@ -16,7 +16,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 
 ## 2. 当前验收快照
 
-本表记录 `posixpipe`/`time`、`intl`/UTF-8 字节语义、历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词、`getopts` 局部状态、`unset` 变量优先级、脚本内建诊断位置、nameref 目标声明、`set -n`、`set -T/+T`、source 调用帧、`BASH_SUBSHELL` 和 `execfail` 修复后的验收结果。
+本表记录 `posixpipe`/`time`、`intl`/UTF-8 字节语义、历史状态/`fc`、脚本历史展开、重定向/进程替换、Win32 额外描述符继承、目录栈内建、`DIRSTACK`/目录栈展开、trap 比较器平台差异、`test` 文件谓词、`getopts` 局部状态、`unset` 变量优先级、脚本内建诊断位置、nameref 目标声明、`set -n`、`set -T/+T`、source 调用帧、`BASH_SUBSHELL`、`execfail` 和参数模式替换性能优化修复后的验收结果。
 
 | 验收项 | 当前实测结果 |
 | --- | --- |
@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `148707c0e6b06ceaade6301ef2bc873913699b66a518fc82fc5c8ddab4e02d11` |
+| 最后一次发布包 SHA-256 | `4e4ff43eec3aa56e532f77f4269fd16e3b032a7a880b49ce34ca805acb92cc35` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -278,6 +278,7 @@ python .\scripts\centos-reference.py `
 - 2026-12-25，统一 `alias`、`unalias` 及其他会话内建的脚本诊断位置：脚本调用时错误包含脚本名和行号，交互调用仍保持 `wbash:` 前缀；新增 `alias`/`unalias` 位置回归，未将尚未通过的 GNU `errors` 组登记入正式矩阵。最新 release 串行测试各套件合计 **453 通过 / 0 失败 / 1 忽略**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **886/887**，唯一失败仍为环境 ACL 限制 `acl-named`，所有 `upstream-run-*` **72/72** 通过；包 SHA-256 为 `b1c19e5ee48c1a55ee673810ae584f9440e8a935d501b22edb8d14da3d9059e5`。
 - 2026-12-25，补齐 `declare/typeset +r` 的只读属性移除和 `+t` 的函数追踪属性移除，并新增 `declare_plus_readonly_and_trace_remove_attributes` 回归；差异较大的 GNU `nameref` 官方组仍未登记入正式矩阵。Windows release 串行测试 **453/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **886/887**，唯一失败仍为环境 ACL 权限限制 `acl-named`，所有 `upstream-run-*` **72/72** 通过；包 SHA-256 为 `8dd9876f6ec033f8dc9a20544425c285e234e4aa56cdf1b6533b03c398f268db`。
 - 2026-12-26，实现 `caller` 会话内建和可序列化函数调用帧：支持调用层级输出、错误参数诊断，并让函数内 `FUNCNAME`、`BASH_SOURCE`、`BASH_LINENO` 共享调用帧；新增嵌套函数/源码数组回归。Windows release 串行测试 **458/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **73/73**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `2976c79f9e42b94b04d01fbc3fb20cdb5e9f7d2817778ef8e506c71e3cc883e3`。官方 `dbg-support`/`dbg-support2` 尚未登记，下一步继续完善 `DEBUG`/`RETURN`、source 调用帧和 `caller` 长尾。
+- 2026-12-26，优化参数模式替换：复用已编译的 glob matcher，增加固定长度模式和纯字面替换快速路径，修复长字符串 `${var/pattern/replacement}` 在 Windows 上的性能瓶颈；带转义字符的模式保留通用语义路径，并以 GNU `comsub` 定向差分回归防止命令替换转义回归。Windows release 串行测试 **458/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 权限限制 `acl-named`，所有正式 `upstream-run-*` **73/73**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `4e4ff43eec3aa56e532f77f4269fd16e3b032a7a880b49ce34ca805acb92cc35`。剩余 GNU 组仍为 `dbg-support`、`dbg-support2`、`errors`、`execscript`、`nameref`、`new-exp`。
 
 ## 9. 接手第一步
 

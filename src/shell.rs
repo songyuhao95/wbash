@@ -199,6 +199,7 @@ pub trait ExpansionContext {
     fn posix(&self) -> bool;
     fn pattern_locale(&self) -> PatternLocale;
     fn pattern_matches(&self, pattern: &Word, text: &[u8]) -> bool;
+    fn pattern_matcher(&self, pattern: &Word) -> crate::glob::PatternMatcher;
     fn shell_pid(&self) -> u32;
     fn last_background_pid(&self) -> Option<u32>;
 }
@@ -1321,6 +1322,7 @@ impl Word {
                         prefix: *prefix,
                         suffix: *suffix,
                     };
+                    let matcher = context.pattern_matcher(&pattern);
                     input.apply(
                         name,
                         &mut resolved,
@@ -1331,10 +1333,10 @@ impl Word {
                             replace_parameter_pattern(
                                 value,
                                 &pattern,
+                                &matcher,
                                 &replacement.text,
                                 mode,
                                 context.pattern_locale(),
-                                context,
                             )
                             .ok_or_else(|| context.fail_expansion("bad substitution".to_owned()))
                         },
@@ -8362,20 +8364,68 @@ fn remove_parameter_pattern(
 fn replace_parameter_pattern(
     value: &str,
     pattern: &Word,
+    matcher: &crate::glob::PatternMatcher,
     replacement: &str,
     mode: PatternReplacementMode,
     locale: PatternLocale,
-    context: &impl ExpansionContext,
 ) -> Option<String> {
     let value = shell_text::bytes(value);
     let replacement = shell_text::bytes(replacement);
     let locale = pattern_locale_for_bytes(pattern, locale);
     let boundaries = parameter_boundaries(&value, locale);
+    if !pattern.text.is_empty()
+        && pattern.wildcards.is_empty()
+        && pattern.pattern_escapes.is_empty()
+    {
+        let pattern = shell_text::bytes(&pattern.text);
+        let mut output = Vec::with_capacity(value.len() + replacement.len());
+        if mode.prefix {
+            if value.starts_with(&pattern) {
+                output.extend_from_slice(&replacement);
+                output.extend_from_slice(&value[pattern.len()..]);
+                return Some(shell_text::from_bytes(&output).into_owned());
+            }
+            return Some(shell_text::from_bytes(&value).into_owned());
+        }
+        if mode.suffix {
+            if value.ends_with(&pattern) {
+                output.extend_from_slice(&value[..value.len() - pattern.len()]);
+                output.extend_from_slice(&replacement);
+                return Some(shell_text::from_bytes(&output).into_owned());
+            }
+            return Some(shell_text::from_bytes(&value).into_owned());
+        }
+        let mut search_from = 0;
+        let mut replaced = false;
+        while let Some(relative) = value[search_from..]
+            .windows(pattern.len())
+            .position(|window| window == pattern.as_ref())
+        {
+            let start = search_from + relative;
+            output.extend_from_slice(&value[search_from..start]);
+            output.extend_from_slice(&replacement);
+            let end = start + pattern.len();
+            if !mode.all {
+                output.extend_from_slice(&value[end..]);
+                replaced = true;
+                break;
+            }
+            search_from = end;
+            replaced = true;
+        }
+        if !replaced {
+            return Some(shell_text::from_bytes(&value).into_owned());
+        }
+        if mode.all && search_from < value.len() {
+            output.extend_from_slice(&value[search_from..]);
+        }
+        return Some(shell_text::from_bytes(&output).into_owned());
+    }
     let mut output = Vec::with_capacity(value.len() + replacement.len());
     let mut search_from = 0usize;
     loop {
         let Some((start, end)) =
-            find_parameter_pattern(&value, &boundaries, pattern, search_from, mode, context)
+            find_parameter_pattern(&value, &boundaries, matcher, search_from, mode)
         else {
             output.extend_from_slice(&value[search_from..]);
             break;
@@ -8402,37 +8452,54 @@ fn replace_parameter_pattern(
 fn find_parameter_pattern(
     bytes: &[u8],
     boundaries: &[usize],
-    pattern: &Word,
+    matcher: &crate::glob::PatternMatcher,
     search_from: usize,
     mode: PatternReplacementMode,
-    context: &impl ExpansionContext,
 ) -> Option<(usize, usize)> {
     if mode.prefix && search_from > 0 {
         return None;
     }
-    let starts = if mode.prefix {
-        vec![0]
-    } else {
-        boundaries
-            .iter()
-            .copied()
-            .filter(|position| *position >= search_from)
-            .collect()
-    };
-    for start in starts {
-        let ends = if mode.suffix {
-            vec![bytes.len()]
+    if let Some(length) = matcher.fixed_length(bytes) {
+        if mode.suffix {
+            let end = bytes.len();
+            let end_index = boundaries.partition_point(|position| *position < end);
+            let start_index = end_index.checked_sub(length + 1)?;
+            let start = *boundaries.get(start_index)?;
+            return matcher
+                .matches_bytes(&bytes[start..end])
+                .then_some((start, end));
+        }
+        let start_index = boundaries.partition_point(|position| *position < search_from);
+        let starts = if mode.prefix {
+            &boundaries[..1]
         } else {
-            boundaries
-                .iter()
-                .copied()
-                .filter(|position| *position >= start)
-                .rev()
-                .collect()
+            &boundaries[start_index..]
         };
-        for end in ends {
-            if context.pattern_matches(pattern, &bytes[start..end]) {
+        for &start in starts {
+            let start_index = boundaries.partition_point(|position| *position < start);
+            let end = *boundaries.get(start_index + length)?;
+            if matcher.matches_bytes(&bytes[start..end]) {
                 return Some((start, end));
+            }
+        }
+        return None;
+    }
+    let start_index = boundaries.partition_point(|position| *position < search_from);
+    let starts = if mode.prefix {
+        &boundaries[..1]
+    } else {
+        &boundaries[start_index..]
+    };
+    for &start in starts {
+        if mode.suffix {
+            if matcher.matches_bytes(&bytes[start..]) {
+                return Some((start, bytes.len()));
+            }
+        } else {
+            for &end in boundaries.iter().rev().take_while(|end| **end >= start) {
+                if matcher.matches_bytes(&bytes[start..end]) {
+                    return Some((start, end));
+                }
             }
         }
         if mode.prefix {
