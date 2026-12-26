@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `506f0c1fb98fcb5c772a26c20a7e2c9c20ba746bb6cb81b2eb12a101350863c1` |
+| 最后一次发布包 SHA-256 | `46ec6f74f68c950fa7b89c8f78897ec2492e946318cb6d9da0a148bc0755fb19` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -285,6 +285,7 @@ python .\scripts\centos-reference.py `
 - 2026-12-26，实现 `caller` 会话内建和可序列化函数调用帧：支持调用层级输出、错误参数诊断，并让函数内 `FUNCNAME`、`BASH_SOURCE`、`BASH_LINENO` 共享调用帧；新增嵌套函数/源码数组回归。Windows release 串行测试 **458/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **73/73**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `2976c79f9e42b94b04d01fbc3fb20cdb5e9f7d2817778ef8e506c71e3cc883e3`。官方 `dbg-support`/`dbg-support2` 尚未登记，下一步继续完善 `DEBUG`/`RETURN`、source 调用帧和 `caller` 长尾。
 - 2026-12-26，优化参数模式替换：复用已编译的 glob matcher，增加固定长度模式和纯字面替换快速路径，修复长字符串 `${var/pattern/replacement}` 在 Windows 上的性能瓶颈；带转义字符的模式保留通用语义路径，并以 GNU `comsub` 定向差分回归防止命令替换转义回归。Windows release 串行测试 **458/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 权限限制 `acl-named`，所有正式 `upstream-run-*` **73/73**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `4e4ff43eec3aa56e532f77f4269fd16e3b032a7a880b49ce34ca805acb92cc35`。剩余 GNU 组仍为 `dbg-support`、`dbg-support2`、`errors`、`execscript`、`nameref`、`new-exp`。
 - 2026-12-26，完善 nameref 间接展开与声明格式：`${!name-word}`、`${!name:-word}` 等默认展开现在只把合法变量、数组或位置参数名识别为间接目标，不再误判 `${!?}`、`${!-posparams}` 等 `$!` 特殊参数形式；`declare -p`/`declare -n` 使用 Bash 风格的目标转义并排除目标数组/整数属性，前缀临时赋值在 `eval` 中先解析 nameref 目标。新增 3 项 Windows 回归，`cargo fmt --check`、Clippy `-D warnings`、Windows release 串行测试 **465/0/1**、发布入口 **133/133** 均通过；固定 CentOS 全量比较 **887/888**，唯一失败为已知环境 ACL 限制 `acl-named`，所有正式 `upstream-run-*` **73/73** 通过；最新包 SHA-256 为 `5636306a84347c61544ae8eba0618cd02cdeda47dea8382f380694024a7a2049`。GNU `nameref` 官方组仍未登记，属性传播、循环引用诊断和复杂 `declare -n` 长尾继续推进。
+- 2026-12-26，修复间接参数展开的解析边界：`${!foo[0]}` 在标量 nameref 场景按 Bash 4.4 产生空字段，而不再在解析阶段错误报告 `bad substitution`；新增回归覆盖标量、数组和位置参数间接展开。Windows release 串行测试 **470/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 均通过；固定 CentOS 矩阵 **888/889**，唯一失败仍为环境 ACL 权限限制 `acl-named`，所有正式 `upstream-run-*` **74/74** 通过；最新包 SHA-256 为 `46ec6f74f68c950fa7b89c8f78897ec2492e946318cb6d9da0a148bc0755fb19`。官方 `nameref` 组单独试跑中 CentOS 侧通过，但 Windows 侧仍有复杂属性传播、readonly/循环引用诊断和动态数组目标差异，因此未登记为正式通过组。
 
 ## 9. 接手第一步
 

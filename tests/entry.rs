@@ -7830,7 +7830,7 @@ fn indirect_parameter_expansion_resolves_scalar_array_and_positional_targets() {
     let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
             "-c",
-            "scalar_target='two words'; scalar_name=scalar_target; printf 'quoted:<%s>\\n' \"${!scalar_name}\"; printf 'split:<%s>\\n' ${!scalar_name}; environment_name=WBASH_INDIRECT_ENV; printf 'environment:<%s>\\n' \"${!environment_name}\"; array_name='values[3]'; values[3]='array item'; printf 'array:<%s>\\n' \"${!array_name}\"; positional_name=1; set -- first second; printf 'positional:<%s>\\n' \"${!positional_name}\"; unset missing; missing_name=missing; printf 'unset:<%s>\\n' \"${!missing_name}\"",
+            "scalar_target='two words'; scalar_name=scalar_target; printf 'quoted:<%s>\\n' \"${!scalar_name}\"; printf 'split:<%s>\\n' ${!scalar_name}; environment_name=WBASH_INDIRECT_ENV; printf 'environment:<%s>\\n' \"${!environment_name}\"; array_name='values[3]'; values[3]='array item'; printf 'array:<%s>\\n' \"${!array_name}\"; positional_name=1; set -- first second; printf 'positional:<%s>\\n' \"${!positional_name}\"; unset missing; missing_name=missing; printf 'unset:<%s>\\n' \"${!missing_name}\"; bar=one; foo=bar; typeset -n foo; printf 'nameref-index:<%s>\\n' \"${!foo[0]}\"",
         ])
         .env("WBASH_INDIRECT_ENV", "via environment")
         .output()
@@ -7838,7 +7838,7 @@ fn indirect_parameter_expansion_resolves_scalar_array_and_positional_targets() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         output.stdout,
-        b"quoted:<two words>\nsplit:<two>\nsplit:<words>\nenvironment:<via environment>\narray:<array item>\npositional:<first>\nunset:<>\n"
+        b"quoted:<two words>\nsplit:<two>\nsplit:<words>\nenvironment:<via environment>\narray:<array item>\npositional:<first>\nunset:<>\nnameref-index:<>\n"
     );
     assert!(output.stderr.is_empty());
 }

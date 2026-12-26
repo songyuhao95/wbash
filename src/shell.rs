@@ -734,6 +734,13 @@ impl Word {
                     }
                 }
                 ExpansionKind::Indirect(name) => {
+                    if let Some((base, _)) = array_parameter(name)
+                        && let Some(target) = context.nameref_target(base)
+                        && array_parameter(&target).is_none()
+                    {
+                        cursor = expansion.end;
+                        continue;
+                    }
                     let nameref = context.nameref_target(name);
                     let target = match &nameref {
                         Some(target) => target.clone(),
@@ -5518,7 +5525,7 @@ fn tokenize_in_mode_with_original(
                         continue;
                     }
                     if let Some(name) = parameter.strip_prefix('!')
-                        && (valid_variable_name(name) || is_positional_parameter(name))
+                        && is_indirect_parameter_name(name)
                     {
                         record_expansion(
                             &mut word,
