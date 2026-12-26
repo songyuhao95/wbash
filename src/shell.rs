@@ -107,6 +107,7 @@ enum ExpansionKind {
 #[derive(Clone)]
 struct ParameterExpansion {
     name: String,
+    indirect: bool,
     null_is_unset: bool,
     alternate: bool,
     assign: bool,
@@ -944,6 +945,7 @@ impl Word {
                 ExpansionKind::DefaultValue(parameter) => {
                     let ParameterExpansion {
                         name,
+                        indirect,
                         null_is_unset,
                         alternate,
                         assign,
@@ -1110,7 +1112,17 @@ impl Word {
                             None
                         }
                     } else {
-                        let value = scalar_parameter_value(name, status, invocation, context);
+                        let value = if *indirect {
+                            context
+                                .nameref_target(name)
+                                .or_else(|| {
+                                    scalar_parameter_value(name, status, invocation, context)
+                                        .and_then(|value| value.into_string().ok())
+                                })
+                                .map(OsString::from)
+                        } else {
+                            scalar_parameter_value(name, status, invocation, context)
+                        };
                         let is_set = value.is_some()
                             && (!null_is_unset
                                 || value.as_ref().is_some_and(|value| !value.is_empty()));
@@ -1159,7 +1171,9 @@ impl Word {
                                     context,
                                 )?;
                             if *assign {
-                                context.assign(name, &fallback.text)?;
+                                if !*indirect {
+                                    context.assign(name, &fallback.text)?;
+                                }
                                 // Bash splits the substituted text with the IFS
                                 // that was current before the assignment took
                                 // place, so `${IFS:=-}` still contributes its
@@ -7952,7 +7966,13 @@ fn parameter_default(
             '?' => (false, false, false, true, position + 1),
             _ => continue,
         };
-        let name = &parameter[..position];
+        let mut name = &parameter[..position];
+        let indirect = name
+            .strip_prefix('!')
+            .is_some_and(is_indirect_parameter_name);
+        if indirect {
+            name = &name[1..];
+        }
         if (!is_scalar_parameter(name) && array_parameter(name).is_none())
             || (assign && (!valid_variable_name(name) || matches!(name, "@" | "*")))
         {
@@ -8000,6 +8020,7 @@ fn parameter_default(
         }
         return Ok(Some(ParameterExpansion {
             name: name.to_owned(),
+            indirect,
             null_is_unset,
             alternate,
             assign,
@@ -8079,7 +8100,9 @@ fn parameter_pattern_removal(
             continue;
         }
         let mut name = &parameter[..position];
-        let indirect = name.starts_with('!');
+        let indirect = name
+            .strip_prefix('!')
+            .is_some_and(is_indirect_parameter_name);
         if indirect {
             name = &name[1..];
         }
@@ -8115,7 +8138,9 @@ fn parameter_pattern_replacement(
         return Ok(None);
     };
     let mut name = &parameter[..slash];
-    let indirect = name.starts_with('!');
+    let indirect = name
+        .strip_prefix('!')
+        .is_some_and(is_indirect_parameter_name);
     if indirect {
         name = &name[1..];
     }
@@ -8146,6 +8171,10 @@ fn parameter_pattern_replacement(
 
 fn is_pattern_parameter(name: &str) -> bool {
     is_scalar_parameter(name) || matches!(name, "@" | "*") || array_parameter(name).is_some()
+}
+
+fn is_indirect_parameter_name(name: &str) -> bool {
+    valid_variable_name(name) || is_positional_parameter(name) || array_parameter(name).is_some()
 }
 
 fn parameter_case_modification(

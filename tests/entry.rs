@@ -7749,6 +7749,45 @@ fn indirect_parameter_expansion_resolves_scalar_array_and_positional_targets() {
 }
 
 #[test]
+fn indirect_default_expansion_and_nameref_declaration_preserve_bash_syntax() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"unset foo; printf '<%s>\n' "${!foo-unset}"; zero=0; x[0]=value; declare -n ref='x[$zero]'; declare -p ref"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"<unset>\ndeclare -n ref=\"x[\\$zero]\"\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn special_parameter_default_expansion_is_not_mistaken_for_indirection() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", r#"echo ${!-posparams}; echo ${!?} >/dev/null"#])
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, b"posparams\n");
+    assert!(!output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("!: parameter not set"));
+}
+
+#[test]
+fn temporary_assignment_updates_nameref_target_for_eval() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"foo=one; declare -n ref=foo; foo=two eval 'printf "<%s>\n" "$ref"'; printf 'after:<%s>\n' "$foo""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"<two>\nafter:<one>\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn function_keyword_compound_body_keeps_alias_source_offsets() {
     let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

@@ -1473,6 +1473,7 @@ impl ShellState {
         value: String,
         append: bool,
     ) -> io::Result<TemporaryAssignment> {
+        let name = self.resolve_reference(&name);
         let scope = self.variable_scope(&name);
         let value = if append {
             self.append_scalar_assignment_value(scope, &name, &value)?
@@ -5557,7 +5558,11 @@ impl ShellState {
             let Some(target) = binding.nameref.clone() else {
                 continue;
             };
-            let flags = binding.declaration_flags();
+            let flags = binding
+                .declaration_flags()
+                .chars()
+                .filter(|flag| !matches!(flag, 'a' | 'A' | 'i'))
+                .collect::<String>();
             let flags = if flags == "--" {
                 "-n".to_owned()
             } else if let Some(stripped) = flags.strip_prefix('-') {
@@ -5567,7 +5572,10 @@ impl ShellState {
             };
             if write_declaration(
                 output,
-                format_args!("declare {flags} {name}=\"{target}\"\n"),
+                format_args!(
+                    "declare {flags} {name}={}\n",
+                    quote_declaration_value(OsStr::new(&target))
+                ),
             )
             .is_err()
             {
@@ -5751,7 +5759,11 @@ impl ShellState {
                 let flags = self.binding(&name).map_or_else(
                     || "-n".to_owned(),
                     |binding| {
-                        let flags = binding.declaration_flags();
+                        let flags = binding
+                            .declaration_flags()
+                            .chars()
+                            .filter(|flag| !matches!(flag, 'a' | 'A' | 'i'))
+                            .collect::<String>();
                         if flags == "--" {
                             "-n".to_owned()
                         } else {
@@ -5761,7 +5773,10 @@ impl ShellState {
                 );
                 if write_declaration(
                     output,
-                    format_args!("declare {flags} {name}=\"{target}\"\n"),
+                    format_args!(
+                        "declare {flags} {name}={}\n",
+                        quote_declaration_value(OsStr::new(&target))
+                    ),
                 )
                 .is_err()
                 {
