@@ -4015,8 +4015,22 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
             .collect()
     }
 
+    fn variable_names(&self, prefix: &str) -> Vec<String> {
+        self.session.state.variable_names(prefix)
+    }
+
     fn is_associative_array(&self, name: &str) -> bool {
         self.session.state.is_associative_array(name)
+    }
+
+    fn attribute_transform(&self, name: &str) -> Option<String> {
+        let binding = self.session.state.declaration_binding(name)?;
+        Some(
+            binding
+                .declaration_flags()
+                .trim_start_matches('-')
+                .to_owned(),
+        )
     }
 
     fn declaration_transform(&self, name: &str) -> Option<String> {

@@ -81,6 +81,10 @@ enum ExpansionKind {
         name: String,
         selector: String,
     },
+    VariableNames {
+        prefix: String,
+        joined: bool,
+    },
     ParameterCount,
     ParameterLength(String),
     Status,
@@ -185,8 +189,14 @@ pub trait ExpansionContext {
     fn array_has_value(&self, name: &str) -> bool;
     fn array_values(&self, name: &str) -> Option<Vec<OsString>>;
     fn array_keys(&self, name: &str) -> Vec<OsString>;
+    fn variable_names(&self, _prefix: &str) -> Vec<String> {
+        Vec::new()
+    }
     fn array_element(&self, name: &str, index: i64) -> Option<OsString>;
     fn is_associative_array(&self, name: &str) -> bool;
+    fn attribute_transform(&self, _name: &str) -> Option<String> {
+        None
+    }
     fn declaration_transform(&self, _name: &str) -> Option<String> {
         None
     }
@@ -856,6 +866,12 @@ impl Word {
                     continue;
                 }
                 ExpansionKind::QuoteTransform { name, selector } => {
+                    if selector == "a" {
+                        let value = context.attribute_transform(name).unwrap_or_default();
+                        resolved.append_word(&Word::literal(&value));
+                        cursor = expansion.end;
+                        continue;
+                    }
                     if let Some((name, array_selector)) = array_parameter(name) {
                         let values = context.array_values(name).unwrap_or_default();
                         let ifs = parameter_ifs(context);
@@ -869,6 +885,7 @@ impl Word {
                                     )
                                 })?;
                                 let text = match selector.as_str() {
+                                    "E" => quote_transform_escape(text),
                                     "Q" => quote_q_value(text),
                                     _ => text.to_owned(),
                                 };
@@ -911,6 +928,58 @@ impl Word {
                         cursor = expansion.end;
                         continue;
                     }
+                    if matches!(name.as_str(), "@" | "*") {
+                        let values =
+                            positional_values(invocation, 1..invocation.arguments.len() + 1)
+                                .map(|(_, value)| value.to_os_string())
+                                .collect::<Vec<_>>();
+                        let transformed = values
+                            .iter()
+                            .map(|value| {
+                                let text = value.to_string_lossy();
+                                match selector.as_str() {
+                                    "A" => Ok(OsString::from(crate::shell_state::quote_set_value(
+                                        value,
+                                    ))),
+                                    "E" => Ok(OsString::from(quote_transform_escape(&text))),
+                                    "Q" => Ok(OsString::from(quote_q_value(&text))),
+                                    _ => Ok(value.clone()),
+                                }
+                            })
+                            .collect::<io::Result<Vec<_>>>()?;
+                        let values = if selector == "A" {
+                            std::iter::once(OsString::from("set --"))
+                                .chain(transformed)
+                                .collect::<Vec<_>>()
+                        } else {
+                            transformed
+                        };
+                        let values = values
+                            .iter()
+                            .enumerate()
+                            .map(|(index, value)| (index, value.as_os_str()));
+                        let ifs = parameter_ifs(context);
+                        if name == "@" {
+                            append_positional_at(
+                                &mut resolved,
+                                values,
+                                expansion.expand_globs,
+                                expansion.split_fields,
+                                &ifs,
+                            )?;
+                        } else {
+                            append_positional_star(
+                                &mut resolved,
+                                values,
+                                ifs.first().as_ref(),
+                                expansion.expand_globs,
+                                expansion.split_fields,
+                                &ifs,
+                            )?;
+                        }
+                        cursor = expansion.end;
+                        continue;
+                    }
                     let value = match scalar_parameter_value(name, status, invocation, context) {
                         Some(value) => value,
                         None if context.nounset() => {
@@ -932,8 +1001,45 @@ impl Word {
                                 format!("{name}={}", crate::shell_state::quote_set_value(&value))
                             })
                             .into(),
+                        "E" => {
+                            quote_transform_escape(parameter_text(name, &value, context)?).into()
+                        }
                         _ => value,
                     })
+                }
+                ExpansionKind::VariableNames { prefix, joined } => {
+                    let values = context
+                        .variable_names(prefix)
+                        .into_iter()
+                        .map(OsString::from)
+                        .collect::<Vec<_>>();
+                    let ifs = parameter_ifs(context);
+                    if *joined {
+                        append_positional_star(
+                            &mut resolved,
+                            values
+                                .iter()
+                                .enumerate()
+                                .map(|(index, value)| (index, value.as_os_str())),
+                            ifs.first().as_ref(),
+                            expansion.expand_globs,
+                            expansion.split_fields,
+                            &ifs,
+                        )?;
+                    } else {
+                        append_positional_at(
+                            &mut resolved,
+                            values
+                                .iter()
+                                .enumerate()
+                                .map(|(index, value)| (index, value.as_os_str())),
+                            expansion.expand_globs,
+                            expansion.split_fields,
+                            &ifs,
+                        )?;
+                    }
+                    cursor = expansion.end;
+                    continue;
                 }
                 ExpansionKind::ArrayLength(name) => {
                     if context.nounset() && !context.array_has_value(name) {
@@ -5392,6 +5498,25 @@ fn tokenize_in_mode_with_original(
                         literal_word = false;
                         continue;
                     }
+                    if let Some(rest) = parameter.strip_prefix('!')
+                        && let Some((prefix, selector)) = rest.rsplit_once(['@', '*'])
+                        && !prefix.is_empty()
+                        && valid_variable_name(prefix)
+                    {
+                        record_list_expansion(
+                            &mut word,
+                            &format!("${{{parameter}}}"),
+                            ExpansionKind::VariableNames {
+                                prefix: prefix.to_owned(),
+                                joined: selector == "*",
+                            },
+                            quote,
+                            selector == "@",
+                        );
+                        active_word = true;
+                        literal_word = false;
+                        continue;
+                    }
                     if let Some(name) = parameter.strip_prefix('!')
                         && (valid_variable_name(name) || is_positional_parameter(name))
                     {
@@ -5465,10 +5590,11 @@ fn tokenize_in_mode_with_original(
                     }
                     if let Some((base, selector)) = parameter.rsplit_once('@')
                         && !base.is_empty()
-                        && matches!(selector, "A" | "P" | "Q")
+                        && matches!(selector, "A" | "E" | "P" | "Q" | "a")
                         && (array_parameter(base).is_some()
                             || valid_variable_name(base)
                             || is_positional_parameter(base)
+                            || matches!(base, "@" | "*")
                             || matches!(base, "?" | "$" | "#" | "-"))
                     {
                         record_expansion(
@@ -8838,6 +8964,31 @@ fn quote_transform_assignment(name: &str, context: &impl ExpansionContext) -> St
         .variable(name)
         .map(|value| format!("{name}={}", crate::shell_state::quote_set_value(&value)))
         .unwrap_or_else(|| format!("{name}="))
+}
+
+fn quote_transform_escape(value: &str) -> String {
+    let bytes = shell_text::bytes(value);
+    let mut input = bytes.as_ref();
+    let mut output = Vec::with_capacity(bytes.len());
+    while let Some(position) = input.iter().position(|byte| *byte == b'\\') {
+        output.extend_from_slice(&input[..position]);
+        input = &input[position + 1..];
+        if input.is_empty() {
+            output.push(b'\\');
+            break;
+        }
+        let before = output.len();
+        if crate::printf::write_escape(&mut input, &mut output, crate::printf::EscapeMode::Echo)
+            .unwrap_or(false)
+        {
+            break;
+        }
+        if output.len() == before && !input.is_empty() {
+            output.push(b'\\');
+        }
+    }
+    output.extend_from_slice(input);
+    shell_text::from_bytes(&output).into_owned()
 }
 
 pub(crate) fn quote_reusable(value: &str) -> String {

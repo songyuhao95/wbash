@@ -2038,6 +2038,32 @@ fn quoted_at_expands_to_distinct_arguments_and_preserves_empty_values() {
 }
 
 #[test]
+fn parameter_transformations_cover_escape_attributes_arrays_and_prefix_names() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"unset _WBASH_ALPHA _WBASH_ALPINE
+x=' \t\n'
+declare -r scalar=foo
+declare -a values=(one "two words")
+_WBASH_ALPHA=1
+_WBASH_ALPINE=2
+printf 'E:<%s>\n' "${x@E}"
+printf 'attr:<%s>\n' "${scalar@a}"
+printf 'array:<%s>\n' "${values[@]@A}"
+printf 'names:<%s>\n' ${!_WBASH_AL@}"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"E:< \t\n>\nattr:<r>\narray:<declare -a values=([0]=\"one\" [1]=\"two words\")>\nnames:<_WBASH_ALPHA>\nnames:<_WBASH_ALPINE>\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn unquoted_at_splits_fields_and_expands_positional_globs() {
     let directory = TestDirectory::new();
     fs::write(directory.path().join("a.txt"), b"").unwrap();

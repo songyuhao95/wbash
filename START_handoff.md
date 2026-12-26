@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `5636306a84347c61544ae8eba0618cd02cdeda47dea8382f380694024a7a2049` |
+| 最后一次发布包 SHA-256 | `e90ab928e67ccb84b7889aa5d42ce3c6a81b2f769e5131a8cbdd04a7f8b3d819` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -46,6 +46,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 - 本批完成 GNU `exportfunc` 组：支持非标准函数名的 `function` 定义与打印、`export -f`/`declare -fx` 的函数导出、子 Shell 函数导入、here-document 函数体保留，以及超过 16 个 here-document 的 Bash 风格诊断。同步修复参数全局替换的数组边界、脚本位置/行号诊断和 Windows 缺失文件错误；Windows release 串行测试 **458/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，所有 `upstream-run-*` **73/73** 通过；包 SHA-256 为 `df12cf5b1af6f63cdabf7d7a8f8987715b59a9e64183133e2068531e785dd290`。GNU `dbg-support`、`dbg-support2`、`errors`、`execscript`、`nameref`、`new-exp` 仍未登记为通过。
 - 本批实现 `caller` 会话内建和可序列化函数调用帧；支持调用层级输出、Bash 风格 `invalid number` 诊断，并让函数内 `FUNCNAME`、`BASH_SOURCE`、`BASH_LINENO` 共享调用帧数据。新增嵌套函数/源码数组回归。完整 Windows release 串行测试 **458/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，所有 `upstream-run-*` **73/73**；发布包 SHA-256 为 `2976c79f9e42b94b04d01fbc3fb20cdb5e9f7d2817778ef8e506c71e3cc883e3`。GNU `dbg-support`、`dbg-support2`、`errors`、`execscript`、`nameref`、`new-exp` 仍未登记为通过。
 - 本批将 `source` 纳入统一调用帧，补充嵌套 source 的 `FUNCNAME`、`BASH_SOURCE`、`BASH_LINENO` 动态数组上下文；`set -T/+T` 现在切换既有 `functrace` 选项，并新增短选项回归。针对 `dbg-support` 的官方单组试跑仍暴露 DEBUG/RETURN 触发时机、行号和 `BASH_ARGV/BASH_ARGC` 长尾差异，因此未登记该组，也未修改官方断言。完整 Windows release 串行测试 **458/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，所有正式 `upstream-run-*` **73/73**；发布包 SHA-256 为 `148707c0e6b06ceaade6301ef2bc873913699b66a518fc82fc5c8ddab4e02d11`。剩余 GNU 组仍为 `dbg-support`、`dbg-support2`、`errors`、`execscript`、`nameref`、`new-exp`。
+- 本批补齐 Bash 参数转换共享能力：`${var@E}` 反斜杠转义、`${var@a}` 属性、数组与位置参数的 `@Q/@E/@A` 转换，以及 `${!prefix@}`/`${!prefix*}` 前缀变量名枚举；新增 Windows 回归覆盖转义、只读属性、数组声明和 Unicode-safe 变量名展开。完整 Windows release 串行测试 **465/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 均通过；固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，所有正式 `upstream-run-*` **73/73**；最新包 SHA-256 为 `e90ab928e67ccb84b7889aa5d42ce3c6a81b2f769e5131a8cbdd04a7f8b3d819`。GNU `new-exp` 官方组仍因平台路径、历史/模式替换和临时路径等非本批差异未登记，正式通过组仍为 **73/79**。
 
 ## 3. 环境与安全边界
 

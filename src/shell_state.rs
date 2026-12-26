@@ -1892,6 +1892,25 @@ impl ShellState {
         }
     }
 
+    pub(crate) fn variable_names(&self, prefix: &str) -> Vec<String> {
+        let mut names = self
+            .bindings
+            .global
+            .keys()
+            .chain(self.bindings.locals.iter().flat_map(|scope| scope.keys()))
+            .filter(|name| name.starts_with(prefix))
+            .cloned()
+            .collect::<Vec<_>>();
+        names.extend(
+            std::env::vars_os()
+                .filter_map(|(name, _)| name.into_string().ok())
+                .filter(|name| name.starts_with(prefix)),
+        );
+        names.sort();
+        names.dedup();
+        names
+    }
+
     pub(crate) fn pattern_locale(&self) -> PatternLocale {
         let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
             .into_iter()
