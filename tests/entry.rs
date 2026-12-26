@@ -3108,6 +3108,27 @@ fn command_substitution_syntax_is_checked_when_the_branch_executes() {
 }
 
 #[test]
+fn command_substitution_reports_closed_parenthesis_syntax_errors() {
+    let directory = TestDirectory::new();
+    fs::write(
+        directory.path().join("closed.sub"),
+        b": $( for z in 1 2 3; do )\n: $( for z in 1 2 3; done )\necho after\n",
+    )
+    .unwrap();
+    let output = Command::new(WBASH)
+        .current_dir(directory.path())
+        .arg("./closed.sub")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"after\n");
+    assert_eq!(
+        output.stderr,
+        b"./closed.sub: command substitution: line 2: syntax error near unexpected token `)'\n./closed.sub: command substitution: line 2: ` for z in 1 2 3; do )'\n./closed.sub: command substitution: line 3: syntax error near unexpected token `done'\n./closed.sub: command substitution: line 3: ` for z in 1 2 3; done )'\n"
+    );
+}
+
+#[test]
 fn backtick_command_substitution_reports_script_lines_and_keeps_trailing_escape() {
     let directory = TestDirectory::new();
     fs::write(
@@ -5228,17 +5249,20 @@ fn declare_plus_array_keeps_arrays_and_rejects_attribute_removal() {
 }
 
 #[test]
-fn declare_plus_readonly_and_trace_remove_attributes() {
+fn declare_plus_readonly_rejects_removing_readonly() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
             "-c",
-            "declare -r WBASH_PLUS_R=value; declare +r WBASH_PLUS_R; WBASH_PLUS_R=changed; printf 'value:%s status:%s\\n' \"$WBASH_PLUS_R\" \"$?\"; f(){ :; }; declare -ft f; declare +t f; declare -ft f; declare +t f; printf 'done\\n'",
+            "set +e; declare -r WBASH_PLUS_R=value; declare +r WBASH_PLUS_R; printf 'value:%s status:%s\\n' \"$WBASH_PLUS_R\" \"$?\"; f(){ :; }; declare -ft f; declare +t f; declare -ft f; declare +t f; printf 'done\\n'",
         ])
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"value:changed status:0\ndone\n");
-    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(result.stdout, b"value:value status:1\ndone\n");
+    assert_eq!(
+        result.stderr,
+        b"wbash: line 0: declare: WBASH_PLUS_R: readonly variable\n"
+    );
 }
 
 #[test]
@@ -7687,6 +7711,20 @@ fn test_diagnostics_in_scripts_use_builtin_names() {
             script.display()
         )
     );
+}
+
+#[test]
+fn posix_special_builtin_redirection_failure_exits() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "exec 9<missing-file || printf 'continued\\n'; set -o posix; exec 9<missing-file || printf 'continued\\n'",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.stdout, b"continued\n");
 }
 
 #[test]

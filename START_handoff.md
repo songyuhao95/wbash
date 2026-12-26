@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `68db52b229afee2561c43924469c7577852dbba91915042a4292c7c90dce610e` |
+| 最后一次发布包 SHA-256 | `8ea94ab6a82474adcb416db987bf1d372ac97a9e1863b14e42cf0bbddd910575` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -55,7 +55,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 - 本批修正 `readonly ref` 的 nameref 语义：只读属性落到引用目标，写目标时报告 Bash 风格的 `readonly variable`，同时保留 `for` 循环修改引用目标名称的既有行为；新增 `readonly_nameref_protects_the_target` 回归。临时 `nameref` 官方组试跑仍因动态下标、复杂属性传播、循环引用诊断和 `mapfile`/`read` 目标差异未登记。完整 Windows release 串行测试 **471/0/1**，发布入口 **133/133**，`cargo fmt --check`、Clippy `-D warnings` 均通过；固定 CentOS 全量矩阵 **888/889**，唯一失败仍为环境 ACL 限制 `acl-named`，正式 `upstream-run-*` **74/74** 通过；最新包 SHA-256 为 `3656fc55670e212709327f68d0436bee57197302fb33e63ed1149adc95d7dfd5`。
 - 本批修复 `read -a` 与 `mapfile` 对 nameref 数组元素目标的 Bash 兼容诊断：先解析最终引用目标，拒绝 `values[0]` 这类数组元素作为整体数组名，并统一使用反引号诊断；新增 `read_and_mapfile_reject_nameref_array_element_targets` 回归。完整 Windows release 串行测试 **472/0/1**，发布入口 **133/133**，`cargo fmt --check`、Clippy `-D warnings` 均通过；固定 CentOS 全量矩阵 **888/889**，唯一失败仍为环境 ACL 限制 `acl-named`，正式 `upstream-run-*` **74/74** 通过；最新包 SHA-256 为 `d03c5c86d0e4cf712dfb7287fe1a3b75d95f3d64c7d3585503e2f8325229eeae`。GNU 官方 `nameref` 组仍未登记，剩余差异集中在循环引用、动态下标、复杂属性传播、readonly 诊断及 `coproc` 长尾语义。
 - 本批深化内建错误兼容：只读函数持久化并禁止重定义/`unset -f`，补齐 `declare -fr`/`readonly -f` 查询；`unset` 支持函数/变量模式组合及变量优先级；`hash`、`shift`、`break`/`continue`、`source`/`.`、`declare`、`let`、`enable`、`umask` 等错误路径统一 Bash 风格诊断，且命令字符串不错误附加 `line 0`。`source` 与 `.` 现在使用正确的命令名、usage 和脚本位置；新增只读函数、错误选项和循环控制回归。完整 Windows release 串行测试 **474/0/1**，发布入口 **133/133**，`cargo fmt --check`、Clippy `-D warnings` 均通过；固定 CentOS 全量矩阵 **888/889**，唯一失败仍为环境 ACL 限制 `acl-named`，所有正式 `upstream-run-*` **74/74** 通过；最新包 SHA-256 为 `e4b6fa11217ecf4f6e07dee968dd30cf0695da48128d15d2563f10fdccab16b9`。GNU `errors` 仍未登记，官方单组差异主要集中在完整命令诊断格式、历史展开、信号/作业长尾和 Windows/Unix 路径语义。
-- 本批继续收敛共享错误诊断：`exec`、`eval`、`command`、`set`、`shopt`、`export`、`read`、`kill` 和非交互 `bg`/`fg` 的非法选项、无效标识符、信号参数、usage 与脚本位置按 Bash 4.4 形式输出；`shopt -s -u` 明确拒绝同时设置和取消选项，`read` 的 command-string 路径不再泄露 `line 0`。新增差分试跑仍未登记 GNU `errors`，其余差异集中在 malformed command substitution、历史展开、复杂 nounset/数组诊断及 Windows/Unix 路径语义。Windows release 串行测试 **476/0/1**，发布入口 **133/133**，`cargo fmt --check`、Clippy `-D warnings` 均通过；固定 CentOS 全量矩阵 **888/889**，唯一失败仍为环境 ACL 限制 `acl-named`，所有正式 `upstream-run-*` **74/74** 通过；最新包 SHA-256 为 `68db52b229afee2561c43924469c7577852dbba91915042a4292c7c90dce610e`。
+- 本批继续收敛共享错误与控制流语义：`declare +r` 拒绝清除只读属性，`read` 在读取前校验变量名和只读目标，`builtin`/`return` 使用统一脚本位置诊断；不完整命令替换区分 `)` 与 `done` 语法 token；`for` 循环体使用实际体首行作为诊断基准；POSIX 模式下特殊内建的重定向失败会终止当前 Shell。新增命令替换、非法 `for` 变量、POSIX 重定向和只读属性回归。GNU `errors` 仅做单组试跑，因复杂诊断、nounset/间接展开及 Windows/Unix 路径长尾仍未登记，官方断言未修改。Windows release 串行测试 **476/0/1**，发布入口 **133/133**，`cargo fmt --check`、Clippy `-D warnings` 均通过；固定 CentOS 全量矩阵 **888/889**，唯一失败仍为环境 ACL 限制 `acl-named`，所有正式 `upstream-run-*` **74/74** 通过；最新包 SHA-256 为 `8ea94ab6a82474adcb416db987bf1d372ac97a9e1863b14e42cf0bbddd910575`。
 
 ## 3. 环境与安全边界
 

@@ -2226,6 +2226,7 @@ pub struct ForCommand {
     pub variable_valid: bool,
     pub words: Option<Vec<Word>>,
     pub trace_words: String,
+    pub line_offset: usize,
     pub body: Vec<Pipeline>,
 }
 
@@ -4224,16 +4225,41 @@ fn parse_for(
         }
     };
 
-    let (header_tokens, body) = if let Some(body) = brace_body {
+    let (header_tokens, body, line_offset) = if let Some(body) = brace_body {
         let body = parse(&body, allow_newlines, aliases, extglob)?;
-        (&header[..], body)
+        let line = source[..source.find('{').unwrap_or(0) + 1]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1;
+        let end_line = source.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        (&header[..], body, end_line.saturating_sub(line))
     } else {
         let Some(Token::Reserved(ReservedWord::Do, do_range)) = header.last() else {
             return Err(MISSING_FOR_DO);
         };
-        let body_source = source[do_range.end..closing.start].trim();
+        let body_range = do_range.end..closing.start;
+        let body_source = source[body_range.clone()].trim();
         let body = parse(body_source, allow_newlines, aliases, extglob)?;
-        (&header[..header.len() - 1], body)
+        let body_start = body_range.start
+            + source[body_range.clone()]
+                .find(|character: char| !character.is_whitespace())
+                .unwrap_or(body_range.len());
+        let body_line = source[..body_start]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1;
+        let closing_line = source[..closing.start]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1;
+        (
+            &header[..header.len() - 1],
+            body,
+            closing_line.saturating_sub(body_line),
+        )
     };
     let mut header_tokens = header_tokens;
     while header_tokens.last().is_some_and(|token| {
@@ -4306,6 +4332,7 @@ fn parse_for(
         variable_valid,
         words,
         trace_words,
+        line_offset,
         body,
     }))
 }
@@ -8788,11 +8815,7 @@ fn array_subscript_end(source: &str, start: usize) -> Option<usize> {
 }
 
 fn unbound_parameter_name(name: &str) -> String {
-    if is_positional_parameter(name) {
-        format!("${name}")
-    } else {
-        name.to_owned()
-    }
+    name.to_owned()
 }
 
 fn is_scalar_parameter(name: &str) -> bool {

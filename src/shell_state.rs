@@ -4114,6 +4114,46 @@ impl ShellState {
         } else {
             input
         };
+        for name in &names {
+            let name = name.to_string_lossy();
+            let element = array_reference_operand(&name);
+            if element.is_none() && !valid_variable_name(&name) {
+                let _ = write_builtin_error(
+                    errors,
+                    location.filter(|(_, line)| *line > 0),
+                    "read",
+                    format_args!("`{name}': not a valid identifier"),
+                );
+                return 2;
+            }
+            if array && element.is_none() {
+                let target = self.resolve_reference(&name);
+                if !valid_variable_name(&target) {
+                    let _ = write_builtin_error(
+                        errors,
+                        location.filter(|(_, line)| *line > 0),
+                        "read",
+                        format_args!("`{target}': not a valid identifier"),
+                    );
+                    return 2;
+                }
+                if self.check_writable(&target).is_err() {
+                    write_job_runtime_error(
+                        errors,
+                        location.filter(|(_, line)| *line > 0),
+                        format_args!("{target}: readonly variable"),
+                    );
+                    return 1;
+                }
+            } else if element.is_none() && self.check_writable(&name).is_err() {
+                write_job_runtime_error(
+                    errors,
+                    location.filter(|(_, line)| *line > 0),
+                    format_args!("{name}: readonly variable"),
+                );
+                return 1;
+            }
+        }
         if let Some(prompt) = prompt.filter(|_| input_is_terminal) {
             let _ = errors.write_all(prompt.as_encoded_bytes());
             let _ = errors.flush();
@@ -5642,6 +5682,14 @@ impl ShellState {
             if remove_readonly {
                 let target = self.resolve_reference(&variable_name);
                 let target_scope = self.variable_scope(&target);
+                if self
+                    .binding_at(target_scope, &target)
+                    .is_some_and(|binding| binding.readonly)
+                {
+                    diagnostics.report(format_args!("{variable_name}: readonly variable"));
+                    status = 1;
+                    continue;
+                }
                 self.binding_mut_at(target_scope, &target).readonly = false;
             }
             if array_element.is_some()

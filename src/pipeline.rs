@@ -2754,6 +2754,7 @@ fn run_for(compound: ForCommand, streams: &mut Streams, session: &mut Session<'_
     }
 
     let mut status = 0;
+    let body_line = session.line.saturating_sub(compound.line_offset);
     for value in values {
         session.trace(
             streams,
@@ -2771,7 +2772,12 @@ fn run_for(compound: ForCommand, streams: &mut Streams, session: &mut Session<'_
             session.runtime_diagnostic(streams, &error);
             return 1;
         }
-        run_sequence(compound.body.clone(), session, Some(streams));
+        run_sequence_at(
+            compound.body.clone(),
+            session,
+            Some(streams),
+            Some(body_line),
+        );
         status = session.status;
         if session.loop_should_stop() {
             break;
@@ -3521,10 +3527,19 @@ impl<'a> Session<'a> {
         if error.kind() == io::ErrorKind::Interrupted {
             return 130;
         }
-        if let Some(source) = error
-            .to_string()
-            .strip_prefix("command substitution syntax:")
-        {
+        let error_text = error.to_string();
+        let (token, source) =
+            if let Some(source) = error_text.strip_prefix("command substitution syntax token:") {
+                let Some((token, source)) = source.split_once(':') else {
+                    return 1;
+                };
+                (token, source)
+            } else if let Some(source) = error_text.strip_prefix("command substitution syntax:") {
+                (")", source)
+            } else {
+                ("", "")
+            };
+        if !source.is_empty() {
             let name = self.diagnostic_location().map_or_else(
                 || "wbash".into(),
                 |(name, _)| shell_text::to_native(name).to_string_lossy().into_owned(),
@@ -3539,7 +3554,7 @@ impl<'a> Session<'a> {
                 format!("{source} ")
             };
             streams.diagnostic(format_args!(
-                "{name}: command substitution: line {line}: syntax error near unexpected token `)'"
+                "{name}: command substitution: line {line}: syntax error near unexpected token `{token}'"
             ));
             streams.diagnostic(format_args!(
                 "{name}: command substitution: line {line}: `{})'",
@@ -3877,7 +3892,13 @@ impl<'a> Session<'a> {
                 ) {
                     self.abort_sequence = true;
                 }
-                if error == "expected 'fi'" {
+                if error == shell::MISSING_FOR_DO {
+                    return Err(io::Error::other(format!(
+                        "command substitution syntax token:done:{}",
+                        source.trim_end_matches(['\r', '\n', ' ', '\t'])
+                    )));
+                }
+                if matches!(error, shell::INCOMPLETE_COMPOUND_COMMAND | "expected 'fi'") {
                     return Err(io::Error::other(format!(
                         "command substitution syntax:{}",
                         source.trim_end_matches(['\r', '\n', ' ', '\t'])
@@ -5105,6 +5126,15 @@ fn start(
     }
     for redirect in stage.redirects {
         if let Err(error) = streams.redirect(redirect, session, &mut substitution_status) {
+            if session.state.posix
+                && !in_pipeline
+                && words
+                    .first()
+                    .and_then(|word| word.to_str())
+                    .is_some_and(is_posix_special_builtin)
+            {
+                session.exit_requested = true;
+            }
             return expansion_failed(&mut streams, error, session);
         }
     }
@@ -6120,6 +6150,16 @@ fn execute_prepared(
         if let Some(result) = shell_help(name, rest, &mut streams) {
             return result;
         }
+        let name_text = name.to_string_lossy();
+        if !crate::type_builtin::is_builtin(&name_text)
+            || !session.state.builtin_enabled(&name_text)
+        {
+            session.runtime_diagnostic(
+                &mut streams,
+                &format!("builtin: {name_text}: not a shell builtin"),
+            );
+            return StageResult::Status(1);
+        }
         return execute_prepared(name, rest, source_prefix, in_pipeline, streams, session);
     }
     if program == "time" {
@@ -6374,9 +6414,10 @@ fn execute_prepared(
     }
     if program == "return" {
         if session.function_depth == 0 && session.source_depth == 0 {
-            streams.error(format_args!(
-                "return: can only `return' from a function or sourced script"
-            ));
+            session.runtime_diagnostic(
+                &mut streams,
+                &"return: can only `return' from a function or sourced script",
+            );
             return StageResult::Status(1);
         }
         let status = match arguments {
@@ -6386,16 +6427,19 @@ fn execute_prepared(
                 .and_then(|value| value.parse::<i32>().ok())
                 .map_or_else(
                     || {
-                        streams.error(format_args!(
-                            "return: {}: numeric argument required",
-                            arguments[0].to_string_lossy()
-                        ));
+                        session.runtime_diagnostic(
+                            &mut streams,
+                            &format!(
+                                "return: {}: numeric argument required",
+                                arguments[0].to_string_lossy()
+                            ),
+                        );
                         2
                     },
                     |status| i32::from(status as u8),
                 ),
             _ => {
-                streams.error(format_args!("return: too many arguments"));
+                session.runtime_diagnostic(&mut streams, &"return: too many arguments");
                 1
             }
         };
