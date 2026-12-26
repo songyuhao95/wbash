@@ -5294,7 +5294,16 @@ fn start_prepared(
                         }
                         b'v' => mode = Some('v'),
                         b'V' => mode = Some('V'),
-                        _ => {}
+                        other => {
+                            session.runtime_diagnostic(
+                                &mut streams,
+                                &format_args!("command: -{}: invalid option", char::from(other)),
+                            );
+                            streams.diagnostic(format_args!(
+                                "command: usage: command [-pVv] command [arg ...]"
+                            ));
+                            return StageResult::Status(2);
+                        }
                     }
                 }
                 index += 1;
@@ -6184,7 +6193,10 @@ fn execute_prepared(
                         consumed = true;
                     }
                     _ => {
-                        streams.diagnostic(format_args!("exec: -{flag}: invalid option"));
+                        session.runtime_diagnostic(
+                            &mut streams,
+                            &format_args!("exec: -{flag}: invalid option"),
+                        );
                         streams.diagnostic(format_args!(
                             "exec: usage: exec [-cl] [-a name] [command [arguments ...]] [redirection ...]"
                         ));
@@ -6278,6 +6290,17 @@ fn execute_prepared(
         return result;
     }
     if program == "eval" {
+        if let Some(argument) = arguments.first().and_then(|argument| argument.to_str())
+            && argument.starts_with('-')
+            && argument != "--"
+        {
+            session.runtime_diagnostic(
+                &mut streams,
+                &format_args!("eval: {argument}: invalid option"),
+            );
+            streams.diagnostic(format_args!("eval: usage: eval [arg ...]"));
+            return StageResult::Status(2);
+        }
         let mut source = String::new();
         for (index, argument) in arguments.iter().enumerate() {
             let Some(argument) = argument.to_str() else {
@@ -6915,10 +6938,9 @@ fn run_source(
                 streams,
                 &format_args!("{program}: {}: invalid option", option.to_string_lossy()),
             );
-            session.runtime_diagnostic(
-                streams,
-                &format_args!("{program}: usage: {program} filename [arguments]"),
-            );
+            streams.diagnostic(format_args!(
+                "{program}: usage: {program} filename [arguments]"
+            ));
             return 2;
         }
         _ => arguments,
@@ -6928,10 +6950,9 @@ fn run_source(
             streams,
             &format_args!("{program}: filename argument required"),
         );
-        session.runtime_diagnostic(
-            streams,
-            &format_args!("{program}: usage: {program} filename [arguments]"),
-        );
+        streams.diagnostic(format_args!(
+            "{program}: usage: {program} filename [arguments]"
+        ));
         return 2;
     };
     let path = resolve_source_path(filename, session);

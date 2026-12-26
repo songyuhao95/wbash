@@ -2807,7 +2807,7 @@ impl ShellState {
                     &self.disabled_builtins,
                 )
             }
-            "trap" => self.trap(arguments, output, errors),
+            "trap" => self.trap(arguments, output, errors, location),
             "kill" => self.kill_builtin(arguments, output, errors, location),
             "shopt" => self.shopt(arguments, output, errors, location),
             "ulimit" => self.open_file_limit.execute(arguments, output, errors),
@@ -3579,16 +3579,20 @@ impl ShellState {
             }
             if argument == "-s" || argument == "-n" {
                 let Some(specification) = arguments.get(index + 1) else {
-                    let _ = writeln!(
+                    let _ = write_builtin_error(
                         errors,
-                        "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]"
+                        location,
+                        "kill",
+                        format_args!("{argument}: option requires an argument"),
                     );
                     return 2;
                 };
                 let Some(number) = signal_spec(specification) else {
-                    let _ = writeln!(
+                    let _ = write_builtin_error(
                         errors,
-                        "kill: {specification}: invalid signal specification"
+                        location,
+                        "kill",
+                        format_args!("{specification}: invalid signal specification"),
                     );
                     return 1;
                 };
@@ -3600,9 +3604,11 @@ impl ShellState {
                 && !specification.is_empty()
             {
                 let Some(number) = signal_spec(specification) else {
-                    let _ = writeln!(
+                    let _ = write_builtin_error(
                         errors,
-                        "kill: {specification}: invalid signal specification"
+                        location,
+                        "kill",
+                        format_args!("{specification}: invalid signal specification"),
                     );
                     return 1;
                 };
@@ -3620,6 +3626,17 @@ impl ShellState {
                 signal = number;
                 index += 1;
                 continue;
+            }
+            if let Some(specification) =
+                argument.strip_prefix('-').filter(|value| !value.is_empty())
+            {
+                let _ = write_builtin_error(
+                    errors,
+                    location,
+                    "kill",
+                    format_args!("{specification}: invalid signal specification"),
+                );
+                return 1;
             }
             break;
         }
@@ -3672,9 +3689,11 @@ impl ShellState {
                 continue;
             }
             let Ok(pid) = target.parse::<i32>() else {
-                let _ = writeln!(
+                let _ = write_builtin_error(
                     errors,
-                    "kill: {target}: arguments must be process or job IDs"
+                    location,
+                    "kill",
+                    format_args!("`{target}': not a pid or valid job spec"),
                 );
                 status = 1;
                 continue;
@@ -3755,6 +3774,7 @@ impl ShellState {
         arguments: &[OsString],
         output: &mut dyn Write,
         errors: &mut dyn Write,
+        location: Option<(&OsStr, usize)>,
     ) -> i32 {
         if arguments.first().is_some_and(|argument| argument == "-l") {
             write_signal_table(output);
@@ -3762,6 +3782,33 @@ impl ShellState {
         }
         if arguments.first().is_some_and(|argument| argument == "-p") {
             let filters = &arguments[1..];
+            for filter in filters {
+                let text = filter.to_string_lossy();
+                if text.starts_with('-') {
+                    report_builtin_runtime(
+                        "trap",
+                        location,
+                        errors,
+                        format_args!("{text}: invalid option"),
+                    );
+                    let _ = writeln!(errors, "trap: usage: trap [-lp] [[arg] signal_spec ...]");
+                    return 2;
+                }
+                let valid = text.eq_ignore_ascii_case("EXIT")
+                    || text.eq_ignore_ascii_case("ERR")
+                    || text.eq_ignore_ascii_case("DEBUG")
+                    || text.eq_ignore_ascii_case("RETURN")
+                    || signal_spec(&text).is_some();
+                if !valid {
+                    report_builtin_runtime(
+                        "trap",
+                        location,
+                        errors,
+                        format_args!("{text}: invalid signal specification"),
+                    );
+                    return 1;
+                }
+            }
             for (signal, action) in self.trap_entries() {
                 if !filters.is_empty()
                     && !filters.iter().any(|filter| {
@@ -3816,7 +3863,12 @@ impl ShellState {
             } else if let Some(name) = signal_spec(&signal).and_then(signal_name) {
                 name
             } else {
-                let _ = writeln!(errors, "trap: {signal}: invalid signal specification");
+                report_builtin_runtime(
+                    "trap",
+                    location,
+                    errors,
+                    format_args!("{signal}: invalid signal specification"),
+                );
                 return 1;
             };
             if matches!(signal, "KILL" | "STOP") {
@@ -3830,7 +3882,7 @@ impl ShellState {
                 && let Some(number) = number
                 && let Err(error) = crate::children::subscribe_signal(number)
             {
-                let _ = writeln!(errors, "trap: {signal}: {error}");
+                report_builtin_runtime("trap", location, errors, format_args!("{signal}: {error}"));
                 return 1;
             }
             if signal == "ERR" {
@@ -4309,7 +4361,12 @@ impl ShellState {
             };
             let name = self.resolve_reference(raw_name);
             if !valid_variable_name(&name) {
-                let _ = writeln!(errors, "read: `{name}': not a valid identifier");
+                let _ = write_builtin_error(
+                    errors,
+                    location.filter(|(_, line)| *line > 0),
+                    "read",
+                    format_args!("`{name}': not a valid identifier"),
+                );
                 return 2;
             }
             let values = fields.into_iter().enumerate().collect();
@@ -4326,7 +4383,12 @@ impl ShellState {
             let name = name.to_string_lossy();
             let element = array_reference_operand(&name);
             if element.is_none() && !valid_variable_name(&name) {
-                let _ = writeln!(errors, "read: {name}: not a valid identifier");
+                let _ = write_builtin_error(
+                    errors,
+                    location.filter(|(_, line)| *line > 0),
+                    "read",
+                    format_args!("`{name}': not a valid identifier"),
+                );
                 return 2;
             }
             let value = scalar_values.get(position).cloned().unwrap_or_default();
@@ -4347,7 +4409,20 @@ impl ShellState {
                 None => self.assign(&name, &value),
             };
             if let Err(error) = assigned {
-                let _ = writeln!(errors, "read: {error}");
+                if error.to_string().ends_with("readonly variable") {
+                    write_job_runtime_error(
+                        errors,
+                        location.filter(|(_, line)| *line > 0),
+                        format_args!("{error}"),
+                    );
+                } else {
+                    let _ = write_builtin_error(
+                        errors,
+                        location.filter(|(_, line)| *line > 0),
+                        "read",
+                        format_args!("{error}"),
+                    );
+                }
                 return 1;
             }
         }
@@ -4589,6 +4664,11 @@ impl ShellState {
         let mut status = 0;
         for argument in arguments {
             let specification = argument.to_string_lossy();
+            if self.background_jobs.is_empty() && self.monitor_generation == 0 {
+                write_job_runtime_error(errors, location, format_args!("{name}: no job control"));
+                status = 1;
+                continue;
+            }
             let index = match job_control::resolve_job(&self.background_jobs, &specification) {
                 Ok(index) => index,
                 Err(error) => {
@@ -4972,6 +5052,8 @@ impl ShellState {
         let mut mode = 'p';
         let mut print_flag = false;
         let mut set_options = false;
+        let mut saw_set = false;
+        let mut saw_unset = false;
         let mut operands = Vec::new();
         for argument in arguments {
             match argument.to_str() {
@@ -4979,8 +5061,14 @@ impl ShellState {
                 Some(option) if option.starts_with('-') => {
                     for flag in option[1..].chars() {
                         match flag {
-                            's' => mode = 's',
-                            'u' => mode = 'u',
+                            's' => {
+                                mode = 's';
+                                saw_set = true;
+                            }
+                            'u' => {
+                                mode = 'u';
+                                saw_unset = true;
+                            }
                             'q' => mode = 'q',
                             'p' => print_flag = true,
                             'o' => set_options = true,
@@ -5001,6 +5089,14 @@ impl ShellState {
                 }
                 _ => operands.push(argument.to_string_lossy().into_owned()),
             }
+        }
+        if saw_set && saw_unset {
+            write_set_diagnostic(
+                errors,
+                location,
+                format_args!("shopt: cannot set and unset shell options simultaneously"),
+            );
+            return 2;
         }
         if set_options {
             return self.shopt_set_options(&operands, mode, print_flag, output, errors, location);
@@ -6344,7 +6440,7 @@ impl ShellState {
                     "export",
                     location,
                     errors,
-                    format_args!("not a valid identifier: {operand}"),
+                    format_args!("`{operand}': not a valid identifier"),
                 );
                 status = 1;
                 continue;
@@ -7158,7 +7254,11 @@ fn set(
             write_set_diagnostic(
                 errors,
                 location,
-                format_args!("set: unsupported option {option}"),
+                format_args!("set: {option}: invalid option"),
+            );
+            let _ = writeln!(
+                errors,
+                "set: usage: set [-abefhkmnptuvxBCHP] [-o option-name] [--] [arg ...]"
             );
             return 2;
         }
