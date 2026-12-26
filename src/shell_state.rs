@@ -556,6 +556,8 @@ pub struct ShellState {
     #[serde(default)]
     pub(crate) function_stack: Vec<String>,
     #[serde(default)]
+    pub(crate) call_stack: Vec<CallFrame>,
+    #[serde(default)]
     pub(crate) getopts_states: BTreeMap<usize, (usize, usize)>,
     #[serde(default)]
     pub(crate) traps: HashMap<String, String>,
@@ -635,6 +637,13 @@ pub struct ShellState {
     pub(crate) last_random_value: Cell<i32>,
     #[serde(skip)]
     pub(crate) temporary_assignments: BTreeMap<String, usize>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct CallFrame {
+    pub(crate) name: String,
+    pub(crate) source: String,
+    pub(crate) line: usize,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1055,6 +1064,7 @@ pub fn has_session_builtin(program: &str) -> bool {
             | "ulimit"
             | "umask"
             | "enable"
+            | "caller"
             | "jobs"
             | "fg"
             | "bg"
@@ -1327,14 +1337,74 @@ impl ShellState {
         self.bindings.locals.push(HashMap::new());
     }
 
-    pub(crate) fn enter_named_function(&mut self, name: &str) {
+    pub(crate) fn enter_named_function(&mut self, name: &str, source: &str, line: usize) {
         self.enter_function();
         self.function_stack.push(name.to_owned());
+        self.call_stack.push(CallFrame {
+            name: name.to_owned(),
+            source: source.to_owned(),
+            line: line.max(1),
+        });
     }
 
     pub(crate) fn leave_named_function(&mut self) {
         self.function_stack.pop();
+        self.call_stack.pop();
         self.leave_function();
+    }
+
+    fn caller(
+        &self,
+        arguments: &[OsString],
+        output: &mut dyn Write,
+        errors: &mut dyn Write,
+        location: Option<(&OsStr, usize)>,
+    ) -> i32 {
+        let index = match arguments {
+            [] => 0,
+            [value] => match value.to_str().and_then(|value| value.parse::<usize>().ok()) {
+                Some(index) => index,
+                None => {
+                    if let Some((name, line)) = location {
+                        let _ = writeln!(
+                            errors,
+                            "{}: line {line}: caller: {value}: invalid number",
+                            shell_text::to_native(name).to_string_lossy(),
+                            value = value.to_string_lossy()
+                        );
+                    } else {
+                        let _ = writeln!(
+                            errors,
+                            "caller: {}: invalid number",
+                            value.to_string_lossy()
+                        );
+                    }
+                    let _ = writeln!(errors, "caller: usage: caller [expr]");
+                    return 1;
+                }
+            },
+            _ => {
+                if let Some((name, line)) = location {
+                    let _ = writeln!(
+                        errors,
+                        "{}: line {line}: caller: too many arguments",
+                        shell_text::to_native(name).to_string_lossy()
+                    );
+                } else {
+                    let _ = writeln!(errors, "caller: too many arguments");
+                }
+                return 1;
+            }
+        };
+        let Some(frame) = self.call_stack.iter().rev().nth(index) else {
+            return 1;
+        };
+        if index == 0 {
+            let _ = writeln!(output, "{} {}", frame.line, frame.source);
+        } else {
+            let _ = writeln!(output, "{} {} {}", frame.line, frame.name, frame.source);
+        }
+        0
     }
 
     pub(crate) fn completion_local(&mut self, name: &str, value: Option<String>) {
@@ -1941,7 +2011,9 @@ impl ShellState {
         read: impl FnOnce(&BTreeMap<usize, String>) -> T,
     ) -> Option<T> {
         let values = self.indexed_array(name)?;
-        if (values.is_empty() || name == "DIRSTACK")
+        if (values.is_empty()
+            || name == "DIRSTACK"
+            || (matches!(name, "BASH_SOURCE" | "BASH_LINENO") && !self.call_stack.is_empty()))
             && self.variable_scope(name) == VariableScope::GLOBAL
             && let Some(special_values) = self.dynamic_special_array(name)
         {
@@ -1952,17 +2024,46 @@ impl ShellState {
 
     fn dynamic_special_array(&self, name: &str) -> Option<BTreeMap<usize, String>> {
         match name {
-            "FUNCNAME" => Some(
-                self.function_stack
+            "FUNCNAME" => {
+                let mut values = self
+                    .function_stack
                     .iter()
                     .rev()
                     .enumerate()
                     .map(|(index, function)| (index, function.clone()))
-                    .collect(),
-            ),
+                    .collect::<BTreeMap<_, _>>();
+                if !values.is_empty() {
+                    let index = values.len();
+                    values.insert(index, "main".to_owned());
+                }
+                Some(values)
+            }
             "DIRSTACK" => {
                 let values = self.directory_stack_values();
                 Some(values.into_iter().enumerate().collect())
+            }
+            "BASH_SOURCE" if !self.call_stack.is_empty() => {
+                let mut values = self
+                    .call_stack
+                    .iter()
+                    .rev()
+                    .map(|frame| frame.source.clone())
+                    .enumerate()
+                    .collect::<BTreeMap<_, _>>();
+                let base = self.call_stack.first()?.source.clone();
+                values.insert(values.len(), base);
+                Some(values)
+            }
+            "BASH_LINENO" if !self.call_stack.is_empty() => {
+                let mut values = self
+                    .call_stack
+                    .iter()
+                    .rev()
+                    .map(|frame| frame.line.to_string())
+                    .enumerate()
+                    .collect::<BTreeMap<_, _>>();
+                values.insert(values.len(), "0".to_owned());
+                Some(values)
             }
             "GROUPS" => Some(
                 self.shell_groups
@@ -2644,6 +2745,7 @@ impl ShellState {
                 crate::shell_builtins::umask_in_session(self, arguments, output, errors, location)
             }
             "enable" => self.enable_builtin(arguments, output, errors, location),
+            "caller" => self.caller(arguments, output, errors, location),
             "jobs" => self.jobs(arguments, output, errors, location),
             "fg" | "bg" => {
                 self.foreground_background(program == "fg", arguments, output, errors, location)

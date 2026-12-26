@@ -29,7 +29,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 | 发布工具入口 | **133 / 133 通过**（`scripts/verify-package.py`） |
 | `cargo fmt --check` | 通过 |
 | Clippy（`-D warnings`，all targets） | 通过 |
-| 最后一次发布包 SHA-256 | `df12cf5b1af6f63cdabf7d7a8f8987715b59a9e64183133e2068531e785dd290` |
+| 最后一次发布包 SHA-256 | `2976c79f9e42b94b04d01fbc3fb20cdb5e9f7d2817778ef8e506c71e3cc883e3` |
 
 说明：
 - 发布包、测试驱动、矩阵输出和临时试跑脚本均为可重建产物，按第 4 节生成。
@@ -44,6 +44,7 @@ wbash 用 **Rust + Win32 原生**在 Windows x64 上实现一个与 Linux Bash �
 - 本批修复普通 `declare/typeset` 对 nameref 目标的属性操作：`-a/-A/-i/-x` 和元素赋值先解析引用目标，再执行声明、数组元素写入和属性更新；复合数组下标保持原始表达式，既有引用链、数组元素和 `for` nameref 回归继续通过。新增 `declarations_follow_nameref_targets_for_array_and_integer_attributes`，Windows release 串行测试 **453/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **886/887**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **72/72**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `b96cce68154910d378881d9fe82f1e7976b791e85aa89914037c6330fa075488`。GNU 官方 `nameref` 组仍未登记，避免把未通过的长尾差分混入正式矩阵。
 - 本批补齐 `set -n`/`set +n` 到 `noexec` 选项，并在运行阶段跳过命令；为 Shell 快照、显式子 Shell 和管道 worker 暴露正确的 `BASH_SUBSHELL` 深度；`shopt -s execfail` 下失败的 `exec` 保留脚本执行并返回失败状态。新增 3 项 Windows 回归，release 串行测试 **458/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **886/887**，唯一失败仍为环境 ACL 限制 `acl-named`，所有 `upstream-run-*` **72/72** 通过；包 SHA-256 为 `7b147173ff0f01c8cc6b56fe1ff46d969b2d08b8b0f15cfe4c51d95b363c93f6`。GNU `execscript` 仍未登记：完整官方组在 Windows 上涉及 Unix 执行位、`/bin/*`、设备文件和终端语义，不能通过削弱 `.right` 断言或单侧夹具伪造。
 - 本批完成 GNU `exportfunc` 组：支持非标准函数名的 `function` 定义与打印、`export -f`/`declare -fx` 的函数导出、子 Shell 函数导入、here-document 函数体保留，以及超过 16 个 here-document 的 Bash 风格诊断。同步修复参数全局替换的数组边界、脚本位置/行号诊断和 Windows 缺失文件错误；Windows release 串行测试 **458/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，所有 `upstream-run-*` **73/73** 通过；包 SHA-256 为 `df12cf5b1af6f63cdabf7d7a8f8987715b59a9e64183133e2068531e785dd290`。GNU `dbg-support`、`dbg-support2`、`errors`、`execscript`、`nameref`、`new-exp` 仍未登记为通过。
+- 本批实现 `caller` 会话内建和可序列化函数调用帧；支持调用层级输出、Bash 风格 `invalid number` 诊断，并让函数内 `FUNCNAME`、`BASH_SOURCE`、`BASH_LINENO` 共享调用帧数据。新增嵌套函数/源码数组回归。完整 Windows release 串行测试 **458/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，所有 `upstream-run-*` **73/73**；发布包 SHA-256 为 `2976c79f9e42b94b04d01fbc3fb20cdb5e9f7d2817778ef8e506c71e3cc883e3`。GNU `dbg-support`、`dbg-support2`、`errors`、`execscript`、`nameref`、`new-exp` 仍未登记为通过。
 
 ## 3. 环境与安全边界
 
@@ -275,6 +276,7 @@ python .\scripts\centos-reference.py `
 - 2026-12-25，登记并通过 GNU `comsub-posix` 组：修复 `$((...))` 与命令替换的歧义解析、跨行算术展开函数打印中的 `<<`/`>>` 保留，以及不完整 `if` 命令替换的 Bash 风格诊断行号和源码空格；新增对应 Windows 回归，夹具仅做 `/bin/cat` 路径适配。Windows release 串行测试 **449/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **886/887**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **72/72**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `6eca0828a3efafe3e0f53f36baf42d7ce5db88414225e2a2d717b5c480f472c3`。
 - 2026-12-25，统一 `alias`、`unalias` 及其他会话内建的脚本诊断位置：脚本调用时错误包含脚本名和行号，交互调用仍保持 `wbash:` 前缀；新增 `alias`/`unalias` 位置回归，未将尚未通过的 GNU `errors` 组登记入正式矩阵。最新 release 串行测试各套件合计 **453 通过 / 0 失败 / 1 忽略**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **886/887**，唯一失败仍为环境 ACL 限制 `acl-named`，所有 `upstream-run-*` **72/72** 通过；包 SHA-256 为 `b1c19e5ee48c1a55ee673810ae584f9440e8a935d501b22edb8d14da3d9059e5`。
 - 2026-12-25，补齐 `declare/typeset +r` 的只读属性移除和 `+t` 的函数追踪属性移除，并新增 `declare_plus_readonly_and_trace_remove_attributes` 回归；差异较大的 GNU `nameref` 官方组仍未登记入正式矩阵。Windows release 串行测试 **453/0/1**，`cargo fmt --check`、Clippy `-D warnings`、发布入口 **133/133** 通过；固定 CentOS 矩阵 **886/887**，唯一失败仍为环境 ACL 权限限制 `acl-named`，所有 `upstream-run-*` **72/72** 通过；包 SHA-256 为 `8dd9876f6ec033f8dc9a20544425c285e234e4aa56cdf1b6533b03c398f268db`。
+- 2026-12-26，实现 `caller` 会话内建和可序列化函数调用帧：支持调用层级输出、错误参数诊断，并让函数内 `FUNCNAME`、`BASH_SOURCE`、`BASH_LINENO` 共享调用帧；新增嵌套函数/源码数组回归。Windows release 串行测试 **458/0/1**，发布入口 **133/133**，固定 CentOS 矩阵 **887/888**，唯一失败仍为环境 ACL 限制 `acl-named`，`upstream-run-*` **73/73**；`cargo fmt --check`、Clippy 均通过；包 SHA-256 为 `2976c79f9e42b94b04d01fbc3fb20cdb5e9f7d2817778ef8e506c71e3cc883e3`。官方 `dbg-support`/`dbg-support2` 尚未登记，下一步继续完善 `DEBUG`/`RETURN`、source 调用帧和 `caller` 长尾。
 
 ## 9. 接手第一步
 

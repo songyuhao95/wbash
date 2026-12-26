@@ -6357,7 +6357,18 @@ fn execute_prepared(
         if !session.state.set_option_enabled("errtrace") {
             session.state.suppressed_err_trap = Some(session.state.err_trap_generation);
         }
-        session.state.enter_named_function(name);
+        let (call_source, call_line) = session
+            .diagnostic_location()
+            .map(|(source, line)| {
+                (
+                    shell_text::encode(&source.to_string_lossy()).into_owned(),
+                    line.max(1),
+                )
+            })
+            .unwrap_or_else(|| ("wbash".to_owned(), session.line.max(1)));
+        session
+            .state
+            .enter_named_function(name, &call_source, call_line);
         session.function_depth += 1;
         session.return_requested = false;
         if traced_function {

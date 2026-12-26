@@ -7098,6 +7098,28 @@ printf 'status:%s count:%s\n' "$?" "$count""#,
 }
 
 #[test]
+fn caller_reports_nested_function_frames_and_source_arrays() {
+    let directory = TestDirectory::new();
+    let script = directory.path().join("caller-stack.sh");
+    fs::write(
+        &script,
+        b"outer() { inner; }\ninner() { caller; caller 1; printf '%s|%s|%s|%s\n' \"${FUNCNAME[0]}\" \"${FUNCNAME[1]}\" \"${BASH_SOURCE[0]}\" \"${BASH_LINENO[0]}\"; }\nouter\n",
+    )
+    .unwrap();
+    let result = Command::new(WBASH)
+        .current_dir(directory.path())
+        .arg("./caller-stack.sh")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"1 ./caller-stack.sh\n4 outer ./caller-stack.sh\ninner|outer|./caller-stack.sh|1\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn function_recursion_can_grow_beyond_a_fixed_stack_depth() {
     let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
