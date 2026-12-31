@@ -347,6 +347,9 @@ fn line_editor_moves_by_words_with_meta_b() {
     shell.send("printf '%s' one two\u{1b}b\u{1b}f\u{17}\r");
     shell.expect("one");
     shell.expect("wbash$");
+    shell.send("printf '%s' one two\u{1b}b\u{1b}d\r");
+    shell.expect("one");
+    shell.expect("wbash$");
     shell.send("exit\r");
     assert_eq!(shell.exit_code(), 0);
 }

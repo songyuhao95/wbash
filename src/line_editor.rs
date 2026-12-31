@@ -664,9 +664,13 @@ impl LineEditor {
                 match letter {
                     'B' => cursor = previous_word_boundary(&line, cursor),
                     'F' => cursor = next_word_boundary(&line, cursor),
+                    'D' => {
+                        let end = next_word_boundary(&line, cursor);
+                        line.replace_range(cursor..end, "");
+                    }
                     _ => {}
                 }
-                if matches!(letter, 'B' | 'F') {
+                if matches!(letter, 'B' | 'F' | 'D') {
                     last_tab = false;
                     display.draw("wbash$ ", &line, cursor)?;
                     continue;
