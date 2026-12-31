@@ -947,6 +947,37 @@ fn huponexit_honors_disown_h() {
 }
 
 #[test]
+fn kill_jobspec_signals_nested_members_of_an_inherited_job_group() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    let binary = env!("CARGO_BIN_EXE_wbash").replace('\\', "/");
+    shell.expect("wbash$");
+    shell.send(&format!(
+        "{{ '{binary}' -c 'trap \"printf group >group-trap; exit 0\" USR1; printf ready >child-ready; while :; do sleep 0.05; done'; }} &\r"
+    ));
+    shell.expect("wbash$");
+    shell.send("for ((attempt=0; attempt<100; attempt++)); do [[ -f child-ready ]] && break; sleep 0.05; done\r");
+    shell.expect("wbash$");
+    shell.send("test -f child-ready; printf 'ready:%s\\n' \"$?\"\r");
+    shell.expect("ready:0");
+    shell.expect("wbash$");
+    shell.send("kill -USR1 %1; printf 'group-kill:%s\\n' \"$?\"\r");
+    shell.expect("group-kill:0");
+    shell.expect("wbash$");
+    shell.send("sleep 2.2\r");
+    shell.expect("wbash$");
+    shell.send("test -f group-trap; printf 'group:%s\\n' \"$?\"\r");
+    shell.expect("group:0");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+    assert_eq!(
+        fs::read(directory.path().join("group-trap")).unwrap(),
+        b"group"
+    );
+}
+
+#[test]
 fn asynchronous_traps_wake_the_line_editor() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

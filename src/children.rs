@@ -341,9 +341,57 @@ impl BackgroundJob {
             }
             32.. => Err(std::io::ErrorKind::Unsupported.into()),
             _ => {
+                let mut terminate = Vec::new();
+                let mut signaled = Vec::new();
                 for pid in process_ids {
-                    if !send_signal(pid, signal)? {
-                        terminate_process(pid, 128 + signal as u32)?;
+                    let result = send_signal(pid, signal)?;
+                    if result {
+                        signaled.push(pid);
+                    } else {
+                        terminate.push(pid);
+                    }
+                }
+                let protected = terminate
+                    .iter()
+                    .copied()
+                    .filter(|pid| {
+                        self.group
+                            .is_ancestor_of_any(*pid, &signaled)
+                            .unwrap_or(false)
+                    })
+                    .collect::<Vec<_>>();
+                if !terminate.is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                terminate.reverse();
+                for pid in terminate {
+                    if protected.contains(&pid) {
+                        continue;
+                    }
+                    let mut error = None;
+                    for _ in 0..100 {
+                        match terminate_process(pid, 128 + signal as u32) {
+                            Ok(()) => {
+                                error = None;
+                                break;
+                            }
+                            Err(_current) if !process_exists(pid) => {
+                                error = None;
+                                break;
+                            }
+                            Err(current) => {
+                                error = Some(current);
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                            }
+                        }
+                    }
+                    if let Some(error) = error {
+                        if self.group.terminate_member(pid, 128 + signal as u32)? {
+                            continue;
+                        }
+                        if process_exists(pid) {
+                            return Err(error);
+                        }
                     }
                 }
                 Ok(())

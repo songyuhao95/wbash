@@ -5397,7 +5397,7 @@ impl ShellState {
             if job.internal || job.hup_ignored || job.status.is_some() {
                 continue;
             }
-            let _ = job.signal(1);
+            let _ = job.signal_group(1);
         }
     }
 

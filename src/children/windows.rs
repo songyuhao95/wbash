@@ -109,6 +109,45 @@ pub fn parent_process_id(pid: u32) -> Option<u32> {
     }
 }
 
+#[cfg(not(test))]
+fn process_tree() -> io::Result<Vec<(u32, u32)>> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..PROCESSENTRY32W::default()
+    };
+    if unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } == 0 {
+        return Ok(Vec::new());
+    }
+    let mut processes = Vec::new();
+    loop {
+        processes.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        if unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } == 0 {
+            break;
+        }
+    }
+    Ok(processes)
+}
+
+#[cfg(not(test))]
+fn add_descendant_process_ids(ids: &mut BTreeSet<u32>) -> io::Result<()> {
+    let processes = process_tree()?;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &(pid, parent) in &processes {
+            if ids.contains(&parent) && ids.insert(pid) {
+                changed = true;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct ProcessSubstitutionPipe {
     path: OsString,
     server: File,
@@ -625,12 +664,71 @@ impl Group {
 
     #[cfg(not(test))]
     pub(crate) fn process_ids(&self) -> io::Result<Vec<u32>> {
-        crate::children::suspension::process_ids(self)
+        if !self.managed.get() {
+            return self.inherited_process_ids();
+        }
+        let mut ids = crate::children::suspension::process_ids(self)?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let _ = add_descendant_process_ids(&mut ids);
+        Ok(ids.into_iter().collect())
     }
 
     #[cfg(test)]
     pub(crate) fn process_ids(&self) -> io::Result<Vec<u32>> {
         Ok(Vec::new())
+    }
+
+    #[cfg(not(test))]
+    fn inherited_process_ids(&self) -> io::Result<Vec<u32>> {
+        let mut ids = BTreeSet::new();
+        for process in self.inherited_processes.borrow().iter() {
+            if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+                continue;
+            }
+            let pid = unsafe {
+                windows_sys::Win32::System::Threading::GetProcessId(process.as_raw_handle())
+            };
+            if pid != 0 {
+                ids.insert(pid);
+            }
+        }
+        add_descendant_process_ids(&mut ids)?;
+        Ok(ids.into_iter().collect())
+    }
+
+    #[cfg(not(test))]
+    pub(crate) fn is_ancestor_of_any(
+        &self,
+        ancestor: u32,
+        descendants: &[u32],
+    ) -> io::Result<bool> {
+        let parents = process_tree()?
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>();
+        for descendant in descendants {
+            let mut current = *descendant;
+            let mut seen = BTreeSet::new();
+            while let Some(parent) = parents.get(&current).copied() {
+                if !seen.insert(current) {
+                    break;
+                }
+                if parent == ancestor {
+                    return Ok(true);
+                }
+                current = parent;
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_ancestor_of_any(
+        &self,
+        _ancestor: u32,
+        _descendants: &[u32],
+    ) -> io::Result<bool> {
+        Ok(false)
     }
 
     fn kill_on_close(&self, enabled: bool) -> io::Result<()> {
@@ -816,6 +914,25 @@ impl Group {
             return Err(io::Error::last_os_error());
         }
         self.wait_for_empty()
+    }
+
+    pub(crate) fn terminate_member(&self, pid: u32, exit_code: u32) -> io::Result<bool> {
+        if self.managed.get() {
+            return Ok(false);
+        }
+        for process in self.inherited_processes.borrow().iter() {
+            let process_id = unsafe {
+                windows_sys::Win32::System::Threading::GetProcessId(process.as_raw_handle())
+            };
+            if process_id != pid {
+                continue;
+            }
+            if unsafe { TerminateProcess(process.as_raw_handle(), exit_code) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn wait_for_empty(&self) -> io::Result<()> {

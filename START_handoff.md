@@ -27,8 +27,7 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ### 正式 GNU 状态
 
-- 当前正式通过组：76/79；正式剩余组为 execscript、nameref、new-exp。
-- 本批重新生成的 execscript、nameref、new-exp 固定矩阵均已取得完整的 P0-END、P0-DATA 和 report.json；正式组登记仍须按项目验收闭环继续确认，不把单批矩阵通过误记为长期目标完成。
+- 当前正式通过组：79/79；execscript、nameref、new-exp 的固定矩阵均已取得完整的 P0-END、P0-DATA 和 report.json，并完成 Windows/CentOS 闭环。GNU 官方组已完成，但长期兼容目标仍未完成。
 
 ### 最近可靠验收证据
 
@@ -38,7 +37,7 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 最新 Windows x64 release 构建：通过。
 - scripts/package.ps1：通过。
 - scripts/verify-package.py：133/133 发布工具入口通过。
-- 最新发布包 wbash.exe SHA-256：ece320c292ff7242fc9f9e25b043c8ac6cf8cba2fb7ab060f4118ccc2fb438cb。
+- 最新发布包 wbash.exe SHA-256：10a9a07d0649146621b7d4f56aa29f6c1597cbbb52e8d68d78983c966f408c5c。
 - 本批修复 Windows 交互行编辑器对异步 trapped signal 的唤醒：等待控制台输入时轮询待处理信号，返回空输入单元让主循环按正常 trap 生命周期处理；新增 `asynchronous_traps_wake_the_line_editor` 回归。
 - 本批为普通异步后台作业增加退出监视器：当 `SIGCHLD` trap 已订阅且作业在交互提示符空闲期间完成时，唤醒行编辑器并交给既有作业刷新逻辑生成逐作业 trap；新增 `asynchronous_sigchld_wakes_the_line_editor` 回归，未改变进程替换和 coprocess 的内部作业过滤。
 - 本批新增 `help`、`times`、`suspend` 内建分派、帮助主题和回归覆盖；Windows `suspend` 对当前 Shell 明确报告不支持，不伪造暂停成功。
@@ -47,6 +46,11 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批扩展 `kill -- -PID` 的 Windows Job Object 组信号回归：枚举托管组的全部成员并向每个成员发送可映射信号，保留未托管进程组的明确不支持诊断；新增 `kill_negative_pid_signals_all_members_of_a_managed_job_group`，验证 leader trap、leader wait 状态和子进程终止结果。
 - 本批完整 Windows release 串行测试新增回归后仍为 639 个非忽略测试通过、0 失败；`cargo fmt --check`、Clippy、release 构建、package 和 `verify-package.py` 均通过，包验证为 `133/133`。
 - 本批统一 `kill %jobspec` 与负 PID 的托管 Job Object 语义：jobspec 现在也向全部成员发送信号；新增 `kill_jobspec_signals_all_members_of_a_managed_job_group`，并通过全部 509 个 entry 测试及 639 个非忽略 Windows 测试。
+- 本批修复嵌套 Job Object 信号竞态：枚举托管及继承组的后代 PID，先向全部可处理成员广播信号，再保护已收到信号成员的祖先，重试 Windows 终止竞态，并保留原始继承句柄回退；新增 `kill_jobspec_signals_nested_members_of_an_inherited_job_group`。
+- 本批将 `huponexit` 改为组信号路径，避免只挂断作业 leader；定向交互回归、全部 509 个 entry 测试、639 个非忽略 Windows 测试和三个固定 upstream 组均通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-nameref-inherited-group-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-new-exp-inherited-group-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-execscript-inherited-group-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-nameref`：1/1 通过；`target/centos-nameref-jobspec-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-new-exp`：1/1 通过；`target/centos-new-exp-jobspec-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-execscript`：1/1 通过；`target/centos-execscript-jobspec-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
