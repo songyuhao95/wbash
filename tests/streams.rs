@@ -11,13 +11,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{
-    AttachConsole, CTRL_C_EVENT, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
+    AttachConsole, CTRL_BREAK_EVENT, CTRL_C_EVENT, FreeConsole, GenerateConsoleCtrlEvent,
+    SetConsoleCtrlHandler,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_CONSOLE, DETACHED_PROCESS, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 
 const WBASH: &str = env!("CARGO_BIN_EXE_wbash-test-driver");
+
+unsafe extern "system" fn ignore_console_control(_event: u32) -> i32 {
+    1
+}
 
 struct Fixture(PathBuf);
 
@@ -434,8 +439,27 @@ fn ctrl_c_sender() {
             "{}",
             std::io::Error::last_os_error()
         );
-        assert_ne!(SetConsoleCtrlHandler(None, 1), 0);
+        assert_ne!(SetConsoleCtrlHandler(Some(ignore_console_control), 1), 0);
         assert_ne!(GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0), 0);
+        std::thread::sleep(Duration::from_millis(250));
+        assert_ne!(FreeConsole(), 0);
+    }
+}
+
+#[test]
+fn ctrl_break_sender() {
+    let Ok(target) = std::env::var("WBASH_TEST_CTRL_BREAK_PID") else {
+        return;
+    };
+    unsafe {
+        assert_ne!(
+            AttachConsole(target.parse().unwrap()),
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+        assert_ne!(SetConsoleCtrlHandler(Some(ignore_console_control), 1), 0);
+        assert_ne!(GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0), 0);
         std::thread::sleep(Duration::from_millis(250));
         assert_ne!(FreeConsole(), 0);
     }
@@ -445,6 +469,16 @@ fn send_ctrl_c(target: u32) {
     let result = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "ctrl_c_sender"])
         .env("WBASH_TEST_CTRL_C_PID", target.to_string())
+        .creation_flags(DETACHED_PROCESS)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+}
+
+fn send_ctrl_break(target: u32) {
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "ctrl_break_sender"])
+        .env("WBASH_TEST_CTRL_BREAK_PID", target.to_string())
         .creation_flags(DETACHED_PROCESS)
         .output()
         .unwrap();
@@ -502,6 +536,26 @@ impl ConsoleRun {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+
+    fn quit(&mut self) {
+        send_ctrl_break(self.child.id());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert_eq!(status.code(), Some(131), "{status:?}");
+                let mut errors = self.child.stderr.take().unwrap();
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut errors, &mut bytes).unwrap();
+                assert!(bytes.is_empty(), "{}", String::from_utf8_lossy(&bytes));
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "wbash did not exit after Ctrl+Break"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 impl Drop for ConsoleRun {
@@ -537,6 +591,17 @@ fn follow_tracks_the_open_file_and_ctrl_c_stops_the_pipeline_and_standalone() {
     let mut standalone = ConsoleRun::start(&fixture, &alias, &["-n", "1", "-f", "app.log"]);
     assert_eq!(standalone.line(), b"replacement\n");
     standalone.interrupt();
+}
+
+#[test]
+fn ctrl_break_returns_quit_status_for_a_console_job() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("app.log"), b"initial\n").unwrap();
+    let alias = fixture.0.join("tail.exe");
+    fs::copy(env!("CARGO_BIN_EXE_wbash"), &alias).unwrap();
+    let mut run = ConsoleRun::start(&fixture, &alias, &["-n", "1", "-f", "app.log"]);
+    assert_eq!(run.line(), b"initial\n");
+    run.quit();
 }
 
 #[test]

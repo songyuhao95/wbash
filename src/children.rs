@@ -17,10 +17,10 @@ pub use suspension::Suspension;
 #[cfg(windows)]
 pub use windows::{
     CpuTimes, ForegroundInput, Group, Process, ProcessSubstitutionCancellation,
-    ProcessSubstitutionPipe, attach_interrupt, clear_interrupt, create_foreground_input,
-    current_process_times, has_console, ignore_console_interrupts, interrupted, parent_process_id,
-    process_exists, spawn_console, standard_input, take_inherited_descriptors, terminate_process,
-    wait_console_input,
+    ProcessSubstitutionPipe, attach_interrupt, clear_interrupt, console_signal,
+    create_foreground_input, current_process_times, has_console, ignore_console_interrupts,
+    interrupted, parent_process_id, process_exists, spawn_console, standard_input,
+    take_inherited_descriptors, terminate_process, wait_console_input,
 };
 
 #[cfg(not(windows))]
@@ -186,6 +186,10 @@ mod portable {
 
     pub fn clear_interrupt() {}
 
+    pub fn console_signal() -> i32 {
+        2
+    }
+
     pub fn ignore_console_interrupts() {}
 
     pub fn subscribe_signal(_signal: i32) -> io::Result<()> {
@@ -218,11 +222,11 @@ mod portable {
 #[cfg(not(windows))]
 pub use portable::{
     CoprocessMarker, CpuTimes, ForegroundInput, Group, Process, ProcessSubstitutionPipe,
-    attach_interrupt, child_completion_pending, clear_interrupt, create_foreground_input,
-    current_process_times, has_console, ignore_console_interrupts, interrupted, is_coprocess,
-    mark_coprocess, notify_child_completion, parent_process_id, process_exists, send_signal,
-    subscribe_signal, take_child_completion_wake, take_pending_signals, terminate_process,
-    unsubscribe_signal,
+    attach_interrupt, child_completion_pending, clear_interrupt, console_signal,
+    create_foreground_input, current_process_times, has_console, ignore_console_interrupts,
+    interrupted, is_coprocess, mark_coprocess, notify_child_completion, parent_process_id,
+    process_exists, send_signal, subscribe_signal, take_child_completion_wake,
+    take_pending_signals, terminate_process, unsubscribe_signal,
 };
 
 const COPROCESS_SIGNAL_EXIT: u32 = 0xE0B4_0000;

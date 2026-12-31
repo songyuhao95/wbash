@@ -4104,12 +4104,16 @@ impl<'a> Session<'a> {
     }
 
     fn handle_console_interrupt(&mut self, inherited: Option<&Streams>) -> bool {
-        if !self.state.traps.contains_key("INT") {
+        let signal = children::console_signal();
+        let Some(name) = crate::shell_state::signal_name(signal) else {
+            return false;
+        };
+        if !self.state.traps.contains_key(name) {
             return false;
         }
         self.status = self.interrupt();
         children::clear_interrupt();
-        self.state.pending_signals.push(2);
+        self.state.pending_signals.push(signal);
         self.dispatch_signals(inherited);
         true
     }
@@ -4718,12 +4722,13 @@ impl<'a> Session<'a> {
     }
 
     fn interrupt(&self) -> i32 {
+        let signal = children::console_signal();
         if let Some(group) = &self.group
-            && let Err(error) = group.interrupt()
+            && let Err(error) = group.terminate(128 + signal as u32)
         {
             eprintln!("wbash: cannot terminate child processes: {error}");
         }
-        130
+        128 + signal
     }
 
     fn finish(&mut self, status: i32) -> i32 {

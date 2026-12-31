@@ -54,6 +54,7 @@ use windows_sys::Win32::System::Threading::{
 
 static INTERRUPT: OnceLock<OwnedHandle> = OnceLock::new();
 static IGNORE_CONSOLE_INTERRUPTS: AtomicBool = AtomicBool::new(false);
+static CONSOLE_SIGNAL: AtomicU64 = AtomicU64::new(2);
 const DESCRIPTORS_PREFIX: &str = "--wbash-inherited-descriptors=";
 
 static PROCESS_SUBSTITUTION_PIPE_ID: AtomicU64 = AtomicU64::new(0);
@@ -582,6 +583,10 @@ unsafe extern "system" fn on_control_event(event: u32) -> i32 {
     if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT)
         && let Some(interrupt) = INTERRUPT.get()
     {
+        CONSOLE_SIGNAL.store(
+            if event == CTRL_BREAK_EVENT { 3 } else { 2 },
+            Ordering::Release,
+        );
         unsafe { SetEvent(interrupt.as_raw_handle()) };
         return 1;
     }
@@ -616,6 +621,11 @@ pub fn clear_interrupt() {
     if let Some(interrupt) = INTERRUPT.get() {
         unsafe { ResetEvent(interrupt.as_raw_handle()) };
     }
+    CONSOLE_SIGNAL.store(2, Ordering::Release);
+}
+
+pub fn console_signal() -> i32 {
+    CONSOLE_SIGNAL.load(Ordering::Acquire) as i32
 }
 
 pub struct Group {
