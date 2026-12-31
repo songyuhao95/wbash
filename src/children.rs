@@ -303,6 +303,59 @@ impl BackgroundJob {
         }
     }
 
+    #[cfg(windows)]
+    pub fn signal_group(&mut self, signal: i32) -> std::io::Result<()> {
+        let process_ids = self.group.process_ids()?;
+        if process_ids.is_empty() {
+            return self.signal(signal);
+        }
+        match signal {
+            0 => Ok(()),
+            9 => {
+                self.terminate(128 + signal as u32)?;
+                self.termination_signal = Some(signal);
+                Ok(())
+            }
+            19 => self.stop(signal),
+            20..=22 => {
+                let mut stop = false;
+                for pid in process_ids {
+                    if !send_signal(pid, signal)? {
+                        stop = true;
+                    }
+                }
+                if stop { self.stop(signal) } else { Ok(()) }
+            }
+            18 => {
+                self.resume()?;
+                for pid in process_ids {
+                    let _ = send_signal(pid, signal)?;
+                }
+                Ok(())
+            }
+            17 | 23 | 28 => {
+                for pid in process_ids {
+                    let _ = send_signal(pid, signal)?;
+                }
+                Ok(())
+            }
+            32.. => Err(std::io::ErrorKind::Unsupported.into()),
+            _ => {
+                for pid in process_ids {
+                    if !send_signal(pid, signal)? {
+                        terminate_process(pid, 128 + signal as u32)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn signal_group(&mut self, signal: i32) -> std::io::Result<()> {
+        self.signal(signal)
+    }
+
     pub fn terminate(&mut self, exit_code: u32) -> std::io::Result<()> {
         #[cfg(windows)]
         let result = self.group.terminate(exit_code);

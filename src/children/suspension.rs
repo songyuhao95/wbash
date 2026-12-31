@@ -78,7 +78,7 @@ impl Drop for Suspension {
     }
 }
 
-fn process_ids(group: &Group) -> io::Result<Vec<u32>> {
+pub(crate) fn process_ids(group: &Group) -> io::Result<Vec<u32>> {
     let mut capacity = 16usize;
     loop {
         let bytes = offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)

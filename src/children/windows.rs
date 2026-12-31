@@ -623,6 +623,16 @@ impl Group {
         })
     }
 
+    #[cfg(not(test))]
+    pub(crate) fn process_ids(&self) -> io::Result<Vec<u32>> {
+        crate::children::suspension::process_ids(self)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn process_ids(&self) -> io::Result<Vec<u32>> {
+        Ok(Vec::new())
+    }
+
     fn kill_on_close(&self, enabled: bool) -> io::Result<()> {
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;

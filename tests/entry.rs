@@ -9977,6 +9977,44 @@ fn kill_negative_pid_signals_a_managed_job_group() {
 }
 
 #[test]
+fn kill_negative_pid_signals_all_members_of_a_managed_job_group() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            r#"
+{
+    trap 'printf trapped >leader-trap' USR1
+    sleep 3 &
+    child=$!
+    printf '%s' "$child" >child-pid
+    wait "$child"
+    printf 'wait:%s\n' "$?" >leader-result
+} &
+leader=$!
+for ((attempt=0; attempt<100; attempt++)); do
+    [[ -f child-pid ]] && break
+    sleep 0.05
+done
+[[ -f child-pid ]] || exit 90
+read -r child <child-pid
+kill -USR1 -- -"$leader" || exit 91
+wait "$leader"
+printf 'leader:%s\n' "$?" >wait-result
+kill -0 "$child" 2>/dev/null
+printf 'child:%s\n' "$?" >child-result
+cat leader-trap leader-result wait-result child-result
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"trappedwait:138\nleader:0\nchild:1\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn job_specs_are_shared_by_jobs_kill_and_wait() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
