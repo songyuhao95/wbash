@@ -85,6 +85,12 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS 重跑（同一 PowerShell 进程设置 `TEMP`、`TMP`、`TMPDIR`）：`target/centos-nameref-signal-corrected/report.json`、`target/centos-new-exp-signal-corrected/report.json` 和 `target/centos-execscript-signal-corrected/report.json` 均完整，三个 `centos-serial.log` 均同时包含 P0-DATA 和 P0-END，均为 1/1 通过；这是真实环境修正后的证据，不改变正式 GNU 状态。
 - 本批固定 CentOS 重跑（同一 PowerShell 进程设置 `TEMP`、`TMP`、`TMPDIR`）：`target/centos-nameref-sigchld-wake/report.json`、`target/centos-new-exp-sigchld-wake/report.json` 和 `target/centos-execscript-sigchld-wake/report.json` 均完整，三个 `centos-serial.log` 均同时包含 P0-DATA 和 P0-END，均为 1/1 通过；这是真实环境修正后的证据，不改变正式 GNU 状态。
 - 本批固定 CentOS 重跑（同一 PowerShell 进程设置 `TEMP`、`TMP`、`TMPDIR`）：`target/centos-nameref-kill-group/report.json`、`target/centos-new-exp-kill-group/report.json` 和 `target/centos-execscript-kill-group/report.json` 均完整，三个 `centos-serial.log` 均同时包含 P0-DATA 和 P0-END，均为 1/1 通过；这是真实环境修正后的证据，不改变正式 GNU 状态。
+- 本批修复 ConPTY 行编辑器 `Ctrl-T` 字符转置：行尾交换最后两个 Unicode 字符，行中交换光标两侧字符，单字符和起始光标保持不变；新增 `line_editor_transposes_characters_with_ctrl_t` 回归。
+- 本批定向 `interactive` 测试为 41/41，完整 Windows release 串行为 0 失败；entry 509/509，streams 23/23，trap 定向 29/29，性能基准按约定忽略。
+- 本批 `cargo fmt --check`、Clippy、release 构建、package 和 `verify-package.py` 均通过；发布入口验证为 133/133，发布包 SHA-256 为 `8372ad33f770c8bfc0bd3021fcde35c6a0977719dd80c6c4777d89e6e02bf160`。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-ctrl-t-20261231-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-ctrl-t-20261231-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-ctrl-t-20261231-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 最近的 RETURN 聚焦差分：2/2 通过；定向 Rust RETURN 回归：10/10 通过。
 - 最近完整扩展 CentOS 矩阵曾以 WBASH_GUEST_TIMEOUT=600 完成 915/915；扩展超时不替代固定矩阵，也不改变正式 GNU 状态。
 - 先前固定 WBASH_GUEST_TIMEOUT=180 矩阵超时的记录已由 `nameref`、`new-exp` 和 `execscript` 的新固定矩阵证据取代；旧输出仍不作为通过依据。

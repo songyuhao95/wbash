@@ -323,6 +323,20 @@ fn line_editor_searches_history_and_edits_with_shortcuts() {
 }
 
 #[test]
+fn line_editor_transposes_characters_with_ctrl_t() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("printf body > resutl\u{14}\r");
+    shell.expect("wbash$");
+    shell.send("cat result\r");
+    shell.expect("body");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn loop_control_works_in_a_console_and_recovers_after_invalid_counts() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

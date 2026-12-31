@@ -440,6 +440,32 @@ fn next_boundary(line: &str, cursor: usize) -> usize {
     cursor + line[cursor..].chars().next().map_or(0, char::len_utf8)
 }
 
+fn transpose_characters(line: &mut String, cursor: &mut usize) {
+    if *cursor == 0 || line.is_empty() {
+        return;
+    }
+    let at_end = *cursor == line.len();
+    let (left_start, middle, right_end) = if at_end {
+        let middle = previous_boundary(line, *cursor);
+        if middle == 0 {
+            return;
+        }
+        (previous_boundary(line, middle), middle, *cursor)
+    } else {
+        (
+            previous_boundary(line, *cursor),
+            *cursor,
+            next_boundary(line, *cursor),
+        )
+    };
+    let left = line[left_start..middle].to_owned();
+    let right = line[middle..right_end].to_owned();
+    line.replace_range(left_start..right_end, &format!("{right}{left}"));
+    if !at_end {
+        *cursor = left_start + right.len();
+    }
+}
+
 fn common_prefix(candidates: &[String]) -> String {
     let Some(first) = candidates.first() else {
         return String::new();
@@ -636,6 +662,9 @@ impl LineEditor {
                     }
                     line.replace_range(previous..cursor, "");
                     cursor = previous;
+                }
+                (_, Some('T')) => {
+                    transpose_characters(&mut line, &mut cursor);
                 }
                 (VK_UP, _) | (_, Some('P')) => {
                     if history_index == history.len() {
