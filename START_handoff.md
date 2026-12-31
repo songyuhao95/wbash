@@ -32,14 +32,15 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ### 最近可靠验收证据
 
-- Windows release 全量串行测试：637 个非忽略测试通过，0 失败；性能基准按约定忽略。
+- Windows release 全量串行测试：638 个非忽略测试通过，0 失败；性能基准按约定忽略。
 - cargo fmt --check：通过。
 - cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings：通过。
 - 最新 Windows x64 release 构建：通过。
 - scripts/package.ps1：通过。
 - scripts/verify-package.py：133/133 发布工具入口通过。
-- 最新发布包 wbash.exe SHA-256：24e6fa30bb977116dcdae57fd45d2a8e2d13c684affc150830f8e6ba8a16794b。
+- 最新发布包 wbash.exe SHA-256：ea368b4405eb14decf30316b2bd80eb323a1615bffcd5dc393564d137361117a。
 - 本批修复 Windows 交互行编辑器对异步 trapped signal 的唤醒：等待控制台输入时轮询待处理信号，返回空输入单元让主循环按正常 trap 生命周期处理；新增 `asynchronous_traps_wake_the_line_editor` 回归。
+- 本批为普通异步后台作业增加退出监视器：当 `SIGCHLD` trap 已订阅且作业在交互提示符空闲期间完成时，唤醒行编辑器并交给既有作业刷新逻辑生成逐作业 trap；新增 `asynchronous_sigchld_wakes_the_line_editor` 回归，未改变进程替换和 coprocess 的内部作业过滤。
 - 本批新增 `help`、`times`、`suspend` 内建分派、帮助主题和回归覆盖；Windows `suspend` 对当前 Shell 明确报告不支持，不伪造暂停成功。
 - 本批新增作业控制回归：`disown -h` 保留作业登记，交互 `huponexit` 只挂断未标记作业；新增 entry/ConPTY 测试均通过。
 - 本批固定 CentOS `upstream-run-nameref`：1/1 通过；`target/centos-nameref-disown-next/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
@@ -49,6 +50,7 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS 重跑：`target/centos-nameref-next/report.json`、`target/centos-new-exp-next/report.json` 和 `target/centos-execscript-next/report.json` 均完整，三个 `centos-serial.log` 均同时包含 P0-DATA 和 P0-END，均为 1/1 通过。
 - 本批回归覆盖 here-string 命令替换、`/dev/stdin`、脚本模式重定向和越界 I/O 编号；全部通过。Windows here-document 临时文件优先使用 `TMPDIR`，并通过可共享、立即删除目录项的 Win32 文件句柄避免系统临时目录 ACL 差异。
 - 本批固定 CentOS 重跑（同一 PowerShell 进程设置 `TEMP`、`TMP`、`TMPDIR`）：`target/centos-nameref-signal-corrected/report.json`、`target/centos-new-exp-signal-corrected/report.json` 和 `target/centos-execscript-signal-corrected/report.json` 均完整，三个 `centos-serial.log` 均同时包含 P0-DATA 和 P0-END，均为 1/1 通过；这是真实环境修正后的证据，不改变正式 GNU 状态。
+- 本批固定 CentOS 重跑（同一 PowerShell 进程设置 `TEMP`、`TMP`、`TMPDIR`）：`target/centos-nameref-sigchld-wake/report.json`、`target/centos-new-exp-sigchld-wake/report.json` 和 `target/centos-execscript-sigchld-wake/report.json` 均完整，三个 `centos-serial.log` 均同时包含 P0-DATA 和 P0-END，均为 1/1 通过；这是真实环境修正后的证据，不改变正式 GNU 状态。
 - 最近的 RETURN 聚焦差分：2/2 通过；定向 Rust RETURN 回归：10/10 通过。
 - 最近完整扩展 CentOS 矩阵曾以 WBASH_GUEST_TIMEOUT=600 完成 915/915；扩展超时不替代固定矩阵，也不改变正式 GNU 状态。
 - 先前固定 WBASH_GUEST_TIMEOUT=180 矩阵超时的记录已由 `nameref`、`new-exp` 和 `execscript` 的新固定矩阵证据取代；旧输出仍不作为通过依据。

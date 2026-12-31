@@ -6,8 +6,10 @@ mod suspension;
 mod windows;
 
 #[cfg(windows)]
+#[cfg_attr(test, allow(unused_imports))]
 pub use signals::{
-    CoprocessMarker, is_coprocess, mark_coprocess, send_signal, subscribe_signal,
+    CoprocessMarker, child_completion_pending, is_coprocess, mark_coprocess,
+    notify_child_completion, send_signal, subscribe_signal, take_child_completion_wake,
     take_pending_signals, unsubscribe_signal,
 };
 #[cfg(windows)]
@@ -198,15 +200,26 @@ mod portable {
         Vec::new()
     }
 
+    pub fn notify_child_completion() {}
+
+    pub fn child_completion_pending() -> bool {
+        false
+    }
+
+    pub fn take_child_completion_wake() -> bool {
+        false
+    }
+
     pub fn unsubscribe_signal(_signal: i32) {}
 }
 
 #[cfg(not(windows))]
 pub use portable::{
     CoprocessMarker, CpuTimes, ForegroundInput, Group, Process, ProcessSubstitutionPipe,
-    attach_interrupt, clear_interrupt, create_foreground_input, current_process_times, has_console,
-    ignore_console_interrupts, interrupted, is_coprocess, mark_coprocess, parent_process_id,
-    process_exists, send_signal, subscribe_signal, take_pending_signals, terminate_process,
+    attach_interrupt, child_completion_pending, clear_interrupt, create_foreground_input,
+    current_process_times, has_console, ignore_console_interrupts, interrupted, is_coprocess,
+    mark_coprocess, notify_child_completion, parent_process_id, process_exists, send_signal,
+    subscribe_signal, take_child_completion_wake, take_pending_signals, terminate_process,
     unsubscribe_signal,
 };
 

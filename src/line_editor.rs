@@ -496,7 +496,8 @@ impl LineEditor {
         loop {
             if !crate::children::wait_console_input(input)? {
                 let pending = crate::children::take_pending_signals();
-                if !pending.is_empty() {
+                let child_completion = crate::children::take_child_completion_wake();
+                if !pending.is_empty() || child_completion {
                     state.pending_signals.extend(pending);
                     display.finish()?;
                     return Ok(Some(String::new()));

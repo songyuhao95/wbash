@@ -961,6 +961,20 @@ fn asynchronous_traps_wake_the_line_editor() {
 }
 
 #[test]
+fn asynchronous_sigchld_wakes_the_line_editor() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("trap 'printf chld' CHLD\r");
+    shell.expect("wbash$");
+    shell.send("(sleep 0.2) &\r");
+    shell.expect("wbash$");
+    shell.expect("chld");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn interrupting_a_foregrounded_job_releases_input_and_keeps_shell_usable() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

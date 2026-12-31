@@ -2460,7 +2460,13 @@ fn run_sequence_at_impl(
                 .ok_or_else(|| io::Error::other("background command source is missing"))
                 .and_then(|source| session.start_background(source, inherited))
             {
-                Ok(()) => Some(0),
+                Ok(()) => {
+                    #[cfg(windows)]
+                    if let Err(error) = session.watch_background_child() {
+                        eprintln!("wbash: cannot monitor background job: {error}");
+                    }
+                    Some(0)
+                }
                 Err(error) => {
                     eprintln!("wbash: cannot start background job: {error}");
                     Some(1)
@@ -4444,6 +4450,21 @@ impl<'a> Session<'a> {
                 foreground_input,
             });
         Ok(())
+    }
+
+    #[cfg(windows)]
+    fn watch_background_child(&mut self) -> io::Result<()> {
+        let pid = self
+            .state
+            .last_background_pid
+            .ok_or_else(|| io::Error::other("background process is missing"))?;
+        let job = self
+            .state
+            .background_jobs
+            .iter()
+            .find(|job| job.pid == pid)
+            .ok_or_else(|| io::Error::other("background job is missing"))?;
+        job.process.notify_on_exit()
     }
 
     #[cfg(windows)]

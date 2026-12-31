@@ -68,6 +68,24 @@ fn signals_pending() -> bool {
     false
 }
 
+#[cfg(not(test))]
+fn child_completion_pending() -> bool {
+    crate::children::child_completion_pending()
+}
+
+#[cfg(test)]
+fn child_completion_pending() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+fn notify_child_completion() {
+    crate::children::notify_child_completion();
+}
+
+#[cfg(test)]
+fn notify_child_completion() {}
+
 pub fn parent_process_id(pid: u32) -> Option<u32> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
@@ -502,7 +520,9 @@ pub fn wait_console_input(input: HANDLE) -> io::Result<bool> {
         match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 100) } {
             WAIT_OBJECT_0 => return Ok(false),
             result if result == WAIT_OBJECT_0 + 1 => return Ok(true),
-            WAIT_TIMEOUT if signals_pending() => return Ok(false),
+            WAIT_TIMEOUT if signals_pending() || child_completion_pending() => {
+                return Ok(false);
+            }
             WAIT_TIMEOUT => {}
             _ => return Err(io::Error::last_os_error()),
         }
@@ -828,6 +848,17 @@ impl AsRawHandle for Group {
 }
 
 impl Process {
+    pub fn notify_on_exit(&self) -> io::Result<()> {
+        let process = self.0.try_clone()?;
+        std::thread::Builder::new()
+            .name("wbash-child-watcher".to_owned())
+            .spawn(move || {
+                unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) };
+                notify_child_completion();
+            })?;
+        Ok(())
+    }
+
     pub fn wait(&mut self) -> io::Result<Option<i32>> {
         let process = self.0.as_raw_handle();
         let result = if let Some(interrupt) = INTERRUPT.get() {

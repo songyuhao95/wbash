@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 
@@ -19,6 +19,7 @@ struct Subscription {
 
 static EVENTS: OnceLock<Mutex<BTreeMap<i32, Subscription>>> = OnceLock::new();
 static PENDING: AtomicU64 = AtomicU64::new(0);
+static CHILD_COMPLETION_WAKE: AtomicBool = AtomicBool::new(false);
 
 fn event_name(pid: u32, signal: i32) -> Vec<u16> {
     format!(r"Local\wbash-signal-{pid}-{signal}")
@@ -152,4 +153,24 @@ pub fn take_pending_signals() -> Vec<i32> {
 #[cfg_attr(test, allow(dead_code))]
 pub fn signals_pending() -> bool {
     PENDING.load(Ordering::Acquire) != 0
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub fn notify_child_completion() {
+    let subscribed = EVENTS
+        .get()
+        .and_then(|events| events.lock().ok())
+        .is_some_and(|events| events.contains_key(&17));
+    if subscribed {
+        CHILD_COMPLETION_WAKE.store(true, Ordering::Release);
+    }
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub fn child_completion_pending() -> bool {
+    CHILD_COMPLETION_WAKE.load(Ordering::Acquire)
+}
+
+pub fn take_child_completion_wake() -> bool {
+    CHILD_COMPLETION_WAKE.swap(false, Ordering::AcqRel)
 }
