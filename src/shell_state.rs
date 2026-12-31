@@ -5148,6 +5148,20 @@ impl ShellState {
             self.refresh_background_jobs();
             self.pending_signals
                 .extend(crate::children::take_pending_signals());
+            #[cfg(windows)]
+            let suspend_requested = self.background_jobs[index]
+                .foreground_input
+                .as_ref()
+                .is_some_and(crate::children::ForegroundInput::take_suspend_request);
+            #[cfg(windows)]
+            if suspend_requested {
+                if let Err(error) = self.background_jobs[index].stop(20) {
+                    let pid = self.background_jobs[index].pid;
+                    let _ = writeln!(errors, "fg: {pid}: {error}");
+                    break 1;
+                }
+                break 148;
+            }
             if let Some(signal) = self
                 .pending_signals
                 .iter()
@@ -5202,7 +5216,9 @@ impl ShellState {
             }
             break status;
         };
-        self.background_jobs.remove(index);
+        if self.background_jobs[index].suspension.is_none() {
+            self.background_jobs.remove(index);
+        }
         status
     }
 

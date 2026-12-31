@@ -23,8 +23,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Console::{
     CTRL_BREAK_EVENT, CTRL_C_EVENT, GetConsoleCP, GetNumberOfConsoleInputEvents, GetStdHandle,
-    INPUT_RECORD, KEY_EVENT, ReadConsoleInputW, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
-    STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
+    INPUT_RECORD, KEY_EVENT, LEFT_CTRL_PRESSED, RIGHT_CTRL_PRESSED, ReadConsoleInputW,
+    STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -176,6 +176,7 @@ pub struct ForegroundInput {
     child: File,
     source: InputSource,
     writer: File,
+    suspend: std::sync::Arc<AtomicBool>,
     forwarder: Option<Forwarder>,
 }
 
@@ -195,6 +196,7 @@ impl ForegroundInput {
             child,
             source,
             writer,
+            suspend: std::sync::Arc::new(AtomicBool::new(false)),
             forwarder: None,
         }
     }
@@ -211,15 +213,16 @@ impl ForegroundInput {
         let mut writer = self.writer.try_clone()?;
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
+        let suspend = self.suspend.clone();
         let thread = std::thread::Builder::new()
             .name("wbash-foreground-input".to_owned())
             .spawn(move || {
                 let mut buffer = [0u8; 4096];
                 loop {
-                    if thread_stop.load(Ordering::Acquire) {
+                    if thread_stop.load(Ordering::Acquire) || suspend.load(Ordering::Acquire) {
                         break;
                     }
-                    match forward_input(&source, &mut writer, &mut buffer) {
+                    match forward_input(&source, &mut writer, &mut buffer, &suspend) {
                         Ok(true) => {}
                         Ok(false) => std::thread::sleep(Duration::from_millis(5)),
                         Err(_) => break,
@@ -236,6 +239,10 @@ impl ForegroundInput {
         };
         forwarder.stop.store(true, Ordering::Release);
         let _ = forwarder.thread.join();
+    }
+
+    pub fn take_suspend_request(&self) -> bool {
+        self.suspend.swap(false, Ordering::AcqRel)
     }
 }
 
@@ -283,7 +290,12 @@ impl InputSource {
     }
 }
 
-fn forward_input(source: &InputSource, writer: &mut File, buffer: &mut [u8]) -> io::Result<bool> {
+fn forward_input(
+    source: &InputSource,
+    writer: &mut File,
+    buffer: &mut [u8],
+    suspend: &AtomicBool,
+) -> io::Result<bool> {
     match source {
         InputSource::Pipe(input) => {
             let Some(available) = available_pipe_bytes(input.as_raw_handle())? else {
@@ -297,6 +309,13 @@ fn forward_input(source: &InputSource, writer: &mut File, buffer: &mut [u8]) -> 
             let count = input.read(&mut buffer[..length])?;
             if count == 0 {
                 return Ok(false);
+            }
+            if let Some(position) = buffer[..count].iter().position(|byte| *byte == 0x1a) {
+                if position != 0 {
+                    writer.write_all(&buffer[..position])?;
+                }
+                suspend.store(true, Ordering::Release);
+                return Ok(true);
             }
             writer.write_all(&buffer[..count])?;
             Ok(true)
@@ -324,6 +343,11 @@ fn forward_input(source: &InputSource, writer: &mut File, buffer: &mut [u8]) -> 
                 return Ok(true);
             }
             let character = unsafe { key.uChar.UnicodeChar };
+            let control = key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED) != 0;
+            if character == 0x1a || (control && key.wVirtualKeyCode == u16::from(b'Z')) {
+                suspend.store(true, Ordering::Release);
+                return Ok(true);
+            }
             if character == 0 {
                 return Ok(true);
             }

@@ -959,6 +959,27 @@ fn foregrounding_one_background_job_keeps_another_job_usable() {
 }
 
 #[test]
+fn ctrl_z_stops_a_foregrounded_job_and_fg_resumes_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("{ read value; printf 'resumed:%s\\n' \"$value\"; } &\r");
+    shell.expect("wbash$");
+    shell.send("fg %1\r");
+    shell.expect("{ read value; printf 'resumed:%s\\n' \"$value\"; }");
+    shell.send("\u{1a}");
+    shell.expect("Stopped");
+    shell.expect("wbash$");
+    shell.send("fg %1\r");
+    shell.expect("{ read value; printf 'resumed:%s\\n' \"$value\"; }");
+    shell.send("after-stop\r");
+    shell.expect("resumed:after-stop");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn huponexit_honors_disown_h() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());
