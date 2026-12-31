@@ -298,15 +298,18 @@ fn forward_input(
 ) -> io::Result<bool> {
     match source {
         InputSource::Pipe(input) => {
-            let Some(available) = available_pipe_bytes(input.as_raw_handle())? else {
+            let Some(count) = peek_pipe_bytes(input.as_raw_handle(), buffer)? else {
                 return Ok(false);
             };
-            if available == 0 {
+            if count == 0 {
                 return Ok(false);
             }
-            let length = available.min(buffer.len() as u32) as usize;
+            let read_length = buffer[..count]
+                .iter()
+                .position(|byte| *byte == 0x1a)
+                .map_or(count, |position| position + 1);
             let mut input = input.try_clone()?;
-            let count = input.read(&mut buffer[..length])?;
+            let count = input.read(&mut buffer[..read_length])?;
             if count == 0 {
                 return Ok(false);
             }
@@ -363,10 +366,21 @@ fn forward_input(
     }
 }
 
-fn available_pipe_bytes(input: HANDLE) -> io::Result<Option<u32>> {
+fn peek_pipe_bytes(input: HANDLE, buffer: &mut [u8]) -> io::Result<Option<usize>> {
+    let mut count = 0;
     let mut available = 0;
-    if unsafe { PeekNamedPipe(input, null_mut(), 0, null_mut(), &mut available, null_mut()) } != 0 {
-        Ok(Some(available))
+    if unsafe {
+        PeekNamedPipe(
+            input,
+            buffer.as_mut_ptr().cast(),
+            buffer.len() as u32,
+            &mut count,
+            &mut available,
+            null_mut(),
+        )
+    } != 0
+    {
+        Ok(Some(count as usize))
     } else {
         let error = io::Error::last_os_error();
         if error.raw_os_error()

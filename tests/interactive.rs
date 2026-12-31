@@ -980,6 +980,27 @@ fn ctrl_z_stops_a_foregrounded_job_and_fg_resumes_it() {
 }
 
 #[test]
+fn ctrl_z_preserves_input_after_the_stop_character() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("{ read value; printf 'resumed:%s\\n' \"$value\"; } &\r");
+    shell.expect("wbash$");
+    shell.send("fg %1\r");
+    shell.expect("{ read value; printf 'resumed:%s\\n' \"$value\"; }");
+    shell.send("before\u{1a}printf 'shell-after\\n'\r");
+    shell.expect("Stopped");
+    shell.expect("shell-after");
+    shell.send("fg %1\r");
+    shell.expect("{ read value; printf 'resumed:%s\\n' \"$value\"; }");
+    shell.send("\r");
+    shell.expect("resumed:before");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn huponexit_honors_disown_h() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());
