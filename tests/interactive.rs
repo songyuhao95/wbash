@@ -979,6 +979,21 @@ fn notify_reports_completed_background_jobs_without_a_new_command() {
 }
 
 #[test]
+fn completed_background_jobs_are_reported_before_the_next_prompt() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("sleep 1 &\r");
+    shell.expect("wbash$");
+    std::thread::sleep(Duration::from_secs(2));
+    shell.send(":\r");
+    shell.expect("[1]+  Done");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn kill_jobspec_signals_nested_members_of_an_inherited_job_group() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

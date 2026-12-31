@@ -4871,9 +4871,6 @@ impl ShellState {
     }
 
     pub(crate) fn notify_background_jobs(&mut self, output: &mut dyn Write) {
-        if !self.set_option_enabled("notify") {
-            return;
-        }
         self.refresh_background_jobs();
         let (current, previous) = job_control::job_markers(&self.background_jobs);
         for (index, job) in self.background_jobs.iter_mut().enumerate() {
