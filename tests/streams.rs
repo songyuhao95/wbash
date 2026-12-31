@@ -605,6 +605,26 @@ fn ctrl_break_returns_quit_status_for_a_console_job() {
 }
 
 #[test]
+fn ctrl_break_runs_quit_trap_and_continues_command_sequence() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("app.log"), b"initial\n").unwrap();
+    let mut run = ConsoleRun::start(
+        &fixture,
+        std::path::Path::new(WBASH),
+        &[
+            "-c",
+            r#"trap 'printf "caught-%s\n" QUIT' QUIT; tail -n 1 -f app.log; printf 'continued\n'"#,
+        ],
+    );
+    assert_eq!(run.line(), b"initial\n");
+    send_ctrl_break(run.child.id());
+    assert_eq!(run.line(), b"caught-QUIT\n");
+    assert_eq!(run.line(), b"continued\n");
+    let status = run.child.wait().unwrap();
+    assert_eq!(status.code(), Some(0), "{status:?}");
+}
+
+#[test]
 fn ctrl_c_reaps_external_descendants_before_returning() {
     let fixture = Fixture::new();
     fixture.probe();
