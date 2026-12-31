@@ -337,6 +337,21 @@ fn line_editor_transposes_characters_with_ctrl_t() {
 }
 
 #[test]
+fn line_editor_moves_by_words_with_meta_b() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("printf '%s' one two\u{1b}b\u{17}\r");
+    shell.expect("two");
+    shell.expect("wbash$");
+    shell.send("printf '%s' one two\u{1b}b\u{1b}f\u{17}\r");
+    shell.expect("one");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn loop_control_works_in_a_console_and_recovers_after_invalid_counts() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

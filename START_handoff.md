@@ -86,6 +86,12 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS 重跑（同一 PowerShell 进程设置 `TEMP`、`TMP`、`TMPDIR`）：`target/centos-nameref-sigchld-wake/report.json`、`target/centos-new-exp-sigchld-wake/report.json` 和 `target/centos-execscript-sigchld-wake/report.json` 均完整，三个 `centos-serial.log` 均同时包含 P0-DATA 和 P0-END，均为 1/1 通过；这是真实环境修正后的证据，不改变正式 GNU 状态。
 - 本批固定 CentOS 重跑（同一 PowerShell 进程设置 `TEMP`、`TMP`、`TMPDIR`）：`target/centos-nameref-kill-group/report.json`、`target/centos-new-exp-kill-group/report.json` 和 `target/centos-execscript-kill-group/report.json` 均完整，三个 `centos-serial.log` 均同时包含 P0-DATA 和 P0-END，均为 1/1 通过；这是真实环境修正后的证据，不改变正式 GNU 状态。
 - 本批修复 ConPTY 行编辑器 `Ctrl-T` 字符转置：行尾交换最后两个 Unicode 字符，行中交换光标两侧字符，单字符和起始光标保持不变；新增 `line_editor_transposes_characters_with_ctrl_t` 回归。
+- 本批补齐行编辑器 `Meta-b`/`Meta-f`：支持 ESC 前缀和左 Alt 组合键，按 Unicode 字符边界跳转到前后单词；新增 `line_editor_moves_by_words_with_meta_b` 回归覆盖前后移动与单词删除。
+- 本批定向 `interactive` 测试为 42/42，完整 Windows release 串行为 0 失败；entry 509/509，streams 23/23，性能基准按约定忽略。
+- 本批 `cargo fmt --check`、Clippy、release 构建、package 和 `verify-package.py` 均通过；发布入口验证为 133/133，发布包 SHA-256 为 `d9473b7a1a461d014f0a6a8b76ae7d4819feba9033be997418da70ff8f663a06`。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-meta-word-20261231-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-meta-word-20261231-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-meta-word-20261231-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批定向 `interactive` 测试为 41/41，完整 Windows release 串行为 0 失败；entry 509/509，streams 23/23，trap 定向 29/29，性能基准按约定忽略。
 - 本批 `cargo fmt --check`、Clippy、release 构建、package 和 `verify-package.py` 均通过；发布入口验证为 133/133，发布包 SHA-256 为 `8372ad33f770c8bfc0bd3021fcde35c6a0977719dd80c6c4777d89e6e02bf160`。
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-ctrl-t-20261231-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。

@@ -15,7 +15,8 @@ use windows_sys::Win32::System::Console::{
     SetConsoleMode, WriteConsoleW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+    VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB,
+    VK_UP,
 };
 
 use crate::shell_state::ShellState;
@@ -440,6 +441,48 @@ fn next_boundary(line: &str, cursor: usize) -> usize {
     cursor + line[cursor..].chars().next().map_or(0, char::len_utf8)
 }
 
+fn previous_word_boundary(line: &str, cursor: usize) -> usize {
+    let mut position = cursor;
+    while position > 0
+        && line[..position]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace)
+    {
+        position = previous_boundary(line, position);
+    }
+    while position > 0
+        && !line[..position]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace)
+    {
+        position = previous_boundary(line, position);
+    }
+    position
+}
+
+fn next_word_boundary(line: &str, cursor: usize) -> usize {
+    let mut position = cursor;
+    while position < line.len()
+        && line[position..]
+            .chars()
+            .next()
+            .is_some_and(char::is_whitespace)
+    {
+        position = next_boundary(line, position);
+    }
+    while position < line.len()
+        && !line[position..]
+            .chars()
+            .next()
+            .is_some_and(char::is_whitespace)
+    {
+        position = next_boundary(line, position);
+    }
+    position
+}
+
 fn transpose_characters(line: &mut String, cursor: &mut usize) {
     if *cursor == 0 || line.is_empty() {
         return;
@@ -518,6 +561,7 @@ impl LineEditor {
         let mut search: Option<(String, usize)> = None;
         let mut surrogate = None;
         let mut last_tab = false;
+        let mut pending_meta = false;
         display.draw("wbash$ ", &line, cursor)?;
         loop {
             if !crate::children::wait_console_input(input)? {
@@ -546,6 +590,12 @@ impl LineEditor {
             let control = key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED) != 0;
             let alt = key.dwControlKeyState & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED) != 0;
             let character = unsafe { key.uChar.UnicodeChar };
+            if code == VK_ESCAPE && !control && !alt {
+                pending_meta = true;
+                continue;
+            }
+            let meta = pending_meta || (alt && key.dwControlKeyState & RIGHT_ALT_PRESSED == 0);
+            pending_meta = false;
             let letter = if !alt
                 && (1..=26).contains(&character)
                 && !matches!(code, VK_TAB | VK_RETURN | VK_BACK)
@@ -553,6 +603,14 @@ impl LineEditor {
                 char::from_u32(u32::from(character) + u32::from(b'A') - 1)
             } else if control && !alt {
                 char::from_u32(u32::from(code)).map(|value| value.to_ascii_uppercase())
+            } else {
+                None
+            };
+            let meta_letter = if meta && !control {
+                char::from_u32(u32::from(character))
+                    .filter(char::is_ascii_alphabetic)
+                    .or_else(|| char::from_u32(u32::from(code)).filter(char::is_ascii_alphabetic))
+                    .map(|value| value.to_ascii_uppercase())
             } else {
                 None
             };
@@ -601,6 +659,18 @@ impl LineEditor {
                     display.draw("wbash$ ", &line, cursor)?;
                 }
                 continue;
+            }
+            if let Some(letter) = meta_letter {
+                match letter {
+                    'B' => cursor = previous_word_boundary(&line, cursor),
+                    'F' => cursor = next_word_boundary(&line, cursor),
+                    _ => {}
+                }
+                if matches!(letter, 'B' | 'F') {
+                    last_tab = false;
+                    display.draw("wbash$ ", &line, cursor)?;
+                    continue;
+                }
             }
             match (code, letter) {
                 (VK_RETURN, _) => {
