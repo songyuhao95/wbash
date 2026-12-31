@@ -3807,6 +3807,27 @@ fn command_substitution_treats_an_out_of_range_io_number_as_a_command_name() {
 }
 
 #[test]
+fn here_string_supports_command_substitution_stdin_device() {
+    let output = Command::new(WBASH)
+        .args([
+            "-c",
+            r#"{ echo "$(1111111111111111111111</dev/stdin)"; } <<<'hi'"#,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"\n");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("command not found"),
+        "{output:?}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("os error 5"),
+        "{output:?}"
+    );
+}
+
+#[test]
 fn script_mode_command_substitution_keeps_stdin_device_redirections() {
     let directory = TestDirectory::new();
     let script = directory.path().join("stdin-device.sh");

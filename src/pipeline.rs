@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 #[cfg(windows)]
 use std::sync::{Arc, atomic::Ordering};
@@ -143,8 +143,9 @@ fn here_document_file() -> io::Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
 
         const SHARE_ALL: u32 = 0x0000_0007;
-        const DELETE_ON_CLOSE: u32 = 0x0400_0000;
-        let directory = std::env::temp_dir();
+        let directory = std::env::var_os("TMPDIR")
+            .filter(|value| !value.is_empty())
+            .map_or_else(std::env::temp_dir, PathBuf::from);
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -159,10 +160,10 @@ fn here_document_file() -> io::Result<File> {
                 .read(true)
                 .write(true)
                 .share_mode(SHARE_ALL)
-                .custom_flags(DELETE_ON_CLOSE)
                 .open(&path)
             {
                 Ok(file) => {
+                    std::fs::remove_file(path)?;
                     return Ok(file);
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}

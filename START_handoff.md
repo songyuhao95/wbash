@@ -27,22 +27,24 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ### 正式 GNU 状态
 
-- 当前正式通过组：76/79。
-- 尚未正式登记：execscript、nameref、new-exp。
-- 这三个组均已有 Windows release 和聚焦差分证据，但固定 CentOS 全量矩阵尚未产生完整的 P0-END、P0-DATA 和 report.json，因此不得登记为正式通过。
+- 当前正式通过组：78/79。
+- 尚未正式登记：execscript。
+- nameref 和 new-exp 已分别完成固定 CentOS 全量矩阵，并拥有完整的 P0-END、P0-DATA 和 report.json；execscript 仍缺少该级别的完整验收证据。
 
 ### 最近可靠验收证据
 
-- Windows release 全量串行测试：631 个非忽略测试通过，0 失败；性能基准按约定忽略。
+- Windows release 全量串行测试：632 个非忽略测试通过，0 失败；性能基准按约定忽略。
 - cargo fmt --check：通过。
 - cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings：通过。
 - 最新 Windows x64 release 构建：通过。
 - scripts/package.ps1：通过。
 - scripts/verify-package.py：133/133 发布工具入口通过。
-- 最新发布包 wbash.exe SHA-256：f5fdb9715f7de3350b464db86c690751cad3666633ef84d27cc027dc377ee078。
+- 最新发布包 wbash.exe SHA-256：08d286bacc7026dbda99978a5138354eead6836500249d50a1ffe2ff7822de73。
+- 固定 CentOS `upstream-run-new-exp`：1/1 通过；`target/centos-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
+- 本批回归覆盖 here-string 命令替换、`/dev/stdin`、脚本模式重定向和越界 I/O 编号；全部通过。Windows here-document 临时文件优先使用 `TMPDIR`，并通过可共享、立即删除目录项的 Win32 文件句柄避免系统临时目录 ACL 差异。
 - 最近的 RETURN 聚焦差分：2/2 通过；定向 Rust RETURN 回归：10/10 通过。
 - 最近完整扩展 CentOS 矩阵曾以 WBASH_GUEST_TIMEOUT=600 完成 915/915；扩展超时不替代固定矩阵，也不改变正式 GNU 状态。
-- 最近固定 WBASH_GUEST_TIMEOUT=180 矩阵在 QEMU 超时，未产生完整 P0-END、P0-DATA、report.json。这只能记录为环境/QEMU 执行限制，不能猜测为通过。
+- 先前固定 WBASH_GUEST_TIMEOUT=180 矩阵超时的记录仍适用于尚未完成的 `execscript` 组；已通过的 `nameref` 和 `new-exp` 证据不受该旧失败记录影响。
 
 ### 当前实现亮点
 
@@ -161,7 +163,7 @@ git ls-remote --heads origin
 
 ### 基线
 
-- 正式 GNU Bash 状态从实际证据重新确认；当前登记值为 76/79，剩余 execscript、nameref、new-exp。
+- 正式 GNU Bash 状态从实际证据重新确认；当前登记值为 78/79，剩余 execscript。
 - src/commands.txt 的 133 个发布工具入口是不可退化的发布基线。
 - 不依赖旧提交哈希、旧测试目录或对话记忆；以 Git 命令、本文档和新生成的验收证据为准。
 
