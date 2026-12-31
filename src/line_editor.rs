@@ -495,6 +495,12 @@ impl LineEditor {
         display.draw("wbash$ ", &line, cursor)?;
         loop {
             if !crate::children::wait_console_input(input)? {
+                let pending = crate::children::take_pending_signals();
+                if !pending.is_empty() {
+                    state.pending_signals.extend(pending);
+                    display.finish()?;
+                    return Ok(Some(String::new()));
+                }
                 crate::children::clear_interrupt();
                 display.finish()?;
                 return Err(io::ErrorKind::Interrupted.into());

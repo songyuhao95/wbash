@@ -148,3 +148,8 @@ pub fn take_pending_signals() -> Vec<i32> {
         .filter(|signal| pending & (1 << signal) != 0)
         .collect()
 }
+
+#[cfg_attr(test, allow(dead_code))]
+pub fn signals_pending() -> bool {
+    PENDING.load(Ordering::Acquire) != 0
+}

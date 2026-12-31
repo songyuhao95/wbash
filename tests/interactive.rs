@@ -15,9 +15,10 @@ use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON};
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
-    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, GetProcessId,
+    InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForSingleObject,
 };
 
 struct Console(HPCON);
@@ -191,6 +192,12 @@ impl Shell {
         );
         assert_ne!(unsafe { GetExitCodeProcess(process, &mut status) }, 0);
         status
+    }
+
+    fn pid(&self) -> u32 {
+        let pid = unsafe { GetProcessId(self.process.as_raw_handle()) };
+        assert_ne!(pid, 0);
+        pid
     }
 }
 
@@ -937,6 +944,20 @@ fn huponexit_honors_disown_h() {
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(fs::read(directory.path().join("kept")).unwrap(), b"kept");
     assert!(!directory.path().join("dropped").exists());
+}
+
+#[test]
+fn asynchronous_traps_wake_the_line_editor() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("trap 'printf caught' USR1\r");
+    shell.expect("wbash$");
+    shell.send(&format!("(sleep 0.2; kill -USR1 {}) &\r", shell.pid()));
+    shell.expect("wbash$");
+    shell.expect("caught");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
 }
 
 #[test]

@@ -158,7 +158,17 @@ fn read_commands(state: &mut ShellState) -> i32 {
         if incomplete {
             continue;
         }
-        let result = execute_line(&source, status, state);
+        let result = if source.is_empty() {
+            let commands = shell::commands_with_extglob(
+                &crate::shell_text::encode(":"),
+                &Aliases::default(),
+                state.shopt_enabled("extglob"),
+            )
+            .unwrap_or_default();
+            pipeline::run(commands, status, state, pipeline::RunMode::Interactive, 0)
+        } else {
+            execute_line(&source, status, state)
+        };
         status = result.status;
         if result.exit {
             return status;

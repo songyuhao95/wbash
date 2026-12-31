@@ -58,6 +58,16 @@ const DESCRIPTORS_PREFIX: &str = "--wbash-inherited-descriptors=";
 
 static PROCESS_SUBSTITUTION_PIPE_ID: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(not(test))]
+fn signals_pending() -> bool {
+    crate::children::signals::signals_pending()
+}
+
+#[cfg(test)]
+fn signals_pending() -> bool {
+    false
+}
+
 pub fn parent_process_id(pid: u32) -> Option<u32> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
@@ -488,10 +498,14 @@ pub fn wait_console_input(input: HANDLE) -> io::Result<bool> {
         .get()
         .ok_or_else(|| io::Error::other("interrupt handler not initialized"))?;
     let handles = [interrupt.as_raw_handle(), input];
-    match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } {
-        WAIT_OBJECT_0 => Ok(false),
-        result if result == WAIT_OBJECT_0 + 1 => Ok(true),
-        _ => Err(io::Error::last_os_error()),
+    loop {
+        match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 100) } {
+            WAIT_OBJECT_0 => return Ok(false),
+            result if result == WAIT_OBJECT_0 + 1 => return Ok(true),
+            WAIT_TIMEOUT if signals_pending() => return Ok(false),
+            WAIT_TIMEOUT => {}
+            _ => return Err(io::Error::last_os_error()),
+        }
     }
 }
 
