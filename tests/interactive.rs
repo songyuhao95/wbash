@@ -994,6 +994,23 @@ fn completed_background_jobs_are_reported_before_the_next_prompt() {
 }
 
 #[test]
+fn wait_n_consumes_a_job_after_prompt_notification() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("(sleep 0.1; exit 7) &\r");
+    shell.expect("wbash$");
+    shell.send("sleep 0.3\r");
+    shell.expect("[1]+  Exit 7");
+    shell.expect("wbash$");
+    shell.send("wait -n; printf 'status:%s\\n' \"$?\"\r");
+    shell.expect("status:7");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn kill_jobspec_signals_nested_members_of_an_inherited_job_group() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

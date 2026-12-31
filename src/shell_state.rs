@@ -5029,7 +5029,6 @@ impl ShellState {
                     (targets.is_empty() || !job.internal)
                         && (job.status.is_some()
                             || (!targets.is_empty() && job.stop_signal.is_some()))
-                        && !job.notified
                         && (targets.is_empty()
                             || targets.iter().any(|target| match target {
                                 WaitTarget::Pid(pid) => job.pid == *pid,

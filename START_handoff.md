@@ -37,7 +37,7 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 最新 Windows x64 release 构建：通过。
 - scripts/package.ps1：通过。
 - scripts/verify-package.py：133/133 发布工具入口通过。
-- 最新发布包 wbash.exe SHA-256：0558e07a8775eed5ad5c3d7c2b0c8f48d4791547e1feaf857bf7fe7f037f396a。
+- 最新发布包 wbash.exe SHA-256：5a21186ae2909e6fa9646678d9bd13dab79f8857ab5d49fffc35db859038675e。
 - 本批修复 Windows 交互行编辑器对异步 trapped signal 的唤醒：等待控制台输入时轮询待处理信号，返回空输入单元让主循环按正常 trap 生命周期处理；新增 `asynchronous_traps_wake_the_line_editor` 回归。
 - 本批为普通异步后台作业增加退出监视器：当 `SIGCHLD` trap 已订阅且作业在交互提示符空闲期间完成时，唤醒行编辑器并交给既有作业刷新逻辑生成逐作业 trap；新增 `asynchronous_sigchld_wakes_the_line_editor` 回归，未改变进程替换和 coprocess 的内部作业过滤。
 - 本批新增 `help`、`times`、`suspend` 内建分派、帮助主题和回归覆盖；Windows `suspend` 对当前 Shell 明确报告不支持，不伪造暂停成功。
@@ -52,6 +52,11 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批实现 `set -o notify` 的异步后台作业通知：Windows 子进程完成 watcher 唤醒空闲行编辑器，报告 Done/Exit/Stopped 状态并去重；与 `trap CHLD` 唤醒路径共存；新增 `notify_reports_completed_background_jobs_without_a_new_command` 回归。
 - 本批完整 Windows release 串行测试为 641 个集成非忽略测试通过、0 失败；两条新增交互回归均通过，性能基准按约定忽略；fmt、Clippy、release 构建、package 和 `verify-package.py` 均通过，包验证为 `133/133`。
 - 本批修复默认作业通知语义：提示符前始终报告已完成或停止的普通后台作业，`set -o notify` 仍只负责作业完成时唤醒空闲行编辑器；新增 `completed_background_jobs_are_reported_before_the_next_prompt` 回归，并与异步通知回归共同通过。
+- 本批修复 `wait -n` 在交互提示符已报告完成作业后的错误过滤：作业通知状态不再阻止 `wait -n` 消费仍登记在作业表中的已完成作业；新增 `wait_n_consumes_a_job_after_prompt_notification` 交互回归。
+- 本批完整 Windows release 串行测试通过，0 失败；entry 509/509、interactive 40/40，其他集成组及单元测试均通过，性能基准按约定忽略；`cargo fmt --check`、Clippy、release 构建、package 和 `verify-package.py` 均通过，包验证为 `133/133`，新包 SHA-256 为 `5a21186ae2909e6fa9646678d9bd13dab79f8857ab5d49fffc35db859038675e`。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-wait-n-notification-20261231-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-wait-n-notification-20261231-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-wait-n-notification-20261231-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-notify-nameref-20270101/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-notify-new-exp-20270101/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-notify-execscript-20270101/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
