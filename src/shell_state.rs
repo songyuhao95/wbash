@@ -4024,7 +4024,41 @@ impl ShellState {
                 status = 1;
                 continue;
             };
-            if pid <= 0 {
+            if pid < 0 {
+                let group_pid = pid.unsigned_abs();
+                let Some(index) = self
+                    .background_jobs
+                    .iter()
+                    .position(|job| !job.internal && job.pid == group_pid)
+                else {
+                    let _ = writeln!(
+                        errors,
+                        "kill: {target}: process groups are not supported on Windows"
+                    );
+                    status = 1;
+                    continue;
+                };
+                if signal == 0 {
+                    if !crate::children::process_exists(group_pid) {
+                        let _ = writeln!(errors, "kill: ({group_pid}) - No such process");
+                        status = 1;
+                    }
+                    continue;
+                }
+                let signal_result = {
+                    let job = &mut self.background_jobs[index];
+                    job.signal(signal)
+                };
+                if signal_result.is_ok() {
+                    self.touch_job(index);
+                }
+                if let Err(error) = signal_result {
+                    let _ = writeln!(errors, "kill: ({target}) - {error}");
+                    status = 1;
+                }
+                continue;
+            }
+            if pid == 0 {
                 let _ = writeln!(
                     errors,
                     "kill: {target}: process groups are not supported on Windows"

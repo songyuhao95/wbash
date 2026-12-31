@@ -9963,6 +9963,20 @@ fn disown_h_keeps_the_job_registered() {
 }
 
 #[test]
+fn kill_negative_pid_signals_a_managed_job_group() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "sleep 3 &\npid=$!\nkill -- -$pid\nprintf 'kill:%s\\n' \"$?\"\nwait $pid\nprintf 'wait:%s\\n' \"$?\"",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"kill:0\nwait:143\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn job_specs_are_shared_by_jobs_kill_and_wait() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
