@@ -4003,7 +4003,7 @@ impl ShellState {
                 }
                 let signal_result = {
                     let job = &mut self.background_jobs[index];
-                    job.signal(signal)
+                    job.signal_group(signal)
                 };
                 if signal_result.is_ok() {
                     self.touch_job(index);
