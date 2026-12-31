@@ -5288,12 +5288,21 @@ impl ShellState {
             return 2;
         }
         if remove_all {
-            self.background_jobs
-                .retain(|job| running_only && (job.status.is_some() || job.suspension.is_some()));
+            if keep_hup {
+                for job in &mut self.background_jobs {
+                    if !running_only || (job.status.is_none() && job.suspension.is_none()) {
+                        job.hup_ignored = true;
+                    }
+                }
+            } else {
+                self.background_jobs.retain(|job| {
+                    running_only && (job.status.is_some() || job.suspension.is_some())
+                });
+            }
             return 0;
         }
         let default = OsString::from("%+");
-        let targets = if first == arguments.len() && !keep_hup {
+        let targets = if first == arguments.len() {
             std::slice::from_ref(&default)
         } else {
             &arguments[first..]
@@ -5333,11 +5342,29 @@ impl ShellState {
                 status = 1;
             }
         }
+        if keep_hup {
+            for index in selected {
+                self.background_jobs[index].hup_ignored = true;
+            }
+            return status;
+        }
         selected.sort_unstable_by(|left, right| right.cmp(left));
         for index in selected {
             self.background_jobs.remove(index);
         }
         status
+    }
+
+    pub(crate) fn hangup_background_jobs(&mut self) {
+        if !self.shopt_enabled("huponexit") {
+            return;
+        }
+        for job in &mut self.background_jobs {
+            if job.internal || job.hup_ignored || job.status.is_some() {
+                continue;
+            }
+            let _ = job.signal(1);
+        }
     }
 
     fn touch_job(&mut self, index: usize) {

@@ -4436,6 +4436,7 @@ impl<'a> Session<'a> {
                 notified: false,
                 suspension: None,
                 stop_signal: None,
+                hup_ignored: false,
                 coprocess_marker: None,
                 termination_signal: None,
                 internal: false,

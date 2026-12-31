@@ -65,6 +65,7 @@ pub fn console_session() -> i32 {
         eprintln!("wbash: cannot read history: {error}");
     }
     let status = read_commands(&mut state);
+    state.hangup_background_jobs();
     state.sync_history_configuration();
     if let Err(error) = state.history.save() {
         eprintln!("wbash: cannot save history: {error}");

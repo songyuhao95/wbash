@@ -9942,6 +9942,27 @@ fn jobs_lists_background_commands_until_they_are_waited() {
 }
 
 #[test]
+fn disown_h_keeps_the_job_registered() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            "sleep 3 &\ndisown -h %1\njobs -p >jobs\npid=$!\nkill -TERM $pid\nwait $pid || true",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        !fs::read_to_string(directory.path().join("jobs"))
+            .unwrap()
+            .trim()
+            .is_empty()
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn job_specs_are_shared_by_jobs_kill_and_wait() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

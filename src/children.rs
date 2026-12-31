@@ -236,6 +236,7 @@ pub struct BackgroundJob {
     pub notified: bool,
     pub suspension: Option<Suspension>,
     pub stop_signal: Option<i32>,
+    pub hup_ignored: bool,
     pub coprocess_marker: Option<CoprocessMarker>,
     pub termination_signal: Option<i32>,
     pub internal: bool,

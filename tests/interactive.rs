@@ -920,6 +920,26 @@ fn foregrounding_one_background_job_keeps_another_job_usable() {
 }
 
 #[test]
+fn huponexit_honors_disown_h() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("shopt -s huponexit\r");
+    shell.expect("wbash$");
+    shell.send("(sleep 1; printf kept >kept) &\r");
+    shell.expect("wbash$");
+    shell.send("(sleep 1; printf dropped >dropped) &\r");
+    shell.expect("wbash$");
+    shell.send("disown -h %1\r");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(fs::read(directory.path().join("kept")).unwrap(), b"kept");
+    assert!(!directory.path().join("dropped").exists());
+}
+
+#[test]
 fn interrupting_a_foregrounded_job_releases_input_and_keeps_shell_usable() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());
