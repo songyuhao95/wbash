@@ -44,7 +44,7 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_CONSOLE, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CreateEventW, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
-    GetCurrentProcessId, GetCurrentThread, GetExitCodeProcess, INFINITE,
+    GetCurrentProcessId, GetCurrentThread, GetExitCodeProcess, GetProcessTimes, INFINITE,
     InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_TERMINATE, ResetEvent, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
@@ -513,6 +513,38 @@ pub struct Group {
     inherited_processes: RefCell<Vec<OwnedHandle>>,
 }
 pub struct Process(OwnedHandle);
+#[derive(Clone, Copy, Default)]
+pub struct CpuTimes {
+    pub user: u64,
+    pub system: u64,
+}
+
+fn filetime_ticks(time: windows_sys::Win32::Foundation::FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+}
+
+pub fn current_process_times() -> io::Result<CpuTimes> {
+    let mut created = windows_sys::Win32::Foundation::FILETIME::default();
+    let mut exited = windows_sys::Win32::Foundation::FILETIME::default();
+    let mut kernel = windows_sys::Win32::Foundation::FILETIME::default();
+    let mut user = windows_sys::Win32::Foundation::FILETIME::default();
+    if unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(CpuTimes {
+        user: filetime_ticks(user),
+        system: filetime_ticks(kernel),
+    })
+}
 
 impl Group {
     pub fn new() -> io::Result<Self> {
@@ -535,6 +567,26 @@ impl Group {
 
     pub fn allow_remaining_processes(&self) -> io::Result<()> {
         self.kill_on_close(false)
+    }
+
+    pub fn cpu_times(&self) -> io::Result<CpuTimes> {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        if unsafe {
+            QueryInformationJobObject(
+                self.handle.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                size_of_val(&info) as u32,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(CpuTimes {
+            user: u64::try_from(info.TotalUserTime).unwrap_or_default(),
+            system: u64::try_from(info.TotalKernelTime).unwrap_or_default(),
+        })
     }
 
     fn kill_on_close(&self, enabled: bool) -> io::Result<()> {

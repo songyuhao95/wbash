@@ -826,6 +826,17 @@ impl Streams {
             } else {
                 errors
             };
+            let mut child_times = session
+                .group
+                .as_ref()
+                .and_then(|group| group.cpu_times().ok())
+                .unwrap_or_default();
+            for job in &session.state.background_jobs {
+                if let Ok(times) = job.group.cpu_times() {
+                    child_times.user = child_times.user.saturating_add(times.user);
+                    child_times.system = child_times.system.saturating_add(times.system);
+                }
+            }
             let diagnostics = BuiltinDiagnostics {
                 program,
                 location: location
@@ -836,6 +847,7 @@ impl Streams {
                 read_handle,
                 terminals,
                 device_descriptors,
+                child_times,
             };
             let result =
                 session

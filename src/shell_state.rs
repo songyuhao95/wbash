@@ -56,6 +56,7 @@ pub(crate) struct BuiltinDiagnostics<'a> {
     pub(crate) read_handle: Option<usize>,
     pub(crate) terminals: BTreeSet<u32>,
     pub(crate) device_descriptors: std::collections::BTreeMap<u32, std::fs::File>,
+    pub(crate) child_times: crate::children::CpuTimes,
 }
 
 impl BuiltinDiagnostics<'_> {
@@ -1086,6 +1087,9 @@ pub fn has_session_builtin(program: &str) -> bool {
             | "umask"
             | "enable"
             | "caller"
+            | "help"
+            | "times"
+            | "suspend"
             | "jobs"
             | "fg"
             | "bg"
@@ -3133,6 +3137,11 @@ impl ShellState {
             }
             "enable" => self.enable_builtin(arguments, output, errors, location),
             "caller" => self.caller(arguments, output, errors, location),
+            "help" => crate::shell_help::builtin_help(arguments, output, errors),
+            "times" => {
+                crate::shell_builtins::times(arguments, output, errors, diagnostics.child_times)
+            }
+            "suspend" => crate::shell_builtins::suspend(arguments, errors),
             "jobs" => self.jobs(arguments, output, errors, location),
             "fg" | "bg" => {
                 self.foreground_background(program == "fg", arguments, output, errors, location)

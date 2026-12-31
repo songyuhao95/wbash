@@ -36,6 +36,67 @@ fn display_io_error(error: &io::Error) -> String {
     }
 }
 
+fn format_cpu_time(ticks: u64) -> String {
+    let seconds = ticks / 10_000_000;
+    let milliseconds = (ticks % 10_000_000) / 10_000;
+    format!(
+        "{}m{seconds_remainder}.{milliseconds:03}s",
+        seconds / 60,
+        seconds_remainder = seconds % 60
+    )
+}
+
+pub(crate) fn times(
+    arguments: &[OsString],
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
+    child_times: crate::children::CpuTimes,
+) -> i32 {
+    if !arguments.is_empty() {
+        let _ = writeln!(errors, "times: usage: times");
+        return 2;
+    }
+    let process_times = crate::children::current_process_times().unwrap_or_default();
+    if writeln!(
+        output,
+        "{} {}\n{} {}",
+        format_cpu_time(process_times.user),
+        format_cpu_time(process_times.system),
+        format_cpu_time(child_times.user),
+        format_cpu_time(child_times.system)
+    )
+    .is_err()
+    {
+        return 1;
+    }
+    0
+}
+
+pub(crate) fn suspend(arguments: &[OsString], errors: &mut dyn Write) -> i32 {
+    let mut force = false;
+    for argument in arguments {
+        match argument.to_str() {
+            Some("--") => break,
+            Some("-f") => force = true,
+            Some(value) if value.starts_with('-') => {
+                let _ = writeln!(errors, "suspend: -{}: invalid option", &value[1..]);
+                let _ = writeln!(errors, "suspend: usage: suspend [-f]");
+                return 2;
+            }
+            Some(_) | None => {
+                let _ = writeln!(errors, "suspend: usage: suspend [-f]");
+                return 2;
+            }
+        }
+    }
+    let _ = force;
+    let _ = writeln!(
+        errors,
+        "suspend: cannot suspend the current shell on Windows"
+    );
+    1
+}
+
 fn test_operand_bytes(argument: &OsStr) -> Vec<u8> {
     if let Some(text) = argument.to_str()
         && text

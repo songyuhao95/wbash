@@ -14,10 +14,11 @@ pub use signals::{
 pub use suspension::Suspension;
 #[cfg(windows)]
 pub use windows::{
-    ForegroundInput, Group, Process, ProcessSubstitutionCancellation, ProcessSubstitutionPipe,
-    attach_interrupt, clear_interrupt, create_foreground_input, has_console,
-    ignore_console_interrupts, interrupted, parent_process_id, process_exists, spawn_console,
-    standard_input, take_inherited_descriptors, terminate_process, wait_console_input,
+    CpuTimes, ForegroundInput, Group, Process, ProcessSubstitutionCancellation,
+    ProcessSubstitutionPipe, attach_interrupt, clear_interrupt, create_foreground_input,
+    current_process_times, has_console, ignore_console_interrupts, interrupted, parent_process_id,
+    process_exists, spawn_console, standard_input, take_inherited_descriptors, terminate_process,
+    wait_console_input,
 };
 
 #[cfg(not(windows))]
@@ -31,6 +32,11 @@ mod portable {
     pub struct Group;
     pub struct Process(Child);
     pub struct CoprocessMarker;
+    #[derive(Clone, Copy, Default)]
+    pub struct CpuTimes {
+        pub user: u64,
+        pub system: u64,
+    }
 
     pub struct ProcessSubstitutionPipe;
     pub struct ForegroundInput;
@@ -110,6 +116,14 @@ mod portable {
         pub fn allow_remaining_processes(&self) -> io::Result<()> {
             Ok(())
         }
+
+        pub fn cpu_times(&self) -> io::Result<CpuTimes> {
+            Ok(CpuTimes::default())
+        }
+    }
+
+    pub fn current_process_times() -> io::Result<CpuTimes> {
+        Ok(CpuTimes::default())
     }
 
     fn child_stdio(file: Option<&File>) -> io::Result<Stdio> {
@@ -189,10 +203,11 @@ mod portable {
 
 #[cfg(not(windows))]
 pub use portable::{
-    CoprocessMarker, ForegroundInput, Group, Process, ProcessSubstitutionPipe, attach_interrupt,
-    clear_interrupt, create_foreground_input, has_console, ignore_console_interrupts, interrupted,
-    is_coprocess, mark_coprocess, parent_process_id, process_exists, send_signal, subscribe_signal,
-    take_pending_signals, terminate_process, unsubscribe_signal,
+    CoprocessMarker, CpuTimes, ForegroundInput, Group, Process, ProcessSubstitutionPipe,
+    attach_interrupt, clear_interrupt, create_foreground_input, current_process_times, has_console,
+    ignore_console_interrupts, interrupted, is_coprocess, mark_coprocess, parent_process_id,
+    process_exists, send_signal, subscribe_signal, take_pending_signals, terminate_process,
+    unsubscribe_signal,
 };
 
 const COPROCESS_SIGNAL_EXIT: u32 = 0xE0B4_0000;

@@ -925,6 +925,51 @@ fn shell_builtin_help_uses_command_resolution_and_redirects() {
 }
 
 #[test]
+fn declared_help_times_and_suspend_builtins_are_dispatched() {
+    let directory = TestDirectory::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            "type help times suspend; help -d read; help >all-help; help missing 2>missing-help || printf 'missing:%s\\n' \"$?\"; help times >times-help; times; suspend 2>suspend-error; printf 'suspend:%s\\n' \"$?\"",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert!(stdout.contains("help is a shell builtin"), "{stdout}");
+    assert!(stdout.contains("times is a shell builtin"), "{stdout}");
+    assert!(stdout.contains("suspend is a shell builtin"), "{stdout}");
+    assert!(stdout.contains("read -"), "{stdout}");
+    assert!(stdout.contains("missing:1"), "{stdout}");
+    let time_lines: Vec<_> = stdout
+        .lines()
+        .filter(|line| line.split_whitespace().count() == 2)
+        .collect();
+    assert_eq!(time_lines.len(), 2, "{stdout}");
+    assert!(
+        fs::read_to_string(directory.path().join("times-help"))
+            .unwrap()
+            .starts_with("times - ")
+    );
+    let all_help = fs::read_to_string(directory.path().join("all-help")).unwrap();
+    assert!(all_help.contains("Shell commands:"), "{all_help}");
+    assert!(all_help.contains("times - "), "{all_help}");
+    assert!(
+        fs::read_to_string(directory.path().join("missing-help"))
+            .unwrap()
+            .contains("no help topics")
+    );
+    assert!(
+        fs::read_to_string(directory.path().join("suspend-error"))
+            .unwrap()
+            .contains("cannot suspend")
+    );
+    assert!(stdout.contains("suspend:1"), "{stdout}");
+}
+
+#[test]
 fn programmable_completion_specs_and_generators_share_shell_state() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
