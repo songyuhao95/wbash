@@ -351,15 +351,12 @@ impl BackgroundJob {
                         terminate.push(pid);
                     }
                 }
-                let protected = terminate
-                    .iter()
-                    .copied()
-                    .filter(|pid| {
-                        self.group
-                            .is_ancestor_of_any(*pid, &signaled)
-                            .unwrap_or(false)
-                    })
-                    .collect::<Vec<_>>();
+                let mut protected = Vec::new();
+                for pid in terminate.iter().copied() {
+                    if self.group.is_ancestor_of_any(pid, &signaled)? {
+                        protected.push(pid);
+                    }
+                }
                 if !terminate.is_empty() {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }

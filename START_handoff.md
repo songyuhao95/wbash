@@ -37,7 +37,7 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 最新 Windows x64 release 构建：通过。
 - scripts/package.ps1：通过。
 - scripts/verify-package.py：133/133 发布工具入口通过。
-- 最新发布包 wbash.exe SHA-256：10a9a07d0649146621b7d4f56aa29f6c1597cbbb52e8d68d78983c966f408c5c。
+- 最新发布包 wbash.exe SHA-256：d508190be02121647e77409661b4ff4233f5948c0c7db60e6d9951edc2b09924。
 - 本批修复 Windows 交互行编辑器对异步 trapped signal 的唤醒：等待控制台输入时轮询待处理信号，返回空输入单元让主循环按正常 trap 生命周期处理；新增 `asynchronous_traps_wake_the_line_editor` 回归。
 - 本批为普通异步后台作业增加退出监视器：当 `SIGCHLD` trap 已订阅且作业在交互提示符空闲期间完成时，唤醒行编辑器并交给既有作业刷新逻辑生成逐作业 trap；新增 `asynchronous_sigchld_wakes_the_line_editor` 回归，未改变进程替换和 coprocess 的内部作业过滤。
 - 本批新增 `help`、`times`、`suspend` 内建分派、帮助主题和回归覆盖；Windows `suspend` 对当前 Shell 明确报告不支持，不伪造暂停成功。
@@ -51,6 +51,10 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-nameref-inherited-group-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-new-exp-inherited-group-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-execscript-inherited-group-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批修复 Job Object 后代枚举和祖先保护的错误吞掉问题：进程快照失败现在显式传播，禁止在无法确认进程树时猜测并强杀；定向回归、全量 Windows 串行测试和 Clippy 均通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-nameref-error-propagation-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-new-exp-error-propagation-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-execscript-error-propagation-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-nameref`：1/1 通过；`target/centos-nameref-jobspec-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-new-exp`：1/1 通过；`target/centos-new-exp-jobspec-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-execscript`：1/1 通过；`target/centos-execscript-jobspec-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。

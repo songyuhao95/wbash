@@ -670,7 +670,7 @@ impl Group {
         let mut ids = crate::children::suspension::process_ids(self)?
             .into_iter()
             .collect::<BTreeSet<_>>();
-        let _ = add_descendant_process_ids(&mut ids);
+        add_descendant_process_ids(&mut ids)?;
         Ok(ids.into_iter().collect())
     }
 
