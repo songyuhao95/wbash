@@ -27,9 +27,8 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ### 正式 GNU 状态
 
-- 当前正式通过组：78/79。
-- 尚未正式登记：execscript。
-- nameref 和 new-exp 已分别完成固定 CentOS 全量矩阵，并拥有完整的 P0-END、P0-DATA 和 report.json；execscript 仍缺少该级别的完整验收证据。
+- 当前正式通过组：79/79。
+- execscript、nameref、new-exp 均已完成固定 CentOS 全量矩阵，并拥有完整的 P0-END、P0-DATA 和 report.json。
 
 ### 最近可靠验收证据
 
@@ -41,10 +40,11 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - scripts/verify-package.py：133/133 发布工具入口通过。
 - 最新发布包 wbash.exe SHA-256：08d286bacc7026dbda99978a5138354eead6836500249d50a1ffe2ff7822de73。
 - 固定 CentOS `upstream-run-new-exp`：1/1 通过；`target/centos-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
+- 固定 CentOS `upstream-run-execscript`：1/1 通过；`target/centos-execscript-rerun/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
 - 本批回归覆盖 here-string 命令替换、`/dev/stdin`、脚本模式重定向和越界 I/O 编号；全部通过。Windows here-document 临时文件优先使用 `TMPDIR`，并通过可共享、立即删除目录项的 Win32 文件句柄避免系统临时目录 ACL 差异。
 - 最近的 RETURN 聚焦差分：2/2 通过；定向 Rust RETURN 回归：10/10 通过。
 - 最近完整扩展 CentOS 矩阵曾以 WBASH_GUEST_TIMEOUT=600 完成 915/915；扩展超时不替代固定矩阵，也不改变正式 GNU 状态。
-- 先前固定 WBASH_GUEST_TIMEOUT=180 矩阵超时的记录仍适用于尚未完成的 `execscript` 组；已通过的 `nameref` 和 `new-exp` 证据不受该旧失败记录影响。
+- 先前固定 WBASH_GUEST_TIMEOUT=180 矩阵超时的记录已由 `nameref`、`new-exp` 和 `execscript` 的新固定矩阵证据取代；旧输出仍不作为通过依据。
 
 ### 当前实现亮点
 
@@ -62,15 +62,12 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 按优先级继续推进，不要把路线改写成“已完成”：
 
-1. **固定矩阵闭环**：查明 QEMU 在固定 180 秒内未到达 P0-END 的原因；获得完整、可核验的 P0 证据后，才重新登记 GNU 官方组。
-2. **nameref 长尾**：继续核对动态下标、readonly/属性传播、循环引用、mapfile/read/coproc 组合，以及 nameref11、nameref12、nameref15、nameref17、nameref18。
-3. **execscript 和 new-exp**：区分真实 Bash 语义差异与 Windows 的路径、设备文件、可执行位、控制字符、IFS/数组、/dev/stdin 和诊断适配差异。
-4. **trap/信号**：系统化验证 DEBUG/RETURN/ERR/EXIT/SIGCHLD 的继承、触发顺序、状态传播和命令替换/子 Shell 行为，补齐 Windows 控制台事件与信号映射。
-5. **作业控制**：完善真实 Windows 前台进程组、终端输入、控制键、停止/恢复以及 jobs/fg/bg/wait/kill 的 Bash 语义。
-6. **动态 fd/exec/重定向**：继续处理动态描述符生命周期、exec、进程替换、重定向失败恢复和句柄继承的组合长尾。
-7. **交互体验**：深化可编程补全、历史搜索、快捷键、特殊键、中文路径和 Windows Terminal 行为。
-8. **帮助和文档**：审计全部内建和发布工具的 --help，校审 WBASH_GUIDE.md，补充安装、脚本、交互、平台差异和故障排查示例。
-9. **SSH/SCP**：完成 Windows OpenSSH 的真实远程、TTY、Unicode 路径和安全凭据场景验证。
+1. **trap/信号**：系统化验证 DEBUG/RETURN/ERR/EXIT/SIGCHLD 的继承、触发顺序、状态传播和命令替换/子 Shell 行为，补齐 Windows 控制台事件与信号映射。
+2. **作业控制**：完善真实 Windows 前台进程组、终端输入、控制键、停止/恢复以及 jobs/fg/bg/wait/kill 的 Bash 语义。
+3. **动态 fd/exec/重定向**：继续处理动态描述符生命周期、exec、进程替换、重定向失败恢复和句柄继承的组合长尾。
+4. **交互体验**：深化可编程补全、历史搜索、快捷键、特殊键、中文路径和 Windows Terminal 行为。
+5. **帮助和文档**：审计全部内建和发布工具的 --help，校审 WBASH_GUIDE.md，补充安装、脚本、交互、平台差异和故障排查示例。
+6. **SSH/SCP**：完成 Windows OpenSSH 的真实远程、TTY、Unicode 路径和安全凭据场景验证。
 
 ## 4. 架构与模块边界
 
@@ -163,7 +160,7 @@ git ls-remote --heads origin
 
 ### 基线
 
-- 正式 GNU Bash 状态从实际证据重新确认；当前登记值为 78/79，剩余 execscript。
+- 正式 GNU Bash 状态从实际证据重新确认；当前登记值为 79/79，无剩余官方测试组。
 - src/commands.txt 的 133 个发布工具入口是不可退化的发布基线。
 - 不依赖旧提交哈希、旧测试目录或对话记忆；以 Git 命令、本文档和新生成的验收证据为准。
 
