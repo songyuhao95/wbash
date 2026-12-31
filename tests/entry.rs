@@ -10131,7 +10131,7 @@ fn trapped_signal_interrupts_wait_in_a_background_shell() {
             "-c",
             r#"
 {
-    trap 'printf caught >caught' USR1
+    trap 'printf "caught:%s" "$?" >caught' USR1
     sleep 3 &
     child=$!
     printf ready >ready
@@ -10157,7 +10157,7 @@ printf 'job:%s\n' "$?"
     assert!(result.stderr.is_empty(), "{result:?}");
     assert_eq!(
         fs::read(directory.path().join("caught")).unwrap(),
-        b"caught"
+        b"caught:138"
     );
     assert_eq!(
         fs::read(directory.path().join("wait-status")).unwrap(),
@@ -10179,6 +10179,28 @@ fn chld_trap_runs_when_a_background_job_finishes() {
         .unwrap();
     assert_eq!(result.status.code(), Some(0), "{result:?}");
     assert_eq!(result.stdout, b"caught");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn chld_trap_runs_once_for_each_completed_background_job() {
+    let directory = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"trap 'printf "chld:%s\n" "$?" >>chld' CHLD
+(sleep 0.05) &
+(sleep 0.10) &
+(sleep 0.15) &
+sleep 0.3
+cat chld"#,
+        ])
+        .env_remove("BASH_ENV")
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"chld:0\nchld:0\nchld:0\n");
     assert!(result.stderr.is_empty(), "{result:?}");
 }
 
