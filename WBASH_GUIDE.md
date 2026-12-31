@@ -193,6 +193,25 @@ printf 'status=%s\n' "$?"
 作业规格可以使用 `%1`、`%+` 和 `%-`。`kill -STOP %1`、`kill -CONT %1` 可用于
 暂停和恢复支持该语义的 Windows 作业；实际行为受 Windows 终端和目标进程类型影响。
 
+在 Windows Terminal/ConPTY 中，前台作业运行时按 `Ctrl+Z` 会由 wbash 的输入代理
+识别为停止请求，不会把 `0x1A` 字符写入子进程。作业会保留在作业表中并显示为
+`Stopped`；随后可以使用 `fg %1` 恢复并重新连接前台输入，或使用 `bg %1` 恢复为
+后台作业：
+
+```bash
+{ read value; printf 'value=%s\n' "$value"; } &
+fg %1
+# 按 Ctrl+Z
+jobs -s
+bg %1
+fg %1
+wait-for-input
+```
+
+对显式停止的作业，`wait %1` 会返回 `128 + SIGTSTP`（通常为 `148`），而不会把
+停止作业从作业表中删除。Windows 无法安全暂停当前 Shell 本身，因此 `suspend`
+内建会明确报告不支持；不要把该诊断当作暂停成功。
+
 ## 交互体验
 
 交互模式提供命令历史、历史搜索、快捷键、Tab 补全、可编程补全和 Unicode/中文
@@ -233,6 +252,12 @@ OpenSSH 和常用 GNU 工具。每个发布入口都支持独立的 `--help`；�
 ssh user@host
 scp .\local.txt user@host:/tmp/local.txt
 ```
+
+默认使用 `%SystemRoot%\System32\OpenSSH` 下的客户端；需要测试其他受信任安装时，
+可设置 `WBASH_OPENSSH_DIR` 指向包含 `ssh.exe` 和 `scp.exe` 的目录。`scp` 的两个本地
+路径会由 wbash 直接处理，包含远程 `USER@HOST:PATH` 的参数才转交 OpenSSH。真实远程
+验收必须连接可控的 SSH 服务端并检查远程命令、TTY、Unicode 路径、退出状态和密钥
+验证；本地 `scp source target` 成功不能代替远程传输验收。
 
 wbash 不会在脚本中打印或保存密码。生产环境应使用 Windows OpenSSH 支持的密钥
 代理和主机密钥验证，并将远程路径按目标系统的 Shell 语法传递。

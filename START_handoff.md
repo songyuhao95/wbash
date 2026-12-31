@@ -109,6 +109,12 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-ctrl-z-20261231b-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-ctrl-z-20261231b-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-ctrl-z-20261231b-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批补充 `WBASH_GUIDE.md`：记录 Windows Terminal/ConPTY 下 `Ctrl-Z` 的真实停止/恢复语义、`fg`/`bg`/`wait` 行为、`suspend` 的明确不支持诊断，以及 `WBASH_OPENSSH_DIR` 和真实 OpenSSH `ssh`/`scp` 远程验收边界。
+- 本批完整 Windows release 串行测试通过，0 失败：entry 509/509、external 7/7、file_management 10/10、interactive 43/43、regex_tools 24/24、search 12/12、storage 5/5、streams 23/23、text 8/8，单元测试 3/3，性能基准按约定忽略。
+- 本批 `cargo fmt --check`、Clippy、release 构建、package 和 `verify-package.py` 均通过；发布入口验证为 133/133，发布包 SHA-256 为 `69662bc85c367afa56417415fe5222f1c3b7c5774682584191bbe84a06eca720`。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-guide-20261231-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-guide-20261231-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-guide-20261231-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 最近的 RETURN 聚焦差分：2/2 通过；定向 Rust RETURN 回归：10/10 通过。
 - 最近完整扩展 CentOS 矩阵曾以 WBASH_GUEST_TIMEOUT=600 完成 915/915；扩展超时不替代固定矩阵，也不改变正式 GNU 状态。
 - 先前固定 WBASH_GUEST_TIMEOUT=180 矩阵超时的记录已由 `nameref`、`new-exp` 和 `execscript` 的新固定矩阵证据取代；旧输出仍不作为通过依据。
