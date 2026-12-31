@@ -1,0 +1,310 @@
+# wbash 使用指南
+
+wbash 是面向 Windows x64 的原生 Bash 兼容 Shell。它使用 Rust 和 Win32 API
+实现 Shell 解析、变量状态、重定向、管道、作业和终端交互，不会把每条命令
+简单转发给 PowerShell。
+
+本指南介绍常用的安装、启动、脚本和 Windows 集成方式。命令的完整参数说明
+以 `wbash --help`、`wbash <command> --help` 和发布包中的帮助文本为准。
+
+## 安装与启动
+
+### 发布包
+
+解压 Windows x64 发布包后，将包含 `wbash.exe` 的目录加入 `PATH`，然后运行：
+
+```powershell
+wbash
+```
+
+wbash 会打开交互式终端。也可以直接执行命令字符串或脚本文件：
+
+```powershell
+wbash -c 'printf "hello %s\n" world'
+wbash .\build.sh
+wbash -- .\build.sh first second
+```
+
+脚本文件不要求 Unix 可执行位；在 Windows 上，明确传给 wbash 的文本脚本会按
+Shell 脚本读取。脚本的 `$0` 是脚本路径，后续参数依次成为 `$1`、`$2` 等。
+
+### 从标准输入运行
+
+使用 `-s` 或省略脚本路径即可从标准输入读取脚本：
+
+```powershell
+Get-Content .\build.sh -Raw | wbash -s first second
+@'
+printf 'stdin script: %s %s\n' "$1" "$2"
+'@ | wbash -s one two
+```
+
+脚本模式会保留标准输入脚本中尚未读取的内容，供 `read` 和后续命令继续使用。
+
+### 常用启动选项
+
+- `-c command`：执行命令字符串。
+- `-s`：从标准输入读取脚本。
+- `-e`：未被条件结构处理的命令失败时退出。
+- `-u`：展开未设置的参数时报告错误。
+- `-x`：将展开后的命令写入跟踪输出。
+- `-E`：让函数和子 Shell 继承 `ERR` trap。
+- `--help`：显示启动帮助。
+
+## Shell 基础
+
+wbash 支持 Bash 风格的引号、变量、数组、函数、条件、循环、管道、重定向、
+命令替换和进程替换。例如：
+
+```bash
+name="Windows Shell"
+items=(one "two words" three)
+
+for item in "${items[@]}"; do
+    printf '<%s>\n' "$item"
+done
+
+if [[ -n $name ]]; then
+    printf '%s\n' "$name"
+fi
+```
+
+使用双引号包住参数扩展通常是最安全的写法。`${array[@]}` 在双引号中保留
+数组元素边界，`${array[*]}` 则按 `IFS` 合并元素。
+
+### 变量、数组和 nameref
+
+标量变量使用普通赋值，索引数组使用括号初始化，关联数组使用 `declare -A`：
+
+```bash
+count=3
+values=(zero one two)
+declare -A colors=([red]=rouge [blue]=bleu)
+
+declare -n selected=values
+printf '%s\n' "${selected[1]}"
+```
+
+`declare -p name` 或 `typeset -p name` 可查看变量属性和值。`readonly`、`export`、
+整数属性和 nameref 属性会按 Bash 规则参与赋值和子进程环境传递。
+
+### 函数和脚本复用
+
+函数在当前 Shell 中运行，可以修改当前 Shell 的变量和目录：
+
+```bash
+say() {
+    printf 'hello, %s\n' "$1"
+}
+
+say wbash
+```
+
+使用 `source file` 或 `. file` 在当前 Shell 中读取另一个脚本；使用括号创建
+子 Shell，使目录、变量和选项变更隔离：
+
+```bash
+source ./common.sh
+(cd ./out && printf '%s\n' *)
+```
+
+## 输入输出
+
+### 重定向和管道
+
+wbash 支持标准的输入、输出、错误输出、here-document、here-string、文件描述符
+复制和动态文件描述符：
+
+```bash
+printf '%s\n' hello > output.txt
+cat < output.txt | tr a-z A-Z
+read -r value <<< 'one line'
+cat <<'EOF'
+literal $value
+EOF
+```
+
+`2>&1`、`&>` 等重定向按书写顺序生效。需要长期保存的动态描述符可以使用：
+
+```bash
+exec {output}>output.txt
+printf 'saved\n' >&$output
+exec {output}>&-
+```
+
+`shopt -s varredir_close` 可让命令结束时自动关闭动态描述符。
+
+### 命令替换和进程替换
+
+命令替换会移除结果末尾的换行，并在独立 Shell 状态中执行：
+
+```bash
+version=$(printf '%s\n' wbash)
+printf 'version=%s\n' "$version"
+```
+
+`<(command)` 和 `>(command)` 可用于需要文件名参数的工具：
+
+```bash
+diff <(sort first.txt) <(sort second.txt)
+printf '%s\n' data > >(tee copy.txt)
+```
+
+Windows 下进程替换使用 wbash 的命名管道适配层；消费者应尽快读取输入并正常
+关闭描述符，避免让生产者一直等待未使用的管道。
+
+## 错误处理和 trap
+
+常用的错误处理选项包括 `set -e`、`set -u`、`set -o pipefail` 和 `set -x`：
+
+```bash
+set -euo pipefail
+trap 'printf "failed: %s\n" "$BASH_COMMAND" >&2' ERR
+trap 'printf "cleanup\n"' EXIT
+```
+
+`ERR` 不会因为 `if`、`while`、`until`、`&&`、`||` 或条件中的反转命令而无条件
+触发；编写脚本时应明确检查需要恢复的状态。`DEBUG` 和 `RETURN` 适合调试函数
+调用顺序，`EXIT` 适合清理临时文件和动态资源。
+
+查看当前 trap：
+
+```bash
+trap -p
+trap -p EXIT ERR DEBUG RETURN
+```
+
+Windows 控制台的 Ctrl+C 会映射到 Shell 的中断处理路径。对后台任务发送信号时，
+优先使用 `kill`、`wait` 和作业规格，不要依赖 Unix 专有的进程组编号。
+
+## 作业控制
+
+在交互式 Shell 中，`&` 启动后台作业，`jobs` 查看作业，`fg` 和 `bg` 在前后台间
+切换，`wait` 等待并取得退出状态：
+
+```bash
+long_task &
+job=$!
+jobs -l
+wait "$job"
+printf 'status=%s\n' "$?"
+```
+
+作业规格可以使用 `%1`、`%+` 和 `%-`。`kill -STOP %1`、`kill -CONT %1` 可用于
+暂停和恢复支持该语义的 Windows 作业；实际行为受 Windows 终端和目标进程类型影响。
+
+## 交互体验
+
+交互模式提供命令历史、历史搜索、快捷键、Tab 补全、可编程补全和 Unicode/中文
+路径支持。常用操作包括：
+
+- `Up`、`Down`：浏览历史命令。
+- `Ctrl+R`：反向搜索历史。
+- `Tab`：补全命令、路径、变量和已注册的补全函数。
+- `Ctrl+C`：中断当前前台命令。
+- `Ctrl+D`：在空输入行退出 Shell。
+
+如果 Windows Terminal 没有正确显示颜色或宽字符，请确认终端使用 UTF-8、字体
+包含所需字符，并从同一个终端窗口启动 wbash。
+
+## 发布工具
+
+发布包中的工具入口由 `commands.txt` 定义，并由同一个 `wbash.exe` 根据启动文件名
+分派。可直接使用以下形式：
+
+```powershell
+cat .\input.txt
+grep pattern .\input.txt
+find . -name '*.rs'
+tar -czf archive.tar.gz .\src
+sha256sum .\archive.tar.gz
+```
+
+工具入口覆盖文本处理、文件管理、归档压缩、校验、搜索、进程、差异、元数据、
+OpenSSH 和常用 GNU 工具。每个发布入口都支持独立的 `--help`；需要确认实际选项
+时请运行 `command --help`，不要假设 Linux 发行版中的扩展选项一定存在。
+
+### SSH 和 SCP
+
+`ssh` 和 `scp` 使用 Windows OpenSSH 集成。请先在 PowerShell 中确认系统能独立
+运行 `ssh.exe` 或 `scp.exe`，并完成密钥、known_hosts 和代理配置：
+
+```powershell
+ssh user@host
+scp .\local.txt user@host:/tmp/local.txt
+```
+
+wbash 不会在脚本中打印或保存密码。生产环境应使用 Windows OpenSSH 支持的密钥
+代理和主机密钥验证，并将远程路径按目标系统的 Shell 语法传递。
+
+## 调试与故障排查
+
+### 查看命令解析和展开
+
+使用 `set -x` 或启动选项 `-x` 查看执行轨迹：
+
+```bash
+PS4='+${BASH_SOURCE}:${LINENO}: '
+set -x
+command arg
+set +x
+```
+
+需要稳定诊断时，优先把错误输出单独保存：
+
+```bash
+command >output.txt 2>error.txt
+status=$?
+```
+
+### 脚本退出状态
+
+`$?` 是上一条命令的状态，`$PIPESTATUS` 保存最近一条管道各阶段的状态，`$!`
+保存最近后台作业的进程 ID。不要在读取这些变量前执行会覆盖状态的额外命令。
+
+### Windows 路径
+
+脚本中可以使用 Windows 路径，也可以使用带 `/` 的 Shell 风格路径。涉及空格时
+始终引用路径：
+
+```bash
+file='C:/Program Files/example/input.txt'
+cat "$file"
+```
+
+`/dev/null`、`/dev/stdin`、`/dev/stdout` 和 `/dev/stderr` 由 wbash 的 Windows
+设备适配层处理。真实设备文件、权限位和 Unix 域进程控制在 Windows 上可能有平台
+差异；脚本应检查命令状态，而不是只检查诊断文本。
+
+## 从源码构建
+
+开发环境需要 Windows x64、Rust MSVC 工具链、Python 3.12 和 PowerShell。构建前
+为测试临时文件指定项目内目录：
+
+```powershell
+$env:TEMP = Join-Path $PWD.Path 'target\tmp'
+$env:TMP = $env:TEMP
+$env:TMPDIR = $env:TEMP
+[IO.Directory]::CreateDirectory($env:TEMP) | Out-Null
+```
+
+常用命令：
+
+```powershell
+cargo build --locked --release --target x86_64-pc-windows-msvc --bins
+cargo test --locked --release --target x86_64-pc-windows-msvc -- --test-threads=1
+.\scripts\package.ps1
+python .\scripts\verify-package.py .\target\wbash-windows-x64 `
+  --shell-driver '.\target\x86_64-pc-windows-msvc\release\wbash-test-driver.exe'
+```
+
+构建产物只应保留在 `target/`，不应提交到 Git。固定 CentOS 参考矩阵由
+`scripts/centos-reference.py` 运行；只有获得完整且可核验的 `P0-END` 和比较结果
+后，才能把 GNU 测试组登记为正式通过。
+
+## 安全建议
+
+- 不要把未经信任的文本直接拼接进 `wbash -c`；使用数组或可靠的引用方式传递参数。
+- 不要在脚本中回显密码、私钥、访问令牌或 SSH 代理凭据。
+- 对外部命令的输入、输出和退出状态进行明确检查。
+- 发布前运行 `scripts/verify-package.py`，确认所有发布入口仍由预期的 Shell 驱动。
