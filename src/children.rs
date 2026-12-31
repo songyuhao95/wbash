@@ -9,8 +9,8 @@ mod windows;
 #[cfg_attr(test, allow(unused_imports))]
 pub use signals::{
     CoprocessMarker, child_completion_pending, is_coprocess, mark_coprocess,
-    notify_child_completion, send_signal, subscribe_signal, take_child_completion_wake,
-    take_pending_signals, unsubscribe_signal,
+    notify_child_completion, send_signal, set_async_job_notifications, subscribe_signal,
+    take_child_completion_wake, take_pending_signals, unsubscribe_signal,
 };
 #[cfg(windows)]
 pub use suspension::Suspension;
@@ -201,6 +201,8 @@ mod portable {
     }
 
     pub fn notify_child_completion() {}
+
+    pub fn set_async_job_notifications(_enabled: bool) {}
 
     pub fn child_completion_pending() -> bool {
         false

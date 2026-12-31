@@ -634,6 +634,8 @@ pub struct ShellState {
     #[serde(skip)]
     pub(crate) job_activity: u64,
     #[serde(skip)]
+    pub(crate) checkjobs_exit_pending: bool,
+    #[serde(skip)]
     pub(crate) coprocesses: BTreeMap<u32, (String, Option<u32>, Option<u32>, bool)>,
     #[serde(skip)]
     pub(crate) descriptors: BTreeMap<u32, std::fs::File>,
@@ -4868,6 +4870,83 @@ impl ShellState {
         }
     }
 
+    pub(crate) fn notify_background_jobs(&mut self, output: &mut dyn Write) {
+        if !self.set_option_enabled("notify") {
+            return;
+        }
+        self.refresh_background_jobs();
+        let (current, previous) = job_control::job_markers(&self.background_jobs);
+        for (index, job) in self.background_jobs.iter_mut().enumerate() {
+            if job.internal || job.notified || (job.status.is_none() && job.suspension.is_none()) {
+                continue;
+            }
+            let marker = if Some(index) == current {
+                '+'
+            } else if Some(index) == previous {
+                '-'
+            } else {
+                ' '
+            };
+            let label = match (job.suspension.is_some(), job.status) {
+                (true, _) => "Stopped".to_owned(),
+                (false, Some(0)) => "Done".to_owned(),
+                (false, Some(status)) => format!("Exit {status}"),
+                (false, None) => continue,
+            };
+            let _ = writeln!(output, "[{}]{marker}  {label:<23} {}", job.id, job.command);
+            job.notified = true;
+        }
+    }
+
+    pub(crate) fn clear_checkjobs_exit_pending(&mut self) {
+        self.checkjobs_exit_pending = false;
+    }
+
+    pub(crate) fn defer_exit_for_jobs(
+        &mut self,
+        errors: &mut dyn Write,
+        location: Option<(&OsStr, usize)>,
+    ) -> bool {
+        if !self.shopt_enabled("checkjobs") {
+            return false;
+        }
+        self.refresh_background_jobs();
+        let running = self
+            .background_jobs
+            .iter()
+            .any(|job| !job.internal && job.status.is_none() && job.suspension.is_none());
+        let stopped = self
+            .background_jobs
+            .iter()
+            .any(|job| !job.internal && job.status.is_none() && job.suspension.is_some());
+        if !running && !stopped {
+            self.checkjobs_exit_pending = false;
+            return false;
+        }
+        if self.checkjobs_exit_pending {
+            return false;
+        }
+        let mut job_output = Vec::new();
+        if running {
+            let arguments = [OsString::from("-r")];
+            let _ = self.jobs(&arguments, &mut job_output, errors, location);
+        }
+        if stopped {
+            let arguments = [OsString::from("-s")];
+            let _ = self.jobs(&arguments, &mut job_output, errors, location);
+        }
+        let _ = errors.write_all(&job_output);
+        let message = match (stopped, running) {
+            (true, true) => "There are stopped and running jobs.",
+            (true, false) => "There are stopped jobs.",
+            (false, true) => "There are running jobs.",
+            (false, false) => return false,
+        };
+        let _ = writeln!(errors, "{message}");
+        self.checkjobs_exit_pending = true;
+        true
+    }
+
     fn wait(
         &mut self,
         arguments: &[OsString],
@@ -5568,6 +5647,9 @@ impl ShellState {
     }
 
     pub(crate) fn set_option(&mut self, name: &str, enabled: bool) {
+        if name == "notify" {
+            crate::children::set_async_job_notifications(enabled);
+        }
         match name {
             "nounset" => self.nounset = enabled,
             "allexport" => self.allexport = enabled,

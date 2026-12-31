@@ -170,6 +170,7 @@ fn read_commands(state: &mut ShellState) -> i32 {
             execute_line(&source, status, state)
         };
         status = result.status;
+        state.notify_background_jobs(&mut io::stderr().lock());
         if result.exit {
             return status;
         }

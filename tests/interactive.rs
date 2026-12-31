@@ -947,6 +947,38 @@ fn huponexit_honors_disown_h() {
 }
 
 #[test]
+fn checkjobs_defers_interactive_exit_until_confirmed() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("shopt -s checkjobs\r");
+    shell.expect("wbash$");
+    shell.send("sleep 3 &\r");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    shell.expect("[1]+  Running");
+    shell.expect("There are running jobs.");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn notify_reports_completed_background_jobs_without_a_new_command() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("set -o notify\r");
+    shell.expect("wbash$");
+    shell.send("sleep 1 &\r");
+    shell.expect("wbash$");
+    shell.expect("[1]+  Done");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn kill_jobspec_signals_nested_members_of_an_inherited_job_group() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

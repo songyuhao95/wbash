@@ -7178,6 +7178,9 @@ fn execute_prepared(
     mut streams: Streams,
     session: &mut Session<'_>,
 ) -> StageResult {
+    if program != "exit" {
+        session.state.clear_checkjobs_exit_pending();
+    }
     if !program
         .to_str()
         .is_some_and(|name| session.state.functions.contains_key(name))
@@ -7655,7 +7658,9 @@ fn execute_prepared(
                     errors,
                     location,
                 );
-                session.exit_requested = exit && !in_pipeline;
+                let deferred =
+                    interactive && exit && session.state.defer_exit_for_jobs(errors, location);
+                session.exit_requested = exit && !in_pipeline && !deferred;
                 status
             },
             arguments,

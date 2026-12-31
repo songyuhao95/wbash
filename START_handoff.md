@@ -31,13 +31,13 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ### 最近可靠验收证据
 
-- Windows release 全量串行测试：639 个非忽略测试通过，0 失败；性能基准按约定忽略。
+- Windows release 全量串行测试：641 个集成非忽略测试通过，0 失败；性能基准按约定忽略。
 - cargo fmt --check：通过。
 - cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings：通过。
 - 最新 Windows x64 release 构建：通过。
 - scripts/package.ps1：通过。
 - scripts/verify-package.py：133/133 发布工具入口通过。
-- 最新发布包 wbash.exe SHA-256：d508190be02121647e77409661b4ff4233f5948c0c7db60e6d9951edc2b09924。
+- 最新发布包 wbash.exe SHA-256：c3c00f8608bfaeaad56454fc5900fe0d01136d7917cc0ea8e760663f2f935d9d。
 - 本批修复 Windows 交互行编辑器对异步 trapped signal 的唤醒：等待控制台输入时轮询待处理信号，返回空输入单元让主循环按正常 trap 生命周期处理；新增 `asynchronous_traps_wake_the_line_editor` 回归。
 - 本批为普通异步后台作业增加退出监视器：当 `SIGCHLD` trap 已订阅且作业在交互提示符空闲期间完成时，唤醒行编辑器并交给既有作业刷新逻辑生成逐作业 trap；新增 `asynchronous_sigchld_wakes_the_line_editor` 回归，未改变进程替换和 coprocess 的内部作业过滤。
 - 本批新增 `help`、`times`、`suspend` 内建分派、帮助主题和回归覆盖；Windows `suspend` 对当前 Shell 明确报告不支持，不伪造暂停成功。
@@ -48,6 +48,12 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批统一 `kill %jobspec` 与负 PID 的托管 Job Object 语义：jobspec 现在也向全部成员发送信号；新增 `kill_jobspec_signals_all_members_of_a_managed_job_group`，并通过全部 509 个 entry 测试及 639 个非忽略 Windows 测试。
 - 本批修复嵌套 Job Object 信号竞态：枚举托管及继承组的后代 PID，先向全部可处理成员广播信号，再保护已收到信号成员的祖先，重试 Windows 终止竞态，并保留原始继承句柄回退；新增 `kill_jobspec_signals_nested_members_of_an_inherited_job_group`。
 - 本批将 `huponexit` 改为组信号路径，避免只挂断作业 leader；定向交互回归、全部 509 个 entry 测试、639 个非忽略 Windows 测试和三个固定 upstream 组均通过。
+- 本批实现 `checkjobs` 交互退出语义：首次 `exit` 列出运行/停止作业并延迟退出，后续确认才退出；新增 `checkjobs_defers_interactive_exit_until_confirmed` 回归。
+- 本批实现 `set -o notify` 的异步后台作业通知：Windows 子进程完成 watcher 唤醒空闲行编辑器，报告 Done/Exit/Stopped 状态并去重；与 `trap CHLD` 唤醒路径共存；新增 `notify_reports_completed_background_jobs_without_a_new_command` 回归。
+- 本批完整 Windows release 串行测试为 641 个集成非忽略测试通过、0 失败；两条新增交互回归均通过，性能基准按约定忽略；fmt、Clippy、release 构建、package 和 `verify-package.py` 均通过，包验证为 `133/133`。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-notify-nameref-20270101/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-notify-new-exp-20270101/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-notify-execscript-20270101/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-nameref-inherited-group-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-new-exp-inherited-group-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-execscript-inherited-group-20261231/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。

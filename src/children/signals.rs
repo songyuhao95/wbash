@@ -20,6 +20,7 @@ struct Subscription {
 static EVENTS: OnceLock<Mutex<BTreeMap<i32, Subscription>>> = OnceLock::new();
 static PENDING: AtomicU64 = AtomicU64::new(0);
 static CHILD_COMPLETION_WAKE: AtomicBool = AtomicBool::new(false);
+static ASYNC_JOB_NOTIFICATIONS: AtomicBool = AtomicBool::new(false);
 
 fn event_name(pid: u32, signal: i32) -> Vec<u16> {
     format!(r"Local\wbash-signal-{pid}-{signal}")
@@ -161,9 +162,13 @@ pub fn notify_child_completion() {
         .get()
         .and_then(|events| events.lock().ok())
         .is_some_and(|events| events.contains_key(&17));
-    if subscribed {
+    if subscribed || ASYNC_JOB_NOTIFICATIONS.load(Ordering::Acquire) {
         CHILD_COMPLETION_WAKE.store(true, Ordering::Release);
     }
+}
+
+pub fn set_async_job_notifications(enabled: bool) {
+    ASYNC_JOB_NOTIFICATIONS.store(enabled, Ordering::Release);
 }
 
 #[cfg_attr(test, allow(dead_code))]
