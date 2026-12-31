@@ -39,8 +39,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - scripts/package.ps1：通过。
 - scripts/verify-package.py：133/133 发布工具入口通过。
 - 最新发布包 wbash.exe SHA-256：0be646db440afe469e189af0a410281f8c0abc8bc43a61c4c3b47c2077145ac1。
-- 固定 CentOS `upstream-run-new-exp`：1/1 通过；`target/centos-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
-- 固定 CentOS `upstream-run-execscript`：1/1 通过；`target/centos-execscript-rerun/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
+- 固定 CentOS `upstream-run-nameref`：1/1 通过；`target/centos-nameref-next/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
+- 固定 CentOS `upstream-run-new-exp`：1/1 通过；`target/centos-new-exp-next/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
+- 固定 CentOS `upstream-run-execscript`：1/1 通过；`target/centos-execscript-next/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
 - 本批新增信号回归：trapped signal 中断后台 `wait` 时 trap 观察到 `138`；三个后台作业分别触发一次 `SIGCHLD` trap；定向测试均通过。
 - 本批固定 CentOS 重跑：`target/centos-nameref-next/report.json`、`target/centos-new-exp-next/report.json` 和 `target/centos-execscript-next/report.json` 均完整，三个 `centos-serial.log` 均同时包含 P0-DATA 和 P0-END，均为 1/1 通过。
 - 本批回归覆盖 here-string 命令替换、`/dev/stdin`、脚本模式重定向和越界 I/O 编号；全部通过。Windows here-document 临时文件优先使用 `TMPDIR`，并通过可共享、立即删除目录项的 Win32 文件句柄避免系统临时目录 ACL 差异。
