@@ -154,7 +154,13 @@ impl History {
     }
 
     pub fn record_script_command(&mut self, command: &str, cmdhist: bool, lithist: bool) {
-        if !cmdhist || lithist || !command.contains('\n') {
+        if !cmdhist && command.contains('\n') {
+            for line in command.lines() {
+                self.record(line);
+            }
+            return;
+        }
+        if lithist || !command.contains('\n') {
             self.record(command);
             return;
         }
@@ -1323,4 +1329,60 @@ fn write_lines<'a>(file: &mut File, lines: impl Iterator<Item = &'a str>) -> io:
     file.seek(SeekFrom::Start(0))?;
     file.write_all(text.as_bytes())?;
     file.set_len(text.len() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::History;
+    use std::ffi::OsStr;
+
+    fn entries(history: &History) -> Vec<String> {
+        history
+            .entries
+            .iter()
+            .map(|entry| entry.command.clone())
+            .collect()
+    }
+
+    fn history() -> History {
+        let mut history = History::default();
+        history.set_filters(Some(OsStr::new("")), Some(OsStr::new("")));
+        history
+    }
+
+    #[test]
+    fn cmdhist_disabled_records_each_input_line() {
+        let mut history = history();
+        history.record_script_command("if true; then\nprintf split\nfi", false, false);
+
+        assert_eq!(
+            entries(&history),
+            ["if true; then", "printf split", "fi"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn cmdhist_and_lithist_keep_the_expected_entry_shape() {
+        let command = "if true; then\nprintf value\nfi";
+
+        let mut compact = history();
+        compact.record_script_command(command, true, false);
+        assert_eq!(
+            entries(&compact),
+            ["if true; then printf value; fi"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        );
+
+        let mut literal = history();
+        literal.record_script_command(command, true, true);
+        assert_eq!(
+            entries(&literal),
+            [command].into_iter().map(str::to_owned).collect::<Vec<_>>()
+        );
+    }
 }

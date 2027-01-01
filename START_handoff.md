@@ -25,6 +25,14 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批修正 `cmdhist` 关闭语义：多行交互命令现在按输入行分别记录；`cmdhist` 开启时继续合并为单条历史，`lithist` 开启时保留嵌入换行。新增 `history::tests::cmdhist_disabled_records_each_input_line` 和 `history::tests::cmdhist_and_lithist_keep_the_expected_entry_shape`，直接验证条目边界。
+- 本批定向历史单元测试通过 `2/2`；完整 Windows release 串行测试通过：单元测试 `7/7`、entry `533/533`、interactive `56/56`、awk `5/5`、external `7/7`、file_management `10/10`、regex_tools `24/24`、search `12/12`、storage `5/5`、streams `26/26`、text `8/8`；性能测试 `1` 个通过、`1` 个按约定忽略，Doc-tests `0/0`。
+- 本批 `cargo fmt --check`、Clippy（`-D warnings`）、release 构建、`scripts/package.ps1` 和 `scripts/verify-package.py` 均通过；发布入口验证为 `133/133`，当前发布包 `wbash.exe` SHA-256 为 `59fa8d45a6283fa7f6d19390bbe203f82a2fdf141a37d86648eba74bf1183cbb`。
+- 本批 `scripts/verify-openssh.py` 真实通过 Windows OpenSSH 的 SSH、SCP、公钥认证、严格 `known_hosts`、PTY、Unicode/NUL 数据和 `wbash` 转发检查。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-cmdhist-lines-20270101-execscript/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 `0`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，`1/1` 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-cmdhist-lines-20270101-nameref/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 `0`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，`1/1` 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-cmdhist-lines-20270101-new-exp/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 `0`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，`1/1` 通过。
+
 - 本批实现交互历史的 Bash `cmdhist`/`lithist` 语义：`cmdhist` 默认启用，多行命令默认保存为单行；启用 `lithist` 时保留换行；关闭 `cmdhist` 时仍保留逐行历史。历史展开失败路径也使用相同选项控制，新增 `multiline_history_honors_cmdhist_and_lithist` ConPTY 回归。
 - 本批定向多行历史测试通过 `1/1`，完整 Windows release 串行测试通过：单元测试 `5/5`、entry `533/533`、interactive `56/56`、awk `5/5`、external `7/7`、file_management `10/10`、regex_tools `24/24`、search `12/12`、storage `5/5`、streams `26/26`、text `8/8`；性能测试 `1` 个通过、`1` 个按约定忽略，Doc-tests `0/0`。
 - 本批 `cargo fmt --check`、Clippy（`-D warnings`）、release 构建、`scripts/package.ps1` 和 `scripts/verify-package.py` 均通过；发布入口验证为 `133/133`，当前发布包 `wbash.exe` SHA-256 为 `3a73333b0d0f5607a21276204f3dad71c08ad61166b2495d4c17870e69d7e646`。
