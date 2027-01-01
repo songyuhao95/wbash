@@ -1417,7 +1417,13 @@ pub fn run(
     }
     let exit_trap_baseline = state.traps.get("EXIT").cloned();
     let mut session = Session::new(status, state, mode, loop_depth);
-    run_sequence(commands, &mut session, None);
+    if commands.is_empty() && children::interrupted() {
+        if !session.handle_console_interrupt(None) {
+            session.status = session.interrupt();
+        }
+    } else {
+        run_sequence(commands, &mut session, None);
+    }
     if mode == RunMode::CommandString || (mode == RunMode::Interactive && session.exit_requested) {
         run_exit_trap(&mut session, exit_trap_baseline.as_deref());
     }
@@ -1445,7 +1451,13 @@ pub fn run_at(
     }
     let exit_trap_baseline = state.traps.get("EXIT").cloned();
     let mut session = Session::new(status, state, mode, loop_depth);
-    run_sequence_at(commands, &mut session, None, Some(first_line));
+    if commands.is_empty() && children::interrupted() {
+        if !session.handle_console_interrupt(None) {
+            session.status = session.interrupt();
+        }
+    } else {
+        run_sequence_at(commands, &mut session, None, Some(first_line));
+    }
     if mode == RunMode::CommandString || (mode == RunMode::Interactive && session.exit_requested) {
         run_exit_trap(&mut session, exit_trap_baseline.as_deref());
     }
@@ -4169,6 +4181,12 @@ impl<'a> Session<'a> {
             return false;
         };
         if !self.state.traps.contains_key(name) {
+            if signal == 1 {
+                self.status = self.interrupt();
+                children::clear_interrupt();
+                self.exit_requested = true;
+                return true;
+            }
             return false;
         }
         self.status = self.interrupt();

@@ -116,6 +116,15 @@ fn read_commands(state: &mut ShellState) -> i32 {
                 return status;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                if children::console_signal() == 1 {
+                    let outcome =
+                        pipeline::run(Vec::new(), status, state, pipeline::RunMode::Interactive, 0);
+                    status = outcome.status;
+                    if outcome.exit {
+                        return status;
+                    }
+                    continue;
+                }
                 eprintln!();
                 status = 130;
                 continue;

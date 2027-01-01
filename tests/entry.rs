@@ -1138,6 +1138,32 @@ fn public_exit_trap_runs_before_the_shell_returns() {
 }
 
 #[test]
+fn public_hup_trap_runs_without_replacing_the_default_signal_status() {
+    let trapped = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "trap 'printf trapped' HUP; kill -HUP $$; printf after",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(trapped.status.code(), Some(0), "{trapped:?}");
+    assert_eq!(trapped.stdout, b"trappedafter");
+    assert!(trapped.stderr.is_empty(), "{trapped:?}");
+
+    let default_action = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "kill -HUP $$; printf after"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        default_action.status.code(),
+        Some(129),
+        "{default_action:?}"
+    );
+    assert!(default_action.stdout.is_empty(), "{default_action:?}");
+    assert!(default_action.stderr.is_empty(), "{default_action:?}");
+}
+
+#[test]
 fn script_diagnostics_keep_posix_relative_spelling() {
     let directory = TestDirectory::new();
     let script = directory.path().join("relative-script.sh");
