@@ -4129,7 +4129,14 @@ impl ShellState {
                 }
                 continue;
             }
-            if signal != 9 {
+            if signal == 18
+                && let Err(error) = crate::children::set_process_suspended(pid, false)
+            {
+                let _ = writeln!(errors, "kill: ({pid}) - {error}");
+                status = 1;
+                continue;
+            }
+            if signal != 9 && signal != 19 {
                 match crate::children::send_signal(pid, signal) {
                     Ok(true) => continue,
                     Ok(false) => {}
@@ -4139,6 +4146,16 @@ impl ShellState {
                         continue;
                     }
                 }
+            }
+            if matches!(signal, 19..=22) {
+                if let Err(error) = crate::children::set_process_suspended(pid, true) {
+                    let _ = writeln!(errors, "kill: ({pid}) - {error}");
+                    status = 1;
+                }
+                continue;
+            }
+            if signal == 18 {
+                continue;
             }
             if matches!(signal, 17..=23 | 28 | 32..) {
                 let _ = writeln!(

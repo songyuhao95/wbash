@@ -46,6 +46,31 @@ fn operations() -> io::Result<(ProcessOperation, ProcessOperation)> {
         .ok_or_else(|| io::ErrorKind::Unsupported.into())
 }
 
+pub(crate) fn set_process_suspended(pid: u32, suspended: bool) -> io::Result<()> {
+    let (suspend_process, resume_process) = operations()?;
+    let handle = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    if unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let operation = if suspended {
+        suspend_process
+    } else {
+        resume_process
+    };
+    let status = unsafe { operation(handle.as_raw_handle()) };
+    if status < 0 {
+        Err(io::Error::other(format!(
+            "cannot change process {pid} suspension (NTSTATUS {status:#x})"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
 pub struct Suspension {
     processes: Vec<OwnedHandle>,
     resume_process: ProcessOperation,

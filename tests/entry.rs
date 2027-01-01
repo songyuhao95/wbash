@@ -10418,6 +10418,56 @@ cat leader-trap leader-result wait-result child-result
 }
 
 #[test]
+#[cfg(windows)]
+fn kill_stop_and_cont_resume_a_non_job_pid() {
+    use std::io::{BufRead, BufReader};
+    use std::time::Duration;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "printf 'ready\\n'; read value; printf 'done:%s\\n' \"$value\"",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut ready = String::new();
+    reader.read_line(&mut ready).unwrap();
+    let pid = child.id().to_string();
+    let signal = |name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_wbash"))
+            .args(["-c", &format!("kill -{name} {pid}")])
+            .output()
+            .unwrap()
+    };
+    let stopped = signal("STOP");
+    if !stopped.status.success() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("{stopped:?}");
+    }
+    child.stdin.as_mut().unwrap().write_all(b"value\n").unwrap();
+    drop(child.stdin.take());
+    std::thread::sleep(Duration::from_millis(200));
+    let exited_while_stopped = child.try_wait().unwrap().is_some();
+    let resumed = signal("CONT");
+    if !resumed.status.success() {
+        let _ = child.kill();
+    }
+    let status = child.wait().unwrap();
+    let mut remaining = String::new();
+    std::io::Read::read_to_string(&mut reader, &mut remaining).unwrap();
+    assert_eq!(ready, "ready\n");
+    assert!(!exited_while_stopped);
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert!(status.success());
+    assert_eq!(remaining, "done:value\n");
+}
+
+#[test]
 fn job_specification_substrings_are_case_sensitive() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

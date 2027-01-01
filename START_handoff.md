@@ -25,6 +25,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批补齐非作业 PID 的 Windows STOP/CONT 暂停与恢复，使用进程句柄和系统挂起/恢复操作；新增真实子进程输入阻塞回归。定向测试、fmt、Clippy、release、完整 Windows 串行测试（entry 535/535、interactive 64/64）、package、verify-package 133/133 和 OpenSSH 验证均通过。wbash.exe SHA-256 为 `4c171b41c49ecbbdd167fa1ad1b1eaaee17c7a40866961a7920f8366e3d71677`。
+- 固定 CentOS 三组 `target/centos-pid-stop-20270101-{execscript,nameref,new-exp}/report.json` 均 passed=true、双端 status=0；各日志均含 P0-DATA 和 P0-END。长期目标仍未完成。
+
 - 本批为 `help` 增加主题 glob 模式匹配，保留字面 `[` 主题并报告未匹配模式；帮助单元测试通过。定向测试、fmt、Clippy、release、完整 Windows 串行测试（entry 534/534、interactive 64/64）、package、verify-package 133/133 和 OpenSSH 验证均通过。wbash.exe SHA-256 为 `90af3539398cae4a5af49107c0b2c8a5b71c94e73b4935d972d644a1896e685d`。
 - 固定 CentOS 三组 `target/centos-help-pattern-20270101-{execscript,nameref,new-exp}/report.json` 均 passed=true、双端 status=0；各日志均含 P0-DATA 和 P0-END。长期目标仍未完成。
 

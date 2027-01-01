@@ -14,6 +14,15 @@ pub use signals::{
 };
 #[cfg(windows)]
 pub use suspension::Suspension;
+
+#[cfg(windows)]
+pub(crate) use suspension::set_process_suspended;
+
+#[cfg(not(windows))]
+pub(crate) fn set_process_suspended(_pid: u32, _suspended: bool) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 #[cfg(windows)]
 pub use windows::{
     CpuTimes, ForegroundInput, Group, Process, ProcessSubstitutionCancellation,
