@@ -95,6 +95,24 @@ fn history_replays_here_documents_with_original_line_boundaries() {
 }
 
 #[test]
+fn shopt_lists_bash_44_options_without_extended_localvar_options() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "shopt -p; shopt -s localvar_inherit; shopt -q localvar_inherit",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let options = String::from_utf8(output.stdout).unwrap();
+    assert!(!options.contains("localvar_inherit"));
+    assert!(!options.contains("localvar_unset"));
+    assert!(options.contains("shopt -s cmdhist"));
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+}
+
+#[test]
 fn shell_history_expands_previous_commands_in_script_mode() {
     let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args(["-c", "set -o history\nset -H\necho one\n!!\n"])

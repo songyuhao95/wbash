@@ -25,6 +25,10 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批将 Bash 5 的 localvar 扩展选项与 Bash 4.4 的默认 `shopt` 枚举分离；显式设置仍可用。新增枚举和扩展回归，修复官方 `shopt` 输出差异。
+- 本批定向回归、fmt、Clippy、release、完整 Windows 串行测试（entry 541/541、interactive 64/64）、package、133/133 和 OpenSSH 均通过。发布 `wbash.exe` SHA-256 为 `7a5b978f6ccedb7bc95050782d9107877697b9bf1f80db9c8cdc8523f74ef688`。
+- 固定 CentOS `target/centos-shopt-version-20270101/report.json` 中 shopt、execscript、nameref、new-exp 均 passed=true、双端 status=0；日志含 P0-DATA 和 P0-END。全组须在本版本重新复核，长期目标仍未完成。
+
 - 本批修复含 here-document 的历史记录与 `fc` 回放：即使未启用 `lithist` 也保留必要的行边界。新增带引号分隔符回归。先前全组复核的 `history` 差异已修复；完整固定全组复核仍待完成，不将旧版本结果当作当前证据。
 - 本批定向回归、fmt、Clippy、release、完整 Windows 串行测试（entry 540/540、interactive 64/64）、package、133/133 发布入口和 OpenSSH 验证通过。发布 `wbash.exe` SHA-256 为 `584b17052cd5162c08f1094914b9f85330ddd4ff2f0a9729f31845b9ab06eb20`。
 - 固定 CentOS `target/centos-history-replay-20270101/report.json` 中 history、execscript、nameref、new-exp 均 passed=true、双端 status=0；串口日志含 P0-DATA 和 P0-END。长期目标仍未完成。

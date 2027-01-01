@@ -180,8 +180,6 @@ const SHOPT_OPTIONS: &[(&str, bool)] = &[
     ("interactive_comments", false),
     ("lastpipe", false),
     ("lithist", false),
-    ("localvar_inherit", false),
-    ("localvar_unset", false),
     ("login_shell", false),
     ("mailwarn", false),
     ("no_empty_cmd_completion", false),
@@ -197,6 +195,8 @@ const SHOPT_OPTIONS: &[(&str, bool)] = &[
     ("varredir_close", false),
     ("xpg_echo", false),
 ];
+
+const EXTENDED_SHOPT_OPTIONS: &[&str] = &["localvar_inherit", "localvar_unset"];
 
 const SET_OPTIONS: &[(&str, bool)] = &[
     ("allexport", false),
@@ -1287,7 +1287,7 @@ impl ShellState {
             }
             "keyword" => "if then else elif fi case esac while until for do done in function select time coproc ! [[ ]] { }".split_whitespace().map(str::to_owned).collect(),
             "setopt" => SET_OPTIONS.iter().map(|(name, _)| (*name).to_owned()).collect(),
-            "shopt" => SHOPT_OPTIONS.iter().map(|(name, _)| (*name).to_owned()).collect(),
+            "shopt" => SHOPT_OPTIONS.iter().map(|(name, _)| *name).chain(EXTENDED_SHOPT_OPTIONS.iter().copied()).map(str::to_owned).collect(),
             "signal" => SIGNALS.iter().map(|(name, _)| (*name).to_owned()).collect(),
             "job" | "running" | "stopped" => self.background_jobs.iter()
                 .filter(|job| !job.internal && (action == "job" || job.stop_signal.is_some() == (action == "stopped")))
@@ -2065,12 +2065,14 @@ impl ShellState {
             return Some(OsString::from(value));
         }
         if name == "BASHOPTS" {
-            let value = SHOPT_OPTIONS
+            let mut options = SHOPT_OPTIONS
                 .iter()
-                .filter(|(option, _)| self.shopt_enabled(option))
                 .map(|(option, _)| *option)
-                .collect::<Vec<_>>()
-                .join(":");
+                .chain(EXTENDED_SHOPT_OPTIONS.iter().copied())
+                .filter(|option| self.shopt_enabled(option))
+                .collect::<Vec<_>>();
+            options.sort_unstable();
+            let value = options.join(":");
             return Some(OsString::from(value));
         }
         match self.binding_at(self.value_scope(name), name) {
@@ -5902,7 +5904,9 @@ impl ShellState {
         }
         let mut status = 0;
         for option in operands {
-            if !SHOPT_OPTIONS.iter().any(|(name, _)| *name == option) {
+            if !SHOPT_OPTIONS.iter().any(|(name, _)| *name == option)
+                && !EXTENDED_SHOPT_OPTIONS.contains(&option.as_str())
+            {
                 write_set_diagnostic(
                     errors,
                     location,
