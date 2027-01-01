@@ -574,6 +574,8 @@ pub struct ShellState {
     #[serde(default)]
     pub(crate) traps: HashMap<String, String>,
     #[serde(default)]
+    pub(crate) subshell_trap_listing: Option<HashMap<String, String>>,
+    #[serde(default)]
     pub(crate) debug_trap_owner: Option<String>,
     #[serde(default)]
     pub(crate) debug_trap_command: Option<String>,
@@ -4311,6 +4313,7 @@ impl ShellState {
             return 2;
         }
         let action = action.to_string_lossy();
+        self.subshell_trap_listing = None;
         for signal in signals {
             let signal = signal.to_string_lossy();
             let signal = if signal.eq_ignore_ascii_case("EXIT") || signal == "0" {
@@ -4375,16 +4378,34 @@ impl ShellState {
 
     fn trap_entries(&self) -> Vec<(&str, &str)> {
         let mut entries = Vec::new();
+        let traps = self.subshell_trap_listing.as_ref().unwrap_or(&self.traps);
         for name in ["EXIT"]
             .into_iter()
             .chain(SIGNALS.iter().map(|(name, _)| *name))
             .chain(["DEBUG", "RETURN", "ERR"])
         {
-            if let Some(action) = self.traps.get(name) {
+            if let Some(action) = traps.get(name) {
                 entries.push((name, action.as_str()));
             }
         }
         entries
+    }
+
+    pub(crate) fn reset_subshell_traps(&mut self) {
+        if self.subshell_trap_listing.is_none() {
+            self.subshell_trap_listing = Some(self.traps.clone());
+        }
+        let functrace = self.set_option_enabled("functrace");
+        let errtrace = self.set_option_enabled("errtrace");
+        self.traps.retain(|signal, action| match signal.as_str() {
+            "EXIT" => false,
+            "DEBUG" | "RETURN" => functrace,
+            "ERR" => errtrace,
+            _ => action.is_empty(),
+        });
+        self.immutable_traps
+            .retain(|signal| self.traps.contains_key(signal));
+        self.suppressed_err_trap = None;
     }
 
     pub(crate) fn debug_trap_allowed(&self) -> bool {

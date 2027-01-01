@@ -245,6 +245,7 @@ fn run(test_driver: bool) -> i32 {
             }
         };
         return with_state(snapshot, descriptors, |state| {
+            state.reset_subshell_traps();
             if flag == pipeline::BACKGROUND_FLAG {
                 if !snapshot.is_empty() {
                     let _ = std::fs::remove_file(snapshot);
@@ -253,9 +254,6 @@ fn run(test_driver: bool) -> i32 {
                 children::ignore_console_interrupts();
             }
             source.to_str().map_or(2, |source| {
-                if !state.set_option_enabled("errtrace") {
-                    state.traps.remove("ERR");
-                }
                 if flag == pipeline::SUBSTITUTION_FLAG {
                     state.xtrace_depth += 1;
                     if !state.shopt_enabled("inherit_errexit") {

@@ -25,11 +25,11 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
-- 长期目标未完成。正式 GNU Bash 基线仍为 76/79；execscript、nameref、new-exp 的差分通过不等于未经适配的官方断言全部通过。
-- 本批修复脚本子 Shell、命令替换和负子串诊断来源及行号，保留函数内动态 LINENO；恢复 new-exp 三处原始诊断期望，仅映射临时路径。新增 Rust 回归。
-- 定向回归、fmt、Clippy、release、完整 Windows 串行测试（entry 543/543、interactive 66/66）、package、verify-package 133/133 和 OpenSSH 验收通过。发布 wbash.exe SHA-256：`3191034d9d36bcaec6b094dee9f8b8599d51cb411981224ff1d9f23169a6ca4c`。
-- 固定矩阵 `target/centos-location-final-20270102-{0,16,32,48,64}` 共 79 组，报告及串口 P0-DATA/P0-END 完整。jobs 首轮 Windows 启动后台作业访问被拒，`target/centos-jobs-recheck-20270102` 双端 status=0。trap 首轮及 `target/centos-trap-location-recheck-20270102` 参考端因管道 trace 顺序差异 status=1、Windows status=0；不计为双端零退出。其余组双端 status=0。
-- 调试组 dbg-support、dbg-support2 和 new-exp 的定向固定对比通过；继续审计第 3 节路线。
+- 本批分离子 Shell 捕获信号的实际处理器与 `trap` 自省列表：保留忽略信号，按 functrace/errtrace 继承 DEBUG、RETURN、ERR，允许子 Shell 重新设置相同 EXIT 动作。新增回归。
+- 定向回归、fmt、Clippy、release、完整 Windows 串行测试（entry 546/546、interactive 66/66）、package、verify-package 133/133 和 OpenSSH 均通过。发布 wbash.exe SHA-256：`797ec0c425f144ca7d51441ca1bd994aaa1906d2367141227569bd9d321b2338`。
+- 固定矩阵 `target/centos-traps-verified-20270102-{0,16,32,48,64}` 共 79 组均 passed=true、双端 status=0，报告及串口 P0-DATA/P0-END 完整。此前矩阵曾出现 execscript 自省差异，已修复。正式 GNU 基线仍为 76/79，差分结果不等于原始官方断言全通过；长期目标未完成。
+
+- 上批修复脚本子 Shell、命令替换和负子串诊断来源及行号，恢复 new-exp 三处原始诊断期望，仅映射临时路径。
 
 ### 当前实现亮点
 

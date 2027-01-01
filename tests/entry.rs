@@ -9976,6 +9976,48 @@ fn debug_trap_reports_case_header_without_the_body() {
 }
 
 #[test]
+fn subshells_reset_caught_traps_but_preserve_ignored_signals() {
+    let result = Command::new(WBASH)
+        .args([
+            "-c",
+            r#"trap 'printf parent' USR1; trap '' USR2; value=$(trap ':' EXIT; trap -p USR1); [[ -z $value ]] || exit 1; ( trap ':' EXIT; value=$(trap -p USR2); [[ -n $value ]] ) || exit 2; printf ok"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"ok");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn subshell_can_install_the_same_exit_trap_as_its_parent() {
+    let result = Command::new(WBASH)
+        .args([
+            "-c",
+            r#"trap 'printf E' EXIT; (trap 'printf E' EXIT; :); printf M"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"EME");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn subshell_error_traps_follow_errtrace() {
+    let result = Command::new(WBASH)
+        .args([
+            "-c",
+            r#"trap 'printf E' ERR; (false; :); set -E; (false; :) ; printf done"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"Edone");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn debug_trap_does_not_report_subshell_or_brace_wrappers() {
     let result = Command::new(WBASH)
         .args([
