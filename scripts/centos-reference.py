@@ -4751,10 +4751,10 @@ zecho() {
 }
 
 recho_visible() {
-  local t="$1" n=0 c
-  while [ "$n" -lt "${#t}" ]; do
-    c="${t:n:1}"
-    case "$c" in
+  local __wbash_recho_text="$1" __wbash_recho_index=0 __wbash_recho_char
+  while [ "$__wbash_recho_index" -lt "${#__wbash_recho_text}" ]; do
+    __wbash_recho_char="${__wbash_recho_text:__wbash_recho_index:1}"
+    case "$__wbash_recho_char" in
     $'\\001') printf '^A' ;;
     $'\\002') printf '^B' ;;
     $'\\003') printf '^C' ;;
@@ -4787,9 +4787,9 @@ recho_visible() {
     $'\\036') printf '^^' ;;
     $'\\037') printf '^_' ;;
     $'\\177') printf '^?' ;;
-    *) printf '%s' "$c" ;;
+    *) printf '%s' "$__wbash_recho_char" ;;
     esac
-    n=$((n + 1))
+    __wbash_recho_index=$((__wbash_recho_index + 1))
   done
 }
 
@@ -5176,17 +5176,8 @@ coproc_fds() {
     fixtures["array2"]["array-at-star"] = (
         array2_helper + fixtures["array2"]["array-at-star"]
     )
-    array_helper = (
-        b"""recho() {
-  recho_index=1
-  while [ "$#" -gt 0 ]; do
-    printf 'argv[%s] = <%s>\\n' "$recho_index" "$1"
-    shift
-    recho_index=$((recho_index + 1))
-  done
-}
-
-zecho() {
+    array_helper = caret_helper + (
+        b"""zecho() {
   echo "$@"
 }
 
@@ -5675,8 +5666,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
         public_invocation(
             f"upstream-run-{group}", f"./run-{group}", files=files, exact_stderr=True,
             timeout=1800 if group == "ifs-posix" else 60 if group == "dollars" else 30,
-            status=1 if group == "array" else 0,
-            presence={} if group == "trap" else {f"{group}.output": group == "array"},
+            presence={} if group == "trap" else {f"{group}.output": False},
             environment={
                 "THIS_SH": "/usr/bin/bash" if group in ("builtins", "execscript") else "bash",
                 "BASH_TSTOUT": f"{group}.output",

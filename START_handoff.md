@@ -25,6 +25,10 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批修复固定参考夹具 `recho` 对控制字符的可见输出，避免辅助函数局部变量与官方只读变量冲突。`array` 不再以双端失败作为匹配条件，现要求零退出且不留下输出文件；官方断言未修改。
+- 定向 `array`、`assoc` 固定 CentOS 对比均通过，双端 status=0，`target/centos-array-visible-v2-20270101` 含完整报告和 P0 标记。fmt、Clippy、release、完整 Windows 串行测试（entry 541/541、interactive 64/64）、package、133/133 和 OpenSSH 均通过；发布 SHA-256 为 `7a5b978f6ccedb7bc95050782d9107877697b9bf1f80db9c8cdc8523f74ef688`。
+- 固定 CentOS 三组 `target/centos-array-baseline-20270101/report.json` 均通过、双端 status=0，日志含 P0-DATA/P0-END。修正夹具后全组复核待重新执行；长期目标未完成。
+
 - 本批将 Bash 5 的 localvar 扩展选项与 Bash 4.4 的默认 `shopt` 枚举分离；显式设置仍可用。新增枚举和扩展回归，修复官方 `shopt` 输出差异。
 - 本批定向回归、fmt、Clippy、release、完整 Windows 串行测试（entry 541/541、interactive 64/64）、package、133/133 和 OpenSSH 均通过。发布 `wbash.exe` SHA-256 为 `7a5b978f6ccedb7bc95050782d9107877697b9bf1f80db9c8cdc8523f74ef688`。
 - 固定 CentOS `target/centos-shopt-version-20270101/report.json` 中 shopt、execscript、nameref、new-exp 均 passed=true、双端 status=0；日志含 P0-DATA 和 P0-END。全组须在本版本重新复核，长期目标仍未完成。
