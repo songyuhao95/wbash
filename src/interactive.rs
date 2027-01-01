@@ -1,4 +1,5 @@
 use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 #[cfg(windows)]
 use std::process::Command;
 
@@ -36,6 +37,22 @@ pub(crate) fn prompt_text(state: &ShellState, name: &str, default: &str) -> Stri
                     .unwrap_or_default();
                 expanded.push_str(&version.split('.').take(2).collect::<Vec<_>>().join("."));
             }
+            'u' => expanded.push_str(
+                &state
+                    .variable("USERNAME")
+                    .or_else(|| state.variable("USER"))
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
+            'h' => expanded.push_str(
+                &state
+                    .variable("COMPUTERNAME")
+                    .or_else(|| state.variable("HOSTNAME"))
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
+            'w' => expanded.push_str(&prompt_working_directory(state)),
+            'W' => expanded.push_str(&prompt_working_directory_name(state)),
             '$' => expanded.push('$'),
             '\\' => expanded.push('\\'),
             '[' | ']' => {}
@@ -46,6 +63,47 @@ pub(crate) fn prompt_text(state: &ShellState, name: &str, default: &str) -> Stri
         }
     }
     expanded
+}
+
+fn prompt_working_directory(state: &ShellState) -> String {
+    let directory = state
+        .variable("PWD")
+        .map(|value| value.to_string_lossy().into_owned())
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+    let Some(home) = state
+        .variable("HOME")
+        .map(|value| value.to_string_lossy().into_owned())
+    else {
+        return directory;
+    };
+    if directory.eq_ignore_ascii_case(&home) {
+        return "~".to_owned();
+    }
+    let Some(rest) = directory.get(home.len()..) else {
+        return directory;
+    };
+    if rest.starts_with(['\\', '/']) {
+        format!("~{rest}")
+    } else {
+        directory
+    }
+}
+
+fn prompt_working_directory_name(state: &ShellState) -> String {
+    let directory = prompt_working_directory(state);
+    if directory == "~" {
+        return directory;
+    }
+    Path::new(&directory)
+        .file_name()
+        .map_or(directory.clone(), |name| {
+            name.to_string_lossy().into_owned()
+        })
 }
 
 #[cfg(windows)]

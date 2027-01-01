@@ -825,6 +825,21 @@ fn prompt_escapes_are_expanded_in_the_interactive_prompt() {
 }
 
 #[test]
+fn dynamic_prompt_escapes_follow_shell_identity_and_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory_name = directory.path().file_name().unwrap().to_string_lossy();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("USERNAME=prompt-user COMPUTERNAME=prompt-host PS1='\\u@\\h> '\r");
+    shell.expect("prompt-user@prompt-host>");
+    shell.send("PS1='dir:\\W> '\r");
+    let expected = format!("dir:{directory_name}>");
+    shell.expect(&expected);
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn arithmetic_commands_update_variables_and_keep_the_console_usable() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());
