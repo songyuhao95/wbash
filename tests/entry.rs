@@ -1167,6 +1167,25 @@ fn trap_print_accepts_numeric_exit_signal_filters() {
 }
 
 #[test]
+fn trap_accepts_combined_options_and_option_terminator() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "trap 'echo caught' INT; trap -p -- INT; trap -lp | head -n 1",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        result.stdout.starts_with(b"trap -- 'echo caught' SIGINT\n"),
+        "{result:?}"
+    );
+    assert!(result.stdout.contains(&b'1'), "{result:?}");
+    assert!(result.stdout.contains(&b'S'), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn xtrace_reports_expanded_words_and_nested_commands_to_stderr() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .env_remove("PS4")

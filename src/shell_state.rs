@@ -4142,12 +4142,42 @@ impl ShellState {
         errors: &mut dyn Write,
         location: Option<(&OsStr, usize)>,
     ) -> i32 {
-        if arguments.first().is_some_and(|argument| argument == "-l") {
+        let mut list_signals = false;
+        let mut print_traps = false;
+        let mut first = 0;
+        while let Some(argument) = arguments.get(first) {
+            let value = argument.to_string_lossy();
+            if value == "--" {
+                first += 1;
+                break;
+            }
+            if value == "-" || !value.starts_with('-') {
+                break;
+            }
+            for flag in value[1..].chars() {
+                match flag {
+                    'l' => list_signals = true,
+                    'p' => print_traps = true,
+                    _ => {
+                        report_builtin_runtime(
+                            "trap",
+                            location,
+                            errors,
+                            format_args!("-{flag}: invalid option"),
+                        );
+                        let _ = writeln!(errors, "trap: usage: trap [-lp] [[arg] signal_spec ...]");
+                        return 2;
+                    }
+                }
+            }
+            first += 1;
+        }
+        if list_signals {
             write_signal_table(output);
             return 0;
         }
-        if arguments.first().is_some_and(|argument| argument == "-p") {
-            let filters = &arguments[1..];
+        if print_traps {
+            let filters = &arguments[first..];
             for filter in filters {
                 let text = filter.to_string_lossy();
                 if text.starts_with('-') {
@@ -4194,11 +4224,7 @@ impl ShellState {
             }
             return 0;
         }
-        let arguments = if arguments.first().is_some_and(|argument| argument == "--") {
-            &arguments[1..]
-        } else {
-            arguments
-        };
+        let arguments = &arguments[first..];
         let [action, signals @ ..] = arguments else {
             if arguments.is_empty() {
                 for (signal, action) in self.trap_entries() {

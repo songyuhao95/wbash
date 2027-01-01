@@ -31,13 +31,13 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ### 最近可靠验收证据
 
-- Windows release 全量串行测试：654 个集成非忽略测试通过，0 失败，单元测试 5/5；性能基准按约定忽略。
+- Windows release 全量串行测试：655 个集成非忽略测试通过，0 失败，单元测试 5/5；性能基准按约定忽略。
 - cargo fmt --check：通过。
 - cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings：通过。
 - 最新 Windows x64 release 构建：通过。
 - scripts/package.ps1：通过。
 - scripts/verify-package.py：133/133 发布工具入口通过。
-- 最新发布包 wbash.exe SHA-256：d2c02161606a485d86a0563157aa41cab95ddcf53168c96ca6371660902f4a29。
+- 最新发布包 wbash.exe SHA-256：19274c65804a64dbe2f49b2baf9c4e6a2c2c369852126d212132b74817e0a75c。
 - 本批为 `help -m` 实现 man-style 帮助输出，包含 `NAME`、`SYNOPSIS`、`DESCRIPTION`、`OPTIONS` 和 `EXAMPLE` 命名段；新增 `man_help_uses_named_sections` 回归，定向测试通过。
 - 本批完整 Windows release 串行测试通过，0 失败：654 个集成非忽略测试、单元测试 5/5，性能基准按约定忽略；`cargo fmt --check`、Clippy、release 构建均通过。
 - 本批 package 和 `verify-package.py` 均通过，发布入口验证为 133/133，发布包 SHA-256 为 `d2c02161606a485d86a0563157aa41cab95ddcf53168c96ca6371660902f4a29`。
@@ -45,6 +45,13 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-help-m-20270101-upstream-run-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-help-m-20270101-upstream-run-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-help-m-20270101-upstream-run-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批按 Bash 4.4 `trap.def` 语义补齐 `trap` 组合选项解析：支持 `-lp`，支持 `trap -p -- SIGNAL`，并保持 `-l` 优先列出信号表；新增 `trap_accepts_combined_options_and_option_terminator` 回归。
+- 本批完整 Windows release 串行测试通过，0 失败：655 个集成非忽略测试、单元测试 5/5，性能基准按约定忽略；`cargo fmt --check`、Clippy、release 构建均通过。
+- 本批 package 和 `verify-package.py` 均通过，发布入口验证为 133/133，发布包 SHA-256 为 `19274c65804a64dbe2f49b2baf9c4e6a2c2c369852126d212132b74817e0a75c`。
+- 本批再次运行 `scripts/verify-openssh.py`：Windows OpenSSH 9.5p1 的 `ssh`、`scp`、公钥、严格 `known_hosts`、PTY、Unicode/NUL 二进制数据、错误凭据和 `wbash` 转发检查全部通过。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-trap-options-20270101-upstream-run-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-trap-options-20270101-upstream-run-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-trap-options-20270101-upstream-run-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批修复 Windows 交互行编辑器对异步 trapped signal 的唤醒：等待控制台输入时轮询待处理信号，返回空输入单元让主循环按正常 trap 生命周期处理；新增 `asynchronous_traps_wake_the_line_editor` 回归。
 - 本批为普通异步后台作业增加退出监视器：当 `SIGCHLD` trap 已订阅且作业在交互提示符空闲期间完成时，唤醒行编辑器并交给既有作业刷新逻辑生成逐作业 trap；新增 `asynchronous_sigchld_wakes_the_line_editor` 回归，未改变进程替换和 coprocess 的内部作业过滤。
 - 本批新增 `help`、`times`、`suspend` 内建分派、帮助主题和回归覆盖；Windows `suspend` 对当前 Shell 明确报告不支持，不伪造暂停成功。
