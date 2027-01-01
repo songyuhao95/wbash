@@ -77,6 +77,8 @@ fn read_commands(state: &mut ShellState) -> i32 {
     let mut status = 0;
     let mut ignored_eof = 0;
     #[cfg(windows)]
+    let mut pending_edit = None;
+    #[cfg(windows)]
     let mut editor = match crate::line_editor::LineEditor::new() {
         Ok(editor) => editor,
         Err(error) => {
@@ -91,7 +93,9 @@ fn read_commands(state: &mut ShellState) -> i32 {
             return 1;
         }
         #[cfg(windows)]
-        let input = editor.read(state);
+        let initial = pending_edit.take();
+        #[cfg(windows)]
+        let input = editor.read_with_initial(state, initial.as_deref());
         #[cfg(not(windows))]
         let input = read_line();
         let source = match input {
@@ -182,7 +186,28 @@ fn read_commands(state: &mut ShellState) -> i32 {
             .unwrap_or_default();
             pipeline::run(commands, status, state, pipeline::RunMode::Interactive, 0)
         } else {
-            execute_line(&source, status, state)
+            let expansion = match expand_history_line(&source, state) {
+                Ok(expansion) => expansion,
+                Err(event) => {
+                    state.history.record(&source);
+                    eprintln!("wbash: {event}: event not found");
+                    #[cfg(windows)]
+                    if state.shopt_enabled("histreedit") {
+                        pending_edit = Some(source);
+                        continue;
+                    }
+                    status = 1;
+                    continue;
+                }
+            };
+            if expansion.expanded && state.shopt_enabled("histverify") {
+                #[cfg(windows)]
+                {
+                    pending_edit = Some(expansion.command);
+                    continue;
+                }
+            }
+            execute_expanded_line(&expansion.command, status, state)
         };
         status = result.status;
         #[cfg(windows)]
@@ -273,8 +298,8 @@ pub fn execute_session(source: &str) -> i32 {
 }
 
 fn execute_line(source: &str, status: i32, state: &mut ShellState) -> pipeline::Outcome {
-    let source = match state.history.expand(source) {
-        Ok(source) => source,
+    let source = match expand_history_line(source, state) {
+        Ok(expansion) => expansion.command,
         Err(event) => {
             state.history.record(source);
             eprintln!("wbash: {event}: event not found");
@@ -284,7 +309,18 @@ fn execute_line(source: &str, status: i32, state: &mut ShellState) -> pipeline::
             };
         }
     };
-    state.history.record(&source);
+    execute_expanded_line(&source, status, state)
+}
+
+fn expand_history_line(
+    source: &str,
+    state: &mut ShellState,
+) -> Result<crate::history::HistoryExpansion, String> {
+    state.history.expand_command_with_posix(source, state.posix)
+}
+
+fn execute_expanded_line(source: &str, status: i32, state: &mut ShellState) -> pipeline::Outcome {
+    state.history.record(source);
     if !state.shopt.contains("expand_aliases") && !state.disabled_shopt.contains("expand_aliases") {
         state.shopt.insert("expand_aliases".to_owned());
     }
@@ -295,7 +331,7 @@ fn execute_line(source: &str, status: i32, state: &mut ShellState) -> pipeline::
         &no_aliases
     };
     let status = match shell::commands_with_extglob(
-        &crate::shell_text::encode(&source),
+        &crate::shell_text::encode(source),
         aliases,
         state.shopt_enabled("extglob"),
     ) {

@@ -701,7 +701,11 @@ impl LineEditor {
         ))
     }
 
-    pub(crate) fn read(&mut self, state: &mut ShellState) -> io::Result<Option<String>> {
+    pub(crate) fn read_with_initial(
+        &mut self,
+        state: &mut ShellState,
+        initial: Option<&str>,
+    ) -> io::Result<Option<String>> {
         let input = self.input.as_raw_handle();
         let output = self.output.as_raw_handle();
         let _mode = InputMode::new(input)?;
@@ -715,8 +719,8 @@ impl LineEditor {
         let history: Vec<_> = state.history.entries().map(str::to_owned).collect();
         let mut history_index = history.len();
         let mut draft = String::new();
-        let mut line = String::new();
-        let mut cursor = 0;
+        let mut line = initial.unwrap_or_default().to_owned();
+        let mut cursor = line.len();
         let mut search: Option<(String, usize)> = None;
         let mut surrogate = None;
         let mut last_tab = false;

@@ -289,8 +289,8 @@ fn histappend_disabled_replaces_history_on_exit() {
     second.expect("second");
     second.expect("wbash$");
     first.send("exit\r");
-    second.send("exit\r");
     assert_eq!(first.exit_code(), 0);
+    second.send("exit\r");
     assert_eq!(second.exit_code(), 0);
 
     let saved = fs::read_to_string(&history).unwrap();
@@ -507,6 +507,39 @@ fn line_editor_searches_history_and_edits_with_shortcuts() {
         fs::read(directory.path().join("shortcut")).unwrap(),
         b"edited"
     );
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn history_histverify_reloads_expanded_command_for_confirmation() {
+    let directory = tempfile::tempdir().unwrap();
+    let history = directory.path().join("history");
+    fs::write(&history, "printf 'from-history'\r\n").unwrap();
+    let mut shell = Shell::with_history(directory.path(), history.as_os_str());
+    shell.expect("wbash$");
+    shell.send("shopt -s histverify\r");
+    shell.expect("wbash$");
+    shell.send("!printf\r");
+    shell.send("\r");
+    shell.expect("from-history");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn history_histreedit_reloads_failed_expansion_for_editing() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("shopt -s histreedit\r");
+    shell.expect("wbash$");
+    shell.send("echo !missing\r");
+    shell.expect("event not found");
+    shell.send("\u{15}printf 're-edited\\n'\r");
+    shell.expect("re-edited");
+    shell.expect("wbash$");
     shell.send("exit\r");
     assert_eq!(shell.exit_code(), 0);
 }
