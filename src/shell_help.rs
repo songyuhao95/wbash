@@ -35,6 +35,24 @@ pub fn write(name: &str, output: &mut dyn Write) -> io::Result<bool> {
     Ok(true)
 }
 
+fn write_man(
+    name: &str,
+    usage: &str,
+    description: &str,
+    options: &str,
+    example: &str,
+    output: &mut dyn Write,
+) -> io::Result<()> {
+    writeln!(output, "NAME\n    {name} - {description}\n")?;
+    writeln!(output, "SYNOPSIS\n    {name} {usage}\n")?;
+    writeln!(output, "DESCRIPTION\n    {description}\n")?;
+    writeln!(output, "OPTIONS")?;
+    for option in options.split('，') {
+        writeln!(output, "    {}", option.trim())?;
+    }
+    writeln!(output, "\nEXAMPLE\n    {}", example.replace("{cmd}", name))
+}
+
 fn builtin_topics() -> Vec<String> {
     let mut topics = BTreeSet::new();
     for line in include_str!("help_zh.txt").lines() {
@@ -55,6 +73,7 @@ pub(crate) fn builtin_help(
     errors: &mut dyn Write,
 ) -> i32 {
     let mut short = false;
+    let mut man = false;
     let mut synopsis = false;
     let mut topics = Vec::new();
     let mut options = true;
@@ -68,7 +87,7 @@ pub(crate) fn builtin_help(
             for flag in value[1..].chars() {
                 match flag {
                     'd' => short = true,
-                    'm' => {}
+                    'm' => man = true,
                     's' => synopsis = true,
                     _ => {
                         let _ = writeln!(errors, "help: -{flag}: invalid option");
@@ -90,13 +109,17 @@ pub(crate) fn builtin_help(
         return 1;
     }
     for topic in topics {
-        let Some((usage, description, _, _)) = guide(&topic) else {
+        let Some((usage, description, options, example)) = guide(&topic) else {
             let _ = writeln!(errors, "help: no help topics match `{topic}'");
             status = 1;
             continue;
         };
         if short {
             if writeln!(output, "{topic} - {description}").is_err() {
+                return 1;
+            }
+        } else if man {
+            if write_man(topic.as_str(), usage, description, options, example, output).is_err() {
                 return 1;
             }
         } else if synopsis {
@@ -113,8 +136,9 @@ pub(crate) fn builtin_help(
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::ffi::OsString;
 
-    use super::guide;
+    use super::{builtin_help, guide};
 
     #[test]
     fn every_published_command_has_a_unique_complete_guide() {
@@ -134,5 +158,21 @@ mod tests {
         for name in "alias unalias cd dirs pushd popd pwd echo printf read mapfile readarray declare typeset local export readonly unset set shopt ulimit umask enable shift let getopts hash type command builtin exec eval source . return exit logout break continue trap kill jobs fg bg wait disown history fc complete compgen compopt test [ true false : help times suspend".split_whitespace() {
             assert!(names.contains(name), "missing builtin guide for {name}");
         }
+    }
+
+    #[test]
+    fn man_help_uses_named_sections() {
+        let arguments = vec![OsString::from("-m"), OsString::from("cd")];
+        let mut output = Vec::new();
+        let mut errors = Vec::new();
+        assert_eq!(builtin_help(&arguments, &mut output, &mut errors), 0);
+        assert!(errors.is_empty());
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("NAME\n"));
+        assert!(output.contains("SYNOPSIS\n"));
+        assert!(output.contains("DESCRIPTION\n"));
+        assert!(output.contains("OPTIONS\n"));
+        assert!(output.contains("EXAMPLE\n"));
+        assert!(!output.contains("Usage:"));
     }
 }
