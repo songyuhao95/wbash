@@ -1061,6 +1061,23 @@ complete -W words 2>/dev/null || printf 'missing:%s\n' "$?""#,
 }
 
 #[test]
+fn programmable_completion_exports_wordbreaks_to_functions() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"COMP_WORDBREAKS=:
+suggest() { if [[ $COMP_WORDBREAKS == : ]]; then COMPREPLY=(custom); else COMPREPLY=(missing); fi; }
+compgen -F suggest -- value"#,
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"custom\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn public_command_string_keeps_stdin_and_returns_the_command_status() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args(["-c", "cat; exit 23"])

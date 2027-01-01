@@ -1129,6 +1129,11 @@ fn completion_matches(
             }));
         }
     }
+    let completion_wordbreaks = session
+        .state
+        .variable("COMP_WORDBREAKS")
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| " \t\n\"'><=;|&(:".to_owned());
     let previous_options = session
         .state
         .active_completion
@@ -1140,11 +1145,15 @@ fn completion_matches(
         "COMP_CWORD",
         "COMP_KEY",
         "COMP_TYPE",
+        "COMP_WORDBREAKS",
         "COMPREPLY",
         "COMP_WORDS",
     ] {
         session.state.completion_local(name, None);
     }
+    let _ = session
+        .state
+        .assign("COMP_WORDBREAKS", &completion_wordbreaks);
     let (command, previous) = if let Some((command, line, point, words)) = context {
         let _ = session.state.assign("COMP_LINE", line);
         let _ = session
