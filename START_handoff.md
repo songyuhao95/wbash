@@ -25,6 +25,10 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批修复含 here-document 的历史记录与 `fc` 回放：即使未启用 `lithist` 也保留必要的行边界。新增带引号分隔符回归。先前全组复核的 `history` 差异已修复；完整固定全组复核仍待完成，不将旧版本结果当作当前证据。
+- 本批定向回归、fmt、Clippy、release、完整 Windows 串行测试（entry 540/540、interactive 64/64）、package、133/133 发布入口和 OpenSSH 验证通过。发布 `wbash.exe` SHA-256 为 `584b17052cd5162c08f1094914b9f85330ddd4ff2f0a9729f31845b9ab06eb20`。
+- 固定 CentOS `target/centos-history-replay-20270101/report.json` 中 history、execscript、nameref、new-exp 均 passed=true、双端 status=0；串口日志含 P0-DATA 和 P0-END。长期目标仍未完成。
+
 - 本批实现 `suspend` 的真实暂停，支持登录 Shell 的 `-f`，接入 `-l`/ `--login` 登录状态并修正 `logout` 判断；更新帮助和指南。新增外部 CONT 恢复、登录保护和 logout 回归。
 - 本批定向测试、fmt、Clippy、release、完整 Windows 串行测试（entry 539/539、interactive 64/64）、package、verify-package 133/133 和 OpenSSH 验证均通过。wbash.exe SHA-256 为 `504ce40a4a5fea9c4c511fd4b766630cd5b9996a7840a5edc832dbb4fbc2fc51`。
 - 固定 CentOS 三组 `target/centos-login-suspend-20270101-{execscript,nameref,new-exp}/report.json` 均 passed=true、双端 status=0；各日志均含 P0-DATA 和 P0-END。长期目标仍未完成。

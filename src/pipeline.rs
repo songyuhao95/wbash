@@ -1838,10 +1838,11 @@ fn run_stdin_inputs(session: &mut Session<'_>) {
                         session.state.fc_history_command.take().unwrap_or_else(|| {
                             history_record_text(&unit, preserve_history_newline)
                         });
-                    session
-                        .state
-                        .history
-                        .record_script_command(&command, cmdhist, lithist);
+                    session.state.history.record_script_command(
+                        &command,
+                        cmdhist,
+                        lithist || preserve_history_newline,
+                    );
                 } else if !record_history {
                     session.state.history.cancel_record_suppression();
                 }
@@ -2049,10 +2050,11 @@ fn run_script_inputs(
                         session.state.fc_history_command.take().unwrap_or_else(|| {
                             history_record_text(&unit, preserve_history_newline)
                         });
-                    session
-                        .state
-                        .history
-                        .record_script_command(&command, cmdhist, lithist);
+                    session.state.history.record_script_command(
+                        &command,
+                        cmdhist,
+                        lithist || preserve_history_newline,
+                    );
                 } else if !record_history {
                     session.state.history.cancel_record_suppression();
                 }

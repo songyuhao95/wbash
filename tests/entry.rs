@@ -75,6 +75,26 @@ fn shell_history_tracks_script_commands_and_fc_substitutions() {
 }
 
 #[test]
+fn history_replays_here_documents_with_original_line_boundaries() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "set -o history\nhistory -c\nvalue=expanded\ncat <<'END'\n$value\nEND\nhistory\nfc -s cat\n",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("cat <<'END'\n$value\nEND\n\n"), "{stdout}");
+    assert!(
+        stdout.ends_with("cat <<'END'\n$value\nEND\n\n$value\n"),
+        "{stdout}"
+    );
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+}
+
+#[test]
 fn shell_history_expands_previous_commands_in_script_mode() {
     let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args(["-c", "set -o history\nset -H\necho one\n!!\n"])
