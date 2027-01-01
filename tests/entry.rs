@@ -1178,6 +1178,17 @@ fn trap_print_reuses_actions_containing_single_quotes() {
 }
 
 #[test]
+fn trap_without_options_reuses_actions_containing_single_quotes() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "trap \"printf 'quoted'\" INT; trap"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"trap -- 'printf '\\''quoted'\\''' SIGINT\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn trap_accepts_combined_options_and_option_terminator() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
@@ -1472,6 +1483,26 @@ printf 'after:<%s>\n' "$_""#,
     assert_eq!(
         result.stdout,
         b"first\nsecond\nbefore:<second>\nfunction:<function-argument>\nafter:<function-argument>\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn underscore_special_parameter_is_initialized_before_nounset_commands() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-u",
+            "-c",
+            r#"printf 'initial:<%s>\n' "$_"
+printf '%s\n' initialized
+printf 'after:<%s>\n' "$_""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"initial:<wbash>\ninitialized\nafter:<initialized>\n"
     );
     assert!(result.stderr.is_empty(), "{result:?}");
 }
@@ -1883,6 +1914,22 @@ fn exec_a_sets_the_command_name_for_wbash_children() {
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(output.stdout, b"name=ohio-state\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn exec_l_sets_the_login_command_name_for_wbash_children() {
+    let output = Command::new(WBASH)
+        .args([
+            "-c",
+            "exec -l \"$THIS_SH\" -c 'printf \"name=%s\\n\" \"$0\"'",
+        ])
+        .env("THIS_SH", WBASH)
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"name=-wbash-test-driver\n");
     assert!(output.stderr.is_empty(), "{output:?}");
 }
 

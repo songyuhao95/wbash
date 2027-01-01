@@ -37,7 +37,16 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 最新 Windows x64 release 构建：通过。
 - scripts/package.ps1：通过。
 - scripts/verify-package.py：133/133 发布工具入口通过。
-- 最新发布包 wbash.exe SHA-256：744fd31a1387b9e2736c78372fa928e2c209c5a6e1acaf203fd41783297ddb52。
+- 最新发布包 wbash.exe SHA-256：ee5ac1ea4e7b444cdb25930dbed388f89e2241970c18f6dc59c780a831c80c7f。
+- 本批在 Shell 初始状态创建时初始化 Bash 特殊参数 `$_`；因此 `-u` 启动的第一条命令可以安全读取 `$_`，并新增 `underscore_special_parameter_is_initialized_before_nounset_commands` 回归。
+- 本批修复 `exec -l` 在没有显式 `-a` 时的命令名：自动使用 `-<可执行文件名>` 作为子 wbash 的 `argv[0]`，并新增 `exec_l_sets_the_login_command_name_for_wbash_children` 回归。
+- 本批让无参数 `trap` 与 `trap -p` 共用可复用 Shell 引号输出，含单引号动作不再生成不可重新解析的结果；新增 `trap_without_options_reuses_actions_containing_single_quotes` 回归。
+- 本批完整 Windows release 串行测试最终通过，0 失败：658 个集成非忽略测试、单元测试 5/5，性能基准按约定忽略；其中 entry 520/520、interactive 44/44，未将此前一次交互 Job Object 竞态失败当作通过。
+- 本批 `cargo fmt --check`、Clippy、最新 release 构建、`scripts/package.ps1` 和 `scripts/verify-package.py` 均通过；发布入口验证为 133/133，发布包 `wbash.exe` SHA-256 为 `ee5ac1ea4e7b444cdb25930dbed388f89e2241970c18f6dc59c780a831c80c7f`。
+- 本批再次运行 `scripts/verify-openssh.py`：Windows OpenSSH 9.5p1 的 SSH、SCP、公钥、严格 `known_hosts`、PTY、Unicode/NUL 二进制数据、错误凭据和 wbash 转发检查全部通过。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-20270101-final-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-20270101-final-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-20270101-final-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批补齐 Bash 特殊参数 `$_` 的命令边界更新：命令展开读取上一条命令的最后参数，命令执行前保存当前展开后的最后参数；覆盖普通命令、函数调用、外部命令、无参数命令和赋值-only 命令的回归语义。
 - 本批完整 Windows release 串行测试通过，0 失败：658 个集成非忽略测试、单元测试 5/5，性能基准按约定忽略；新增 `underscore_special_parameter_tracks_the_previous_command_argument` 回归通过；`cargo fmt --check`、Clippy、release 构建均通过。
 - 本批 package 和 `verify-package.py` 均通过，发布入口验证为 133/133，发布包 wbash.exe SHA-256 为 `744fd31a1387b9e2736c78372fa928e2c209c5a6e1acaf203fd41783297ddb52`。

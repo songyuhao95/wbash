@@ -4239,7 +4239,12 @@ impl ShellState {
         let [action, signals @ ..] = arguments else {
             if arguments.is_empty() {
                 for (signal, action) in self.trap_entries() {
-                    let _ = writeln!(output, "trap -- '{action}' {}", trap_signal_display(signal));
+                    let _ = writeln!(
+                        output,
+                        "trap -- {} {}",
+                        crate::shell::quote_reusable(action),
+                        trap_signal_display(signal)
+                    );
                 }
                 return 0;
             }

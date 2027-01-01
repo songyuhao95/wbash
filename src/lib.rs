@@ -414,6 +414,8 @@ impl InvocationOptions {
             invocation,
             ..ShellState::default()
         };
+        let initial_last_argument = state.invocation.name.clone();
+        state.set_last_argument(&initial_last_argument);
         if self.interactive {
             state.shopt.insert("expand_aliases".to_owned());
             state.shopt.insert("interactive_comments".to_owned());

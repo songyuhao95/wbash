@@ -7306,7 +7306,15 @@ fn execute_prepared(
         }
         let Some((inner, rest)) = arguments.get(index).map(|inner| {
             let mut operands = Vec::new();
-            if let Some(mut name) = login_name.clone() {
+            let login_name = login_name.clone().or_else(|| {
+                login_shell.then(|| {
+                    let name = Path::new(inner).file_stem().unwrap_or(inner.as_os_str());
+                    let mut prefixed = OsString::from("-");
+                    prefixed.push(name);
+                    prefixed
+                })
+            });
+            if let Some(mut name) = login_name {
                 if login_shell && !name.as_encoded_bytes().starts_with(b"-") {
                     let mut prefixed = OsString::from("-");
                     prefixed.push(name);
