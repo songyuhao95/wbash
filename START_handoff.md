@@ -25,6 +25,10 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批将 PS1/PS2 的 `promptvars` 展开接入共享执行器，支持参数、上一命令状态和命令替换；关闭 `promptvars` 时保留字面量，POSIX 模式仍展开。新增 ConPTY 回归覆盖动态变量、状态与开关。
+- 本批定向测试 `1/1`、fmt、Clippy、release 和完整 Windows 串行测试通过；interactive `62/62`，entry `533/533`，其余测试组通过，性能基准按约定忽略。
+- 本批 package、verify-package `133/133` 和 OpenSSH 端到端验收通过；`wbash.exe` SHA-256 为 `83f5e225316f4aa3960d1deaebb6cf51fd2c700a5b689682ca7dcdb6df7747c5`。
+- 本批固定 CentOS 三组分别见 `target/centos-promptvars-20270101-execscript/report.json`、`target/centos-promptvars-20270101-nameref/report.json`、`target/centos-promptvars-20270101-new-exp/report.json`；均 `passed: true`、双端 status 为 `0`，对应 `centos-serial.log` 均包含 P0-DATA 和 P0-END。
 - 本批区分提示符 `\h`/`\H` 的短主机名和完整主机名，增加 `\V` 完整 Bash 版本（`\v` 保留主次版本）；新增 ConPTY 回归覆盖带域名主机和版本展开。
 - 本批定向测试 `1/1`、fmt、Clippy、release 和完整 Windows 串行测试均通过；interactive `61/61`，entry `533/533`，其余测试组通过，性能基准按约定忽略。首次编译因已退出父进程遗留的项目测试 worker 占用 `wbash.exe` 而失败，清理该孤儿进程后重跑通过。
 - 本批 package、verify-package `133/133` 与 OpenSSH 端到端验收通过；`wbash.exe` SHA-256 为 `2132d6483dacf1e2d57b64a5b3b1b66185747ea8340530b1867f1190741c8ea2`。

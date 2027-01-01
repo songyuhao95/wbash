@@ -866,6 +866,23 @@ fn prompt_escapes_distinguish_short_and_full_host_and_version() {
 }
 
 #[test]
+fn promptvars_expands_prompt_words_and_can_be_disabled() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("label=ready; PS1='${label}:$?> '\r");
+    shell.expect("ready:0>");
+    shell.send("false\r");
+    shell.expect("ready:1>");
+    shell.send("shopt -u promptvars\r");
+    shell.expect("${label}:$?>");
+    shell.send("shopt -s promptvars; label=changed\r");
+    shell.expect("changed:0>");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn arithmetic_commands_update_variables_and_keep_the_console_usable() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

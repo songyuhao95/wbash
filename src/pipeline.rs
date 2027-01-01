@@ -1394,6 +1394,19 @@ pub enum RunMode {
     Worker,
 }
 
+pub(crate) fn expand_prompt(source: &str, status: i32, state: &mut ShellState) -> String {
+    if !(state.posix || state.shopt_enabled("promptvars")) {
+        return source.to_owned();
+    }
+    let Ok(word) = shell::prompt_word(source) else {
+        return source.to_owned();
+    };
+    let mut session = Session::new(status, state, RunMode::Worker, 0);
+    session
+        .resolve_word(word, true, &mut None, &Streams::default())
+        .map_or_else(|_| source.to_owned(), |word| word.text)
+}
+
 impl RunMode {
     fn is_command_string(self) -> bool {
         matches!(self, Self::CommandString | Self::Worker)

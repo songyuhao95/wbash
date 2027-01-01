@@ -8,7 +8,12 @@ use crate::{aliases::Aliases, children, pipeline, shell, shell_state::ShellState
 #[cfg(windows)]
 pub const SESSION_FLAG: &str = "--wbash-terminal-session";
 
-pub(crate) fn prompt_text(state: &ShellState, name: &str, default: &str) -> String {
+pub(crate) fn prompt_text(
+    state: &mut ShellState,
+    name: &str,
+    default: &str,
+    status: i32,
+) -> String {
     let prompt = state
         .variable(name)
         .map(|value| value.to_string_lossy().into_owned())
@@ -71,7 +76,7 @@ pub(crate) fn prompt_text(state: &ShellState, name: &str, default: &str) -> Stri
             }
         }
     }
-    expanded
+    pipeline::expand_prompt(&expanded, status, state)
 }
 
 fn prompt_hostname(state: &ShellState, full: bool) -> String {
@@ -209,7 +214,7 @@ fn read_commands(state: &mut ShellState) -> i32 {
     };
     loop {
         #[cfg(not(windows))]
-        let prompt = prompt_text(state, "PS1", "wbash$ ");
+        let prompt = prompt_text(state, "PS1", "wbash$ ", status);
         #[cfg(not(windows))]
         if let Err(error) = write!(io::stderr().lock(), "{prompt}") {
             eprintln!("wbash: cannot write prompt: {error}");
@@ -218,7 +223,7 @@ fn read_commands(state: &mut ShellState) -> i32 {
         #[cfg(windows)]
         let initial = pending_edit.take();
         #[cfg(windows)]
-        let input = editor.read_with_initial(state, initial.as_deref());
+        let input = editor.read_with_initial(state, initial.as_deref(), status);
         #[cfg(not(windows))]
         let input = read_line();
         let source = match input {
@@ -279,7 +284,7 @@ fn read_commands(state: &mut ShellState) -> i32 {
             else {
                 break;
             };
-            let prompt = prompt_text(state, "PS2", "> ");
+            let prompt = prompt_text(state, "PS2", "> ", status);
             if let Err(error) = write!(io::stderr().lock(), "{prompt}") {
                 eprintln!("wbash: cannot write prompt: {error}");
                 return 1;

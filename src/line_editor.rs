@@ -705,6 +705,7 @@ impl LineEditor {
         &mut self,
         state: &mut ShellState,
         initial: Option<&str>,
+        status: i32,
     ) -> io::Result<Option<String>> {
         let input = self.input.as_raw_handle();
         let output = self.output.as_raw_handle();
@@ -725,7 +726,7 @@ impl LineEditor {
         let mut surrogate = None;
         let mut last_tab = false;
         let mut pending_meta = false;
-        let prompt = crate::interactive::prompt_text(state, "PS1", "wbash$ ");
+        let prompt = crate::interactive::prompt_text(state, "PS1", "wbash$ ", status);
         display.draw(&prompt, &line, cursor)?;
         loop {
             if !crate::children::wait_console_input(input)? {
