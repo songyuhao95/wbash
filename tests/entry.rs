@@ -2372,6 +2372,26 @@ fn public_command_string_shopt_nocasematch_affects_case_only() {
 }
 
 #[test]
+fn public_command_string_shopt_globasciiranges_uses_ascii_ranges() {
+    let directory = TestDirectory::new();
+    fs::write(directory.path().join("É.txt"), b"").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            "LC_ALL=C.UTF-8; value=É; case $value in [A-É]) printf 'case=native\\n';; *) printf 'case=miss\\n';; esac; printf 'parameter=<%s>\\n' \"${value#[A-É]}\"; if [[ $value == [A-É] ]]; then printf 'conditional=native\\n'; else printf 'conditional=miss\\n'; fi; shopt -s nullglob globasciiranges; case $value in [A-É]) printf 'ascii-case=wrong\\n';; *) printf 'ascii-case=miss\\n';; esac; printf 'ascii-parameter=<%s>\\n' \"${value#[A-É]}\"; if [[ $value == [A-É] ]]; then printf 'ascii-conditional=wrong\\n'; else printf 'ascii-conditional=miss\\n'; fi; printf 'pathname=<%s>\\n' [A-É].txt",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"case=native\nparameter=<>\nconditional=native\nascii-case=miss\nascii-parameter=<\xC3\x89>\nascii-conditional=miss\npathname=<>\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn public_command_string_shopt_nocasematch_is_inherited_and_isolated() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

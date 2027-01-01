@@ -32,6 +32,13 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-chld-20270101-execscript/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-chld-20270101-nameref/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-chld-20270101-new-exp/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
+- 本批实现 `shopt -s globasciiranges` 的共享 bracket range 语义：范围比较仅在启用时采用 ASCII/C 传统范围，字面量、字符类、UTF-8 字符边界和其他 locale 行为保持不变；pathname glob、`case`、`[[ ]]`、参数模式删除/替换以及 `nocasematch` 共享路径均接入该开关。新增 `public_command_string_shopt_globasciiranges_uses_ascii_ranges` 回归，覆盖默认、`case`、参数、`[[ ]]` 和 pathname 五个结果。
+- 本批定向 `globasciiranges` 测试通过 `1/1`；相邻 locale 回归通过；完整 Windows release 串行测试通过：单元测试 `5/5`、entry `531/531`、interactive `55/55`、awk `5/5`、external `7/7`、file_management `10/10`、regex_tools `24/24`、search `12/12`、storage `5/5`、streams `26/26`、text `8/8`；性能测试 `1` 个通过、`1` 个按约定忽略，Doc-tests `0/0`。
+- 本批 `cargo fmt --check`、Clippy、release 构建、`scripts/package.ps1` 和 `scripts/verify-package.py` 均通过；发布入口验证为 `133/133`，当前发布包 `wbash.exe` SHA-256 为 `b7ac85d4de60a36d85760561ca81c1400a62a69e2be7ed68c30dbffb3645ef77`。
+- 本批再次运行 `scripts/verify-openssh.py`：Windows OpenSSH SSH、SCP、公钥、严格 `known_hosts`、PTY、Unicode/NUL 数据和 `wbash` 转发检查全部通过。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-globasciiranges-20270101b-execscript/report.json` 完整且 `1/1` 通过，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-globasciiranges-20270101b-nameref/report.json` 完整且 `1/1` 通过，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-globasciiranges-20270101b-new-exp/report.json` 完整且 `1/1` 通过，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
 
 ### 正式 GNU 状态
 

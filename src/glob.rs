@@ -68,6 +68,7 @@ impl PatternLocale {
 
 pub(crate) struct PathnameOptions {
     pub locale: PatternLocale,
+    pub ascii_ranges: bool,
     pub case_insensitive: bool,
     pub nullglob: bool,
     pub dotglob: bool,
@@ -85,8 +86,14 @@ pub fn expand(word: Word, options: PathnameOptions) -> io::Result<Vec<OsString>>
     Ok(expanded)
 }
 
-pub fn matches_word(pattern: &Word, text: &str, locale: PatternLocale, extglob: bool) -> bool {
-    matches_word_with_case(pattern, text, locale, false, extglob)
+pub fn matches_word(
+    pattern: &Word,
+    text: &str,
+    locale: PatternLocale,
+    extglob: bool,
+    ascii_ranges: bool,
+) -> bool {
+    matches_word_with_case(pattern, text, locale, false, extglob, ascii_ranges)
 }
 
 pub fn matches_word_case_insensitive(
@@ -94,8 +101,9 @@ pub fn matches_word_case_insensitive(
     text: &str,
     locale: PatternLocale,
     extglob: bool,
+    ascii_ranges: bool,
 ) -> bool {
-    matches_word_with_case(pattern, text, locale, true, extglob)
+    matches_word_with_case(pattern, text, locale, true, extglob, ascii_ranges)
 }
 
 pub fn matches_word_bytes(
@@ -103,8 +111,9 @@ pub fn matches_word_bytes(
     text: &[u8],
     locale: PatternLocale,
     extglob: bool,
+    ascii_ranges: bool,
 ) -> bool {
-    matches_word_against_bytes(pattern, text, locale, false, extglob)
+    matches_word_against_bytes(pattern, text, locale, false, extglob, ascii_ranges)
 }
 
 pub(crate) struct PatternMatcher {
@@ -123,10 +132,11 @@ impl PatternMatcher {
         locale: PatternLocale,
         extglob: bool,
         case_insensitive: bool,
+        ascii_ranges: bool,
     ) -> Self {
         let pattern_utf8 = std::str::from_utf8(&shell_text::bytes(&pattern.text)).is_ok();
-        let native = compile_word(pattern, locale, extglob);
-        let c = compile_word(pattern, PatternLocale::C, extglob);
+        let native = compile_word(pattern, locale, extglob, ascii_ranges);
+        let c = compile_word(pattern, PatternLocale::C, extglob, ascii_ranges);
         let native_fixed_length = native.as_deref().and_then(fixed_atom_length);
         let c_fixed_length = c.as_deref().and_then(fixed_atom_length);
         Self {
@@ -191,6 +201,7 @@ fn matches_word_with_case(
     locale: PatternLocale,
     case_insensitive: bool,
     extglob: bool,
+    ascii_ranges: bool,
 ) -> bool {
     matches_word_against_bytes(
         pattern,
@@ -198,6 +209,7 @@ fn matches_word_with_case(
         locale,
         case_insensitive,
         extglob,
+        ascii_ranges,
     )
 }
 
@@ -207,6 +219,7 @@ fn matches_word_against_bytes(
     locale: PatternLocale,
     case_insensitive: bool,
     extglob: bool,
+    ascii_ranges: bool,
 ) -> bool {
     let utf8 = std::str::from_utf8(text).ok().filter(|_| {
         locale != PatternLocale::C && std::str::from_utf8(&shell_text::bytes(&pattern.text)).is_ok()
@@ -219,13 +232,18 @@ fn matches_word_against_bytes(
             text.iter().copied().map(char::from).collect(),
         )
     };
-    let Some(pattern_atoms) = compile_word(pattern, locale, extglob) else {
+    let Some(pattern_atoms) = compile_word(pattern, locale, extglob, ascii_ranges) else {
         return false;
     };
     match_ends(&pattern_atoms, &name, 0, locale, case_insensitive, false).contains(&name.len())
 }
 
-fn compile_word(pattern: &Word, locale: PatternLocale, extglob: bool) -> Option<Vec<Atom>> {
+fn compile_word(
+    pattern: &Word,
+    locale: PatternLocale,
+    extglob: bool,
+    ascii_ranges: bool,
+) -> Option<Vec<Atom>> {
     if pattern.pattern_escapes.is_empty() {
         return Some(compile(
             &pattern.text,
@@ -234,6 +252,7 @@ fn compile_word(pattern: &Word, locale: PatternLocale, extglob: bool) -> Option<
             0,
             locale,
             extglob,
+            ascii_ranges,
         ));
     }
     let mut literal = String::new();
@@ -257,7 +276,15 @@ fn compile_word(pattern: &Word, locale: PatternLocale, extglob: bool) -> Option<
         }
         literal.push(character);
     }
-    Some(compile(&literal, &wildcards, &literals, 0, locale, extglob))
+    Some(compile(
+        &literal,
+        &wildcards,
+        &literals,
+        0,
+        locale,
+        extglob,
+        ascii_ranges,
+    ))
 }
 
 fn expand_field(word: Word, options: &PathnameOptions) -> io::Result<Vec<OsString>> {
@@ -344,6 +371,7 @@ fn expand_field(word: Word, options: &PathnameOptions) -> io::Result<Vec<OsStrin
                 offset,
                 options.locale,
                 options.extglob,
+                options.ascii_ranges,
             );
             let mut next = Vec::new();
             let include_hidden =
@@ -620,6 +648,7 @@ pub fn matches_pattern(pattern: &str, text: &str) -> bool {
             0,
             PatternLocale::Native,
             false,
+            false,
         ),
         text,
         PatternLocale::Native,
@@ -637,6 +666,7 @@ enum Atom {
         classes: Vec<CharacterClass>,
         negated: bool,
         valid: bool,
+        ascii_ranges: bool,
     },
 }
 
@@ -656,6 +686,7 @@ fn compile(
     offset: usize,
     locale: PatternLocale,
     extglob: bool,
+    ascii_ranges: bool,
 ) -> Vec<Atom> {
     let characters = locale.characters(component);
     let mut atoms = Vec::new();
@@ -693,6 +724,7 @@ fn compile(
                             offset + start,
                             locale,
                             true,
+                            ascii_ranges,
                         )
                     })
                     .collect(),
@@ -706,7 +738,7 @@ fn compile(
                 '?' => Atom::Character,
                 '[' => {
                     if let Some((class, consumed)) =
-                        compile_class(&characters[index..], literals, offset, locale)
+                        compile_class(&characters[index..], literals, offset, locale, ascii_ranges)
                     {
                         index += consumed;
                         class
@@ -780,6 +812,7 @@ fn compile_class(
     literals: &[usize],
     offset: usize,
     locale: PatternLocale,
+    ascii_ranges: bool,
 ) -> Option<(Atom, usize)> {
     let is_literal = |position| literals.binary_search(&(offset + position)).is_ok();
     let negated = characters.first().is_some_and(|&(position, character)| {
@@ -800,6 +833,7 @@ fn compile_class(
                     classes,
                     negated,
                     valid,
+                    ascii_ranges,
                 },
                 consumed,
             ));
@@ -1146,14 +1180,18 @@ fn match_ends(
                     classes,
                     negated,
                     valid,
+                    ascii_ranges,
                 } if !explicit_dot
                     && name.get(position).is_some_and(|character| {
                         (!negated || *valid)
-                            && (ranges
-                                .iter()
-                                .any(|&(start, end)| start <= *character && *character <= end)
+                            && (range_matches(ranges, *character, *ascii_ranges)
                                 || case_insensitive
-                                    && range_matches_case_insensitively(ranges, *character, locale)
+                                    && range_matches_case_insensitively(
+                                        ranges,
+                                        *character,
+                                        locale,
+                                        *ascii_ranges,
+                                    )
                                 || classes
                                     .iter()
                                     .any(|class| class.matches(*character, locale)))
@@ -1301,10 +1339,17 @@ fn equal_ignoring_case(left: char, right: char, locale: PatternLocale) -> bool {
     }
 }
 
+fn range_matches(ranges: &[(char, char)], character: char, ascii_ranges: bool) -> bool {
+    ranges.iter().any(|&(start, end)| {
+        !ascii_ranges || (start.is_ascii() && end.is_ascii() && character.is_ascii())
+    } && start <= character && character <= end)
+}
+
 fn range_matches_case_insensitively(
     ranges: &[(char, char)],
     character: char,
     locale: PatternLocale,
+    ascii_ranges: bool,
 ) -> bool {
     let normalize = |character: char| {
         if locale == PatternLocale::C {
@@ -1314,7 +1359,11 @@ fn range_matches_case_insensitively(
         }
     };
     let character = normalize(character);
-    ranges
-        .iter()
-        .any(|&(start, end)| normalize(start) <= character && character <= normalize(end))
+    ranges.iter().any(|&(start, end)| {
+        let start = normalize(start);
+        let end = normalize(end);
+        (!ascii_ranges || (start.is_ascii() && end.is_ascii() && character.is_ascii()))
+            && start <= character
+            && character <= end
+    })
 }

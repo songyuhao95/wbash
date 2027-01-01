@@ -1113,6 +1113,7 @@ fn completion_matches(
             pattern,
             glob::PathnameOptions {
                 locale: session.state.pattern_locale(),
+                ascii_ranges: session.state.shopt_enabled("globasciiranges"),
                 case_insensitive: false,
                 nullglob: true,
                 dotglob: false,
@@ -2768,9 +2769,21 @@ fn evaluate_conditional_term(
         if matches!(operator, "=" | "==" | "!=") {
             let locale = session.pattern_locale();
             let matched = if session.state.shopt_enabled("nocasematch") {
-                glob::matches_word_case_insensitive(&right_pattern, &left.text, locale, true)
+                glob::matches_word_case_insensitive(
+                    &right_pattern,
+                    &left.text,
+                    locale,
+                    true,
+                    session.state.shopt_enabled("globasciiranges"),
+                )
             } else {
-                glob::matches_word(&right_pattern, &left.text, locale, true)
+                glob::matches_word(
+                    &right_pattern,
+                    &left.text,
+                    locale,
+                    true,
+                    session.state.shopt_enabled("globasciiranges"),
+                )
             };
             return Ok(matched ^ (operator == "!=") ^ negate);
         }
@@ -3009,6 +3022,7 @@ fn run_case(compound: CaseCommand, streams: &mut Streams, session: &mut Session<
                             &subject.text,
                             session.pattern_locale(),
                             session.state.shopt_enabled("extglob"),
+                            session.state.shopt_enabled("globasciiranges"),
                         )
                     } else {
                         glob::matches_word(
@@ -3016,6 +3030,7 @@ fn run_case(compound: CaseCommand, streams: &mut Streams, session: &mut Session<
                             &subject.text,
                             session.pattern_locale(),
                             session.state.shopt_enabled("extglob"),
+                            session.state.shopt_enabled("globasciiranges"),
                         )
                     };
                     if pattern_matches {
@@ -3810,6 +3825,7 @@ impl<'a> Session<'a> {
             word,
             glob::PathnameOptions {
                 locale,
+                ascii_ranges: self.state.shopt_enabled("globasciiranges"),
                 case_insensitive: self.state.shopt_enabled("nocaseglob"),
                 nullglob: self.state.shopt_enabled("nullglob"),
                 dotglob: self.state.shopt_enabled("dotglob"),
@@ -5117,6 +5133,7 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
             text,
             self.session.pattern_locale(),
             self.session.state.shopt_enabled("extglob"),
+            self.session.state.shopt_enabled("globasciiranges"),
         )
     }
 
@@ -5126,6 +5143,7 @@ impl ExpansionContext for SessionExpansion<'_, '_> {
             self.session.pattern_locale(),
             self.session.state.shopt_enabled("extglob"),
             self.session.state.shopt_enabled("nocasematch"),
+            self.session.state.shopt_enabled("globasciiranges"),
         )
     }
 
