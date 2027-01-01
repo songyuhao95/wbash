@@ -255,6 +255,20 @@ fn history_is_listed_in_the_console_and_shared_across_sessions() {
     assert!(saved.lines().any(|line| line == "echo second"));
 }
 
+#[test]
+fn checkwinsize_updates_columns_and_lines_after_a_command() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("shopt -s checkwinsize\r");
+    shell.expect("wbash$");
+    shell.send("printf 'size=%s:%s\\n' \"$COLUMNS\" \"$LINES\"\r");
+    shell.expect("size=120:30");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
 impl Drop for Shell {
     fn drop(&mut self) {
         unsafe { TerminateProcess(self.process.as_raw_handle(), 1) };

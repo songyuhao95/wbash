@@ -545,6 +545,16 @@ impl LineEditor {
         })
     }
 
+    pub(crate) fn window_size(&self) -> io::Result<(u16, u16)> {
+        let info = screen_info(self.output.as_raw_handle())?;
+        let width = i32::from(info.srWindow.Right) - i32::from(info.srWindow.Left) + 1;
+        let height = i32::from(info.srWindow.Bottom) - i32::from(info.srWindow.Top) + 1;
+        Ok((
+            u16::try_from(width.max(1)).unwrap_or(u16::MAX),
+            u16::try_from(height.max(1)).unwrap_or(u16::MAX),
+        ))
+    }
+
     pub(crate) fn read(&mut self, state: &mut ShellState) -> io::Result<Option<String>> {
         let input = self.input.as_raw_handle();
         let output = self.output.as_raw_handle();

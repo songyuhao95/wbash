@@ -170,6 +170,13 @@ fn read_commands(state: &mut ShellState) -> i32 {
             execute_line(&source, status, state)
         };
         status = result.status;
+        #[cfg(windows)]
+        if state.shopt_enabled("checkwinsize")
+            && let Ok((columns, lines)) = editor.window_size()
+        {
+            let _ = state.assign("COLUMNS", &columns.to_string());
+            let _ = state.assign("LINES", &lines.to_string());
+        }
         state.notify_background_jobs(&mut io::stderr().lock());
         if result.exit {
             return status;
