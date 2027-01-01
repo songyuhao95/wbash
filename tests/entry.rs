@@ -2087,6 +2087,23 @@ fn public_command_string_expands_ansi_c_quoted_words() {
 }
 
 #[test]
+fn public_command_string_honors_extquote_in_parameter_defaults() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"unset value; shopt -u extquote; eval 'printf "<%s>\n" "${value:-$'\''disabled\nvalue'\''}"'; shopt -s extquote; eval 'printf "<%s>\n" "${value:-$'\''enabled-again\nvalue'\''}"'"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"<$'disabled\\nvalue'>\n<enabled-again\nvalue>\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn public_command_string_truncates_braced_ansi_c_hex_escapes_like_bash() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

@@ -12,17 +12,20 @@ use crate::shell_text::FieldSeparators;
 
 thread_local! {
     static PARSER_POSIX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PARSER_EXTQUOTE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
-/// Record the shell's POSIX mode for the next parse on this thread. Bash's
-/// parser consults the mode while matching `${...}` because POSIX mode makes
-/// single quotes literal inside a double-quoted parameter expansion.
-pub(crate) fn set_parser_posix(enabled: bool) {
-    PARSER_POSIX.with(|mode| mode.set(enabled));
+pub(crate) fn set_parser_options(posix: bool, extquote: bool) {
+    PARSER_POSIX.with(|mode| mode.set(posix));
+    PARSER_EXTQUOTE.with(|mode| mode.set(extquote));
 }
 
 fn parser_posix() -> bool {
     PARSER_POSIX.with(std::cell::Cell::get)
+}
+
+fn parser_extquote() -> bool {
+    PARSER_EXTQUOTE.with(std::cell::Cell::get)
 }
 
 #[derive(Clone, Default)]
@@ -5882,7 +5885,7 @@ fn tokenize_in_mode_with_original(
                 if next == '\''
                     && (quote == Quote::Unquoted
                         || arithmetic
-                        || quoted_parameter && !embedded_double_quotes)
+                        || quoted_parameter && !embedded_double_quotes && parser_extquote())
                 {
                     characters.next();
                     ansi_c_quoted_characters(&mut characters, &mut word)?;
@@ -5892,7 +5895,8 @@ fn tokenize_in_mode_with_original(
                     continue;
                 }
                 if next == '"'
-                    && (quote == Quote::Unquoted || quoted_parameter && !embedded_double_quotes)
+                    && (quote == Quote::Unquoted
+                        || quoted_parameter && !embedded_double_quotes && parser_extquote())
                 {
                     characters.next();
                     quote = Quote::Double;
@@ -7630,7 +7634,10 @@ fn parameter_expansion_end(
                         command_substitution_end(source, characters, depth + 1)?;
                         content += 2;
                     }
-                    Some((_, '\'')) if quote == Quote::Unquoted => {
+                    Some((_, '\''))
+                        if quote == Quote::Unquoted
+                            && (outer_quote != Quote::Double || parser_extquote()) =>
+                    {
                         characters.next();
                         ansi_c_quoted_characters(characters, &mut Word::default())?;
                         content += 2;

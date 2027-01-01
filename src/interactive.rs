@@ -272,7 +272,7 @@ pub fn substitute(
     loop_depth: usize,
     first_line: usize,
 ) -> i32 {
-    shell::set_parser_posix(state.posix);
+    shell::set_parser_options(state.posix, state.shopt_enabled("extquote"));
     run_parsed(
         shell::substitution_commands(source, &state.aliases, state.shopt_enabled("extglob")),
         status,

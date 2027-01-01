@@ -1537,7 +1537,7 @@ fn run_exit_trap(session: &mut Session<'_>, baseline: Option<&str>) {
     session.abort_sequence = false;
     session.discard_input = false;
     session.unbound_status = None;
-    shell::set_parser_posix(session.state.posix);
+    shell::set_parser_options(session.state.posix, session.state.shopt_enabled("extquote"));
     match shell::script_commands_with_extglob(&action, session.state.shopt_enabled("extglob")) {
         Ok(commands) => run_sequence(commands, session, None),
         Err(error) => eprintln!("wbash: trap: {error}"),
@@ -1698,7 +1698,7 @@ fn run_stdin_inputs(session: &mut Session<'_>) {
             } else {
                 &no_aliases
             };
-            shell::set_parser_posix(session.state.posix);
+            shell::set_parser_options(session.state.posix, session.state.shopt_enabled("extquote"));
             shell::next_script_input_incremental(
                 &mut remaining,
                 aliases,
@@ -1938,7 +1938,7 @@ fn run_script_inputs(
             &no_aliases
         };
         shell::clear_comsub_failure_line();
-        shell::set_parser_posix(session.state.posix);
+        shell::set_parser_options(session.state.posix, session.state.shopt_enabled("extquote"));
         let parsed =
             shell::next_script_input(&mut input, aliases, session.state.shopt_enabled("extglob"))
                 .unwrap();
@@ -4014,7 +4014,7 @@ impl<'a> Session<'a> {
             }
             self.status = status;
             self.state.err_trap_command = Some(command.unwrap_or_default().trim().to_owned());
-            shell::set_parser_posix(self.state.posix);
+            shell::set_parser_options(self.state.posix, self.state.shopt_enabled("extquote"));
             self.state.xtrace_depth += 1;
             match shell::script_commands_with_extglob(&action, self.state.shopt_enabled("extglob"))
             {
@@ -4059,7 +4059,7 @@ impl<'a> Session<'a> {
         let pipeline_status = self.state.save_pipeline_status();
         let previous_command_line = self.command_line;
         self.debug_trap_active = true;
-        shell::set_parser_posix(self.state.posix);
+        shell::set_parser_options(self.state.posix, self.state.shopt_enabled("extquote"));
         if let Ok(commands) =
             shell::script_commands_with_extglob(&action, self.state.shopt_enabled("extglob"))
         {
@@ -4098,7 +4098,7 @@ impl<'a> Session<'a> {
         self.return_trap_active = true;
         self.return_trap_depth = Some(self.function_depth);
         self.return_requested = false;
-        shell::set_parser_posix(self.state.posix);
+        shell::set_parser_options(self.state.posix, self.state.shopt_enabled("extquote"));
         if let Ok(commands) =
             shell::script_commands_with_extglob(&action, self.state.shopt_enabled("extglob"))
         {
@@ -4132,7 +4132,10 @@ impl<'a> Session<'a> {
                     let status = self.status;
                     let line = self.line;
                     let pipeline_status = self.state.save_pipeline_status();
-                    shell::set_parser_posix(self.state.posix);
+                    shell::set_parser_options(
+                        self.state.posix,
+                        self.state.shopt_enabled("extquote"),
+                    );
                     match shell::script_commands_with_extglob(
                         &action,
                         self.state.shopt_enabled("extglob"),
@@ -4693,7 +4696,7 @@ impl<'a> Session<'a> {
         streams: &Streams,
         previous_status: i32,
     ) -> io::Result<(String, i32)> {
-        crate::shell::set_parser_posix(self.state.posix);
+        crate::shell::set_parser_options(self.state.posix, self.state.shopt_enabled("extquote"));
         match crate::shell::substitution_commands(
             source,
             &self.state.aliases,
@@ -6986,7 +6989,7 @@ fn mapfile_callback(
     }
     quoted.push('\'');
     let source = format!("{callback} {index} {quoted}");
-    crate::shell::set_parser_posix(session.state.posix);
+    crate::shell::set_parser_options(session.state.posix, session.state.shopt_enabled("extquote"));
     let commands = match crate::shell::eval_commands_with_extglob(
         &source,
         &session.state.aliases,
@@ -7485,7 +7488,10 @@ fn execute_prepared(
             }
             source.push_str(argument);
         }
-        crate::shell::set_parser_posix(session.state.posix);
+        crate::shell::set_parser_options(
+            session.state.posix,
+            session.state.shopt_enabled("extquote"),
+        );
         let commands = match crate::shell::eval_commands_with_extglob(
             &source,
             &session.state.aliases,
@@ -7601,7 +7607,10 @@ fn execute_prepared(
             .copied()
             .unwrap_or(session.line);
         let traced_function = session.state.traced_functions.contains(name);
-        crate::shell::set_parser_posix(session.state.posix);
+        crate::shell::set_parser_options(
+            session.state.posix,
+            session.state.shopt_enabled("extquote"),
+        );
         let commands = match crate::shell::script_commands_with_extglob(
             &body,
             session.state.shopt_enabled("extglob"),
@@ -7837,7 +7846,10 @@ fn execute_prepared(
                 && status == 0
                 && let Some(command) = session.state.fc_command.take()
             {
-                crate::shell::set_parser_posix(session.state.posix);
+                crate::shell::set_parser_options(
+                    session.state.posix,
+                    session.state.shopt_enabled("extquote"),
+                );
                 match crate::shell::script_commands_with_extglob(
                     &crate::shell_text::encode(&command),
                     session.state.shopt_enabled("extglob"),
