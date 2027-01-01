@@ -87,6 +87,13 @@ impl Completion {
             }
             return (start, candidates, options.contains("nospace"));
         }
+        if command
+            && prefix.is_empty()
+            && state.shopt_enabled("no_empty_cmd_completion")
+            && crate::completion::lookup(&state.completion_specs, None).is_none()
+        {
+            return (start, Vec::new(), false);
+        }
         let mut candidates = BTreeSet::new();
         if command && !prefix.contains(['/', '\\']) && !prefix.contains(':') {
             let lower = prefix.to_lowercase();

@@ -183,6 +183,20 @@ impl Shell {
         }
     }
 
+    fn collect_for(&mut self, duration: Duration) -> Vec<u8> {
+        let deadline = Instant::now() + duration;
+        while let Ok(bytes) = self
+            .output
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            self.pending.extend(bytes);
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+        self.pending.clone()
+    }
+
     fn exit_code(&self) -> u32 {
         let process = self.process.as_raw_handle();
         let mut status = 0;
@@ -320,6 +334,25 @@ fn line_editor_uses_custom_completion_wordbreaks() {
     shell.expect("wbash$");
     shell.send("tool left:r\t\r");
     shell.expect("arg:<right>");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn no_empty_cmd_completion_skips_path_candidates() {
+    let directory = tempfile::tempdir().unwrap();
+    let marker = "zz_wbash_empty_completion_marker";
+    fs::write(directory.path().join(format!("{marker}.exe")), b"").unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("PATH=.; shopt -s no_empty_cmd_completion\r");
+    shell.expect("wbash$");
+    shell.send("\t\t");
+    let output = shell.collect_for(Duration::from_millis(200));
+    assert!(!String::from_utf8_lossy(&output).contains(marker));
+    shell.send("printf 'empty-completion-ok\\n'\r");
+    shell.expect("empty-completion-ok");
     shell.expect("wbash$");
     shell.send("exit\r");
     assert_eq!(shell.exit_code(), 0);
