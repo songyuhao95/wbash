@@ -967,6 +967,37 @@ fn builtin_help_rejects_utilities_and_disabled_builtins() {
 }
 
 #[test]
+fn subshell_redirection_errors_keep_the_script_location() {
+    let directory = TestDirectory::new();
+    fs::write(
+        directory.path().join("diagnostic.sh"),
+        "\n( : > missing/file )\nvalue=$( : > missing/file )\nset -- a; : \"${@:1:$(($# - 2))}\"\n",
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .arg("./diagnostic.sh")
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(result.stdout.is_empty());
+    let errors = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        errors.contains("./diagnostic.sh: line 2: missing/file: No such file or directory"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("./diagnostic.sh: line 3: missing/file: No such file or directory"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("./diagnostic.sh: line 4: $(($# - 2)): substring expression < 0"),
+        "{errors}"
+    );
+}
+
+#[test]
 fn shell_builtin_help_uses_command_resolution_and_redirects() {
     let directory = TestDirectory::new();
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))

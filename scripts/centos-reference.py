@@ -4331,11 +4331,12 @@ def compare(guest, shell_driver, package, output):
                     if case.name == "upstream-run-new-exp" and file == "new-exp.right":
                         root = directory.as_posix().encode()
                         contents = contents.replace(
-                            b"wbash: /tmp/bashtmp.x*", b"wbash: " + root + b"/bashtmp.x*"
+                            b"./new-exp2.sub: line 31: /tmp/bashtmp.x*",
+                            b"./new-exp2.sub: line 31: " + root + b"/bashtmp.x*"
                         )
                         contents = contents.replace(
-                            b"wbash: /tmp/redir-notthere",
-                            b"wbash: " + root + b"/redir-notthere",
+                            b"./new-exp2.sub: line 35: /tmp/redir-notthere",
+                            b"./new-exp2.sub: line 35: " + root + b"/redir-notthere",
                         )
                     if case.name == "upstream-run-type" and file == "type.right":
                         contents = (contents
@@ -5604,21 +5605,6 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
         windows_new_exp_files[name] = windows_new_exp_files[name].replace(
             b"/tmp/", b"$TMPDIR/"
         )
-    windows_new_exp_files["new-exp.right"] = (
-        windows_new_exp_files["new-exp.right"]
-        .replace(
-            b"./new-exp2.sub: line 31: /tmp/bashtmp.x*: No such file or directory",
-            b"wbash: /tmp/bashtmp.x*: No such file or directory",
-        )
-        .replace(
-            b"./new-exp2.sub: line 35: /tmp/redir-notthere: No such file or directory",
-            b"wbash: /tmp/redir-notthere: No such file or directory",
-        )
-        .replace(
-            b"./new-exp.tests: line 548: $(($# - 2)): substring expression < 0",
-            b"wbash: $(($# - 2)): substring expression < 0",
-        )
-    )
     return [
         public_invocation(
             "upstream-case-tests", "./case.tests", files=fixtures["case"], exact_stderr=True,

@@ -444,10 +444,33 @@ pub fn substitute(
     state: &mut ShellState,
     loop_depth: usize,
     first_line: usize,
+    source_name: Option<&std::ffi::OsStr>,
 ) -> i32 {
     shell::set_parser_options(state.posix, state.shopt_enabled("extquote"));
+    let commands =
+        shell::substitution_commands(source, &state.aliases, state.shopt_enabled("extglob"));
+    if let Some(name) = source_name {
+        return match commands {
+            Ok(commands) => {
+                pipeline::run_at(
+                    commands,
+                    status,
+                    state,
+                    pipeline::RunMode::Worker,
+                    loop_depth,
+                    first_line,
+                    Some((name.to_owned(), 1, true)),
+                )
+                .status
+            }
+            Err(error) => {
+                eprintln!("wbash: {error}");
+                2
+            }
+        };
+    }
     run_parsed(
-        shell::substitution_commands(source, &state.aliases, state.shopt_enabled("extglob")),
+        commands,
         status,
         state,
         loop_depth,
@@ -544,7 +567,7 @@ fn run_parsed(
     match commands {
         Ok(commands) => match first_line {
             Some(first_line) => {
-                pipeline::run_at(commands, status, state, mode, loop_depth, first_line).status
+                pipeline::run_at(commands, status, state, mode, loop_depth, first_line, None).status
             }
             None => pipeline::run(commands, status, state, mode, loop_depth).status,
         },

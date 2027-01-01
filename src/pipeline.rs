@@ -1466,6 +1466,7 @@ pub fn run_at(
     mode: RunMode,
     loop_depth: usize,
     first_line: usize,
+    worker_origin: Option<(OsString, usize, bool)>,
 ) -> Outcome {
     let finished = |status| Outcome {
         status,
@@ -1477,6 +1478,7 @@ pub fn run_at(
     }
     let exit_trap_baseline = state.traps.get("EXIT").cloned();
     let mut session = Session::new(status, state, mode, loop_depth);
+    session.worker_origin = worker_origin;
     if commands.is_empty() && children::interrupted() {
         if !session.handle_console_interrupt(None) {
             session.status = session.interrupt();
@@ -4310,7 +4312,12 @@ impl<'a> Session<'a> {
         {
             match failure {
                 RedirectFailure::Located(_)
-                    if self.source_file.is_some() || self.mode == RunMode::Script =>
+                    if self.source_file.is_some()
+                        || self.mode == RunMode::Script
+                        || self
+                            .worker_origin
+                            .as_ref()
+                            .is_some_and(|(_, _, script)| *script) =>
                 {
                     self.runtime_diagnostic(streams, failure);
                 }
@@ -4353,11 +4360,18 @@ impl<'a> Session<'a> {
             self.discard_input = true;
         } else if (error.to_string().ends_with(": bad substitution")
             || error.to_string().starts_with("no match: ")
+            || error_text.ends_with(": substring expression < 0")
             || error_text.contains("not a valid identifier")
             || error_text.ends_with(": cannot assign in this way")
             || error_text.ends_with(": parameter not set")
             || error_text.ends_with(": parameter unset"))
-            && (self.source_file.is_some() || self.mode == RunMode::Script)
+            && (self.source_file.is_some()
+                || self.mode == RunMode::Script
+                || (self.mode == RunMode::Worker
+                    && self
+                        .worker_origin
+                        .as_ref()
+                        .is_some_and(|(_, _, script)| *script)))
         {
             self.runtime_diagnostic(streams, error);
         } else if UnboundParameter::is(error)
@@ -4806,16 +4820,27 @@ impl<'a> Session<'a> {
         let first_line = self.line;
         let (mut reader, writer) = io::pipe()?;
         let writer = file_from_pipe(writer);
+        let mut arguments = vec![
+            SUBSTITUTION_FLAG.into(),
+            source.into(),
+            snapshot,
+            previous_status.to_string().into(),
+            loop_depth.into(),
+            first_line.to_string().into(),
+        ];
+        if (self.source_file.is_some()
+            || self.mode == RunMode::Script
+            || self
+                .worker_origin
+                .as_ref()
+                .is_some_and(|(_, _, script)| *script))
+            && let Some((name, _)) = self.diagnostic_location()
+        {
+            arguments.push(name.into());
+        }
         let mut child = self.spawn_shell(
             &executable,
-            &[
-                SUBSTITUTION_FLAG.into(),
-                source.into(),
-                snapshot,
-                previous_status.to_string().into(),
-                loop_depth.into(),
-                first_line.to_string().into(),
-            ],
+            &arguments,
             [
                 streams.input.as_ref(),
                 Some(&writer),
@@ -8772,7 +8797,19 @@ fn display_launch_error(error: &io::Error) -> String {
 }
 
 fn command_not_found(streams: &mut Streams, program: &OsStr, session: &Session<'_>) -> StageResult {
-    let name = shell_text::to_native(&session.state.invocation.name);
+    let script_location = if session
+        .worker_origin
+        .as_ref()
+        .is_some_and(|(_, _, script)| *script)
+    {
+        session.diagnostic_location()
+    } else {
+        None
+    };
+    let name = shell_text::to_native(
+        script_location.map_or(session.state.invocation.name.as_os_str(), |(name, _)| name),
+    );
+    let line = script_location.map_or(session.line, |(_, line)| line.max(1));
     let name = name.to_string_lossy();
     let name = if name.is_empty() { "wbash" } else { &name };
     let program = shell::display_word(&shell_text::from_native(program).to_string_lossy());
@@ -8785,7 +8822,7 @@ fn command_not_found(streams: &mut Streams, program: &OsStr, session: &Session<'
     } else if session.exec_context {
         streams.diagnostic(format_args!(
             "{name}: line {}: exec: {}: not found",
-            session.line, program
+            line, program
         ));
     } else if path_is_empty && session.mode == RunMode::Interactive {
         streams.diagnostic(format_args!(
@@ -8795,14 +8832,14 @@ fn command_not_found(streams: &mut Streams, program: &OsStr, session: &Session<'
     } else if path_is_empty {
         streams.diagnostic(format_args!(
             "{name}: line {}: {}: No such file or directory",
-            session.line, program
+            line, program
         ));
     } else if session.mode == RunMode::Interactive {
         streams.diagnostic(format_args!("{name}: {}: command not found", program));
     } else {
         streams.diagnostic(format_args!(
             "{name}: line {}: {}: command not found",
-            session.line, program
+            line, program
         ));
     }
     StageResult::Status(127)

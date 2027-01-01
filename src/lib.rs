@@ -215,6 +215,10 @@ fn run(test_driver: bool) -> i32 {
                     Some(line) => line,
                     None => return 2,
                 },
+                [line, _] => match line.to_str().and_then(|value| value.parse().ok()) {
+                    Some(line) => line,
+                    None => return 2,
+                },
                 _ => return 2,
             }
         } else {
@@ -257,7 +261,14 @@ fn run(test_driver: bool) -> i32 {
                     if !state.shopt_enabled("inherit_errexit") {
                         state.set_option("errexit", false);
                     }
-                    interactive::substitute(source, status, state, loop_depth, substitution_line)
+                    interactive::substitute(
+                        source,
+                        status,
+                        state,
+                        loop_depth,
+                        substitution_line,
+                        origin.get(1).map(|name| name.as_os_str()),
+                    )
                 } else {
                     let mode = if flag == pipeline::EXPANSION_STAGE_FLAG {
                         pipeline::RunMode::CommandString
