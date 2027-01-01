@@ -1276,6 +1276,9 @@ pub(crate) fn complete_line(
     cursor: usize,
     words: &[String],
 ) -> Option<(Vec<String>, BTreeSet<String>)> {
+    if !state.shopt_enabled("progcomp") {
+        return None;
+    }
     let command = if words.len() > 1 {
         words.first().map(String::as_str)
     } else if line[..cursor].trim().is_empty() {

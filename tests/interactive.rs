@@ -326,6 +326,20 @@ fn line_editor_runs_completion_functions_with_context_and_options() {
 }
 
 #[test]
+fn progcomp_option_disables_programmable_completion() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("tool() { printf '<%s>\\n' \"$1\"; }; complete -W custom tool; shopt -u progcomp\r");
+    shell.expect("wbash$");
+    shell.send("tool \t\r");
+    shell.expect("<>");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn line_editor_uses_custom_completion_wordbreaks() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());
