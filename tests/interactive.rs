@@ -245,6 +245,10 @@ fn history_is_listed_in_the_console_and_shared_across_sessions() {
     first.expect("wbash$");
     second.send("echo second\r");
     second.expect("wbash$");
+    first.send("shopt -s histappend\r");
+    first.expect("wbash$");
+    second.send("shopt -s histappend\r");
+    second.expect("wbash$");
     first.send("exit\r");
     second.send("exit\r");
     assert_eq!(first.exit_code(), 0);
@@ -267,6 +271,32 @@ fn history_is_listed_in_the_console_and_shared_across_sessions() {
         3
     );
     assert!(saved.lines().any(|line| line == "echo second"));
+}
+
+#[test]
+fn histappend_disabled_replaces_history_on_exit() {
+    let directory = tempfile::tempdir().unwrap();
+    let history = directory.path().join("history");
+    fs::write(&history, "echo seed\r\n").unwrap();
+    let mut first = Shell::with_history(directory.path(), history.as_os_str());
+    let mut second = Shell::with_history(directory.path(), history.as_os_str());
+    first.expect("wbash$");
+    second.expect("wbash$");
+    first.send("echo first\r");
+    first.expect("first");
+    first.expect("wbash$");
+    second.send("echo second\r");
+    second.expect("second");
+    second.expect("wbash$");
+    first.send("exit\r");
+    second.send("exit\r");
+    assert_eq!(first.exit_code(), 0);
+    assert_eq!(second.exit_code(), 0);
+
+    let saved = fs::read_to_string(&history).unwrap();
+    assert!(saved.lines().any(|line| line == "echo seed"));
+    assert!(saved.lines().any(|line| line == "echo second"));
+    assert!(!saved.lines().any(|line| line == "echo first"));
 }
 
 #[test]

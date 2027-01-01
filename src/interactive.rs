@@ -67,7 +67,7 @@ pub fn console_session() -> i32 {
     let status = read_commands(&mut state);
     state.hangup_background_jobs();
     state.sync_history_configuration();
-    if let Err(error) = state.history.save() {
+    if let Err(error) = state.history.save(state.shopt_enabled("histappend")) {
         eprintln!("wbash: cannot save history: {error}");
     }
     status

@@ -102,15 +102,18 @@ impl History {
         Ok(())
     }
 
-    pub fn save(&mut self) -> io::Result<()> {
+    pub fn save(&mut self, append: bool) -> io::Result<()> {
         if let Some(path) = self.configured_path() {
-            self.append_file(
-                &path,
-                self.limit_value(
-                    "HISTFILESIZE",
-                    self.limit_value("HISTSIZE", Some(DEFAULT_SIZE)),
-                ),
-            )?;
+            let limit = self.limit_value(
+                "HISTFILESIZE",
+                self.limit_value("HISTSIZE", Some(DEFAULT_SIZE)),
+            );
+            if append {
+                self.append_file(&path, limit)?;
+            } else {
+                self.limit();
+                self.write_file_with_limit(&path, limit)?;
+            }
         }
         Ok(())
     }
@@ -948,14 +951,23 @@ impl History {
     }
 
     fn write_file(&mut self, path: &Path) -> io::Result<()> {
+        self.write_file_with_limit(path, None)
+    }
+
+    fn write_file_with_limit(&mut self, path: &Path, limit: Option<usize>) -> io::Result<()> {
         let mut file = open_history(path)?;
+        let start = limit.map_or(0, |limit| self.entries.len().saturating_sub(limit));
         write_lines(
             &mut file,
-            self.entries.iter().map(|entry| entry.command.as_str()),
+            self.entries
+                .iter()
+                .skip(start)
+                .map(|entry| entry.command.as_str()),
         )?;
         let lines = self
             .entries
             .iter()
+            .skip(start)
             .map(|entry| entry.command.lines().count().max(1))
             .sum();
         self.file_positions.insert(path.to_owned(), lines);
