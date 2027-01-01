@@ -25,9 +25,11 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
-- 本批补齐提示符 `\s`、`\d`、`\t`、`\T`、`\@`、`\A`、`\D{格式}`，修正 `\t` 原先显示制表符的行为；新增 ConPTY 回归并更新指南。
-- 本批定向回归、fmt、Clippy、release、完整 Windows 串行测试（entry 541/541、interactive 65/65）、package、133/133 和 OpenSSH 均通过。发布 SHA-256 为 `a56f9e5331050ce31f163f7ea09498ae857301492beba919435566aba7040bd0`。
-- 固定 CentOS 三组 `target/centos-prompt-time-20270101/report.json` 均 passed=true、双端 status=0，日志含 P0-DATA/P0-END。当前版本全组复核待执行。
+- 本批为交互式直接前台命令接入 Windows 作业控制，支持 Ctrl+Z 停止和 `fg` 恢复；内部工具进程保留原有控制台输入，避免与分页器争抢输入。新增 ConPTY 回归。
+- 本批 fmt、Clippy、release、完整 Windows 串行测试（entry 541/541、interactive 66/66）、package、133/133 和 OpenSSH 均通过。发布 `wbash.exe` SHA-256 为 `0f69fa3f6c300a063b9871800ba578c8926ebaae3ee50bda4697608bd40ca5fc`。
+- 本批固定 CentOS 报告位于 `target/centos-foreground-20270102-{0,16,32,48,64}`；`trap` 首轮参考端因管道调度差异退出 1，独立重跑 `target/centos-foreground-20270102-79` 双端退出 0。其余组双端退出 0，各报告及串口 P0-DATA/P0-END 已核验。正式状态按原验收口径登记，长期目标仍未完成。
+
+- 上批补齐提示符时间和 Shell 名称转义；固定矩阵全组已在本批重新复核。
 - 上一版本 `29343b6` 的 79 组分批报告位于 `target/centos-audit-29343b6-{0,16,32,48,64}`；`trap` 首轮参考端因管道 trace 顺序差异返回 1，单独重跑 `target/centos-trap-recheck-29343b6-2` 双端 status=0。未将首轮参考端非零计为零退出。长期目标仍未完成。
 
 - 本批修复固定参考夹具 `recho` 对控制字符的可见输出，避免辅助函数局部变量与官方只读变量冲突。`array` 不再以双端失败作为匹配条件，现要求零退出且不留下输出文件；官方断言未修改。

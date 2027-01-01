@@ -1358,6 +1358,28 @@ fn foregrounding_one_background_job_keeps_another_job_usable() {
 }
 
 #[test]
+fn ctrl_z_stops_a_direct_foreground_process_and_fg_resumes_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    let executable = env!("CARGO_BIN_EXE_wbash").replace('\\', "/");
+    shell.send(&format!(
+        "'{executable}' -c 'printf \"direct-%s\\\\n\" ready; read value; printf \"direct:%s\\\\n\" \"$value\"'\r"
+    ));
+    shell.expect("direct-ready");
+    shell.send("\u{1a}");
+    shell.expect("Stopped");
+    shell.expect("wbash$");
+    shell.send("fg %1\r");
+    shell.expect("direct-%s");
+    shell.send("resumed\r");
+    shell.expect("direct:resumed");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn ctrl_z_stops_a_foregrounded_job_and_fg_resumes_it() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

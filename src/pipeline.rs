@@ -1301,7 +1301,12 @@ pub(crate) fn complete_line(
 }
 
 enum StageResult {
-    Child { process: Process, report_chld: bool },
+    Child {
+        process: Process,
+        report_chld: bool,
+    },
+    #[cfg(windows)]
+    Foreground(Box<crate::children::BackgroundJob>),
     Status(i32),
     CompoundStatus(i32),
 }
@@ -1310,6 +1315,8 @@ impl StageResult {
     fn wait(self) -> Option<i32> {
         match self {
             Self::Status(status) | Self::CompoundStatus(status) => Some(status),
+            #[cfg(windows)]
+            Self::Foreground(_) => unreachable!(),
             Self::Child { mut process, .. } => match process.wait() {
                 Ok(status) => status,
                 Err(error) => {
@@ -1321,6 +1328,10 @@ impl StageResult {
     }
 
     fn wait_with_chld_trap(self, session: &mut Session<'_>) -> Option<i32> {
+        #[cfg(windows)]
+        if let Self::Foreground(job) = self {
+            return Some(session.wait_foreground(*job));
+        }
         let report_chld = matches!(
             &self,
             Self::Child {
@@ -1369,6 +1380,8 @@ struct Session<'a> {
     exec_streams: Streams,
     exec_redirected: bool,
     exec_context: bool,
+    #[cfg(windows)]
+    foreground_command: Option<String>,
     xtrace_fd: Option<u32>,
     active_signals: BTreeSet<i32>,
     debug_trap_active: bool,
@@ -3438,6 +3451,32 @@ fn find_exec(program: &str, arguments: &[OsString]) -> bool {
 }
 
 impl<'a> Session<'a> {
+    #[cfg(windows)]
+    fn wait_foreground(&mut self, job: crate::children::BackgroundJob) -> i32 {
+        let pid = job.pid;
+        let id = job.id;
+        self.state.background_jobs.push(job);
+        let index = self.state.background_jobs.len() - 1;
+        let status = self.state.wait_job(index, &mut io::stderr(), None);
+        if let Some(job) = self
+            .state
+            .background_jobs
+            .iter_mut()
+            .find(|job| job.pid == pid)
+        {
+            if let Some(input) = job.foreground_input.as_mut() {
+                input.deactivate();
+            }
+            if job.stop_signal.is_some() {
+                eprintln!("\n[{id}]+  Stopped\t{}", job.command);
+            } else {
+                let _ = job.terminate(status as u32);
+                self.state.background_jobs.retain(|job| job.pid != pid);
+            }
+        }
+        status
+    }
+
     fn record_child_completion(&mut self) {
         if self.mode == RunMode::Worker {
             return;
@@ -3502,6 +3541,8 @@ impl<'a> Session<'a> {
             exec_streams: Streams::default(),
             exec_redirected: false,
             exec_context: false,
+            #[cfg(windows)]
+            foreground_command: None,
             xtrace_fd,
             active_signals: BTreeSet::new(),
             debug_trap_active: false,
@@ -5241,7 +5282,22 @@ fn run_pipeline_inner(
                 stage.compound,
                 None | Some(shell::CompoundCommand::Subshell { .. })
             );
+        #[cfg(windows)]
+        let saved_foreground = std::mem::replace(
+            &mut session.foreground_command,
+            (session.mode == RunMode::Interactive
+                && inherited.is_none()
+                && !session.exec_redirected
+                && stage.compound.is_none()
+                && stage.redirects.is_empty())
+            .then(|| command.clone())
+            .flatten(),
+        );
         let result = start(stage, streams, false, session);
+        #[cfg(windows)]
+        {
+            session.foreground_command = saved_foreground;
+        }
         let check_failure = !matches!(result, StageResult::CompoundStatus(_));
         let status = result.wait_with_chld_trap(session)?;
         if records_status {
@@ -8519,11 +8575,6 @@ fn spawn(
     arguments: &[OsString],
     report_chld: bool,
 ) -> StageResult {
-    let stream_handles = [
-        streams.input.as_ref(),
-        streams.output.as_ref(),
-        streams.errors.as_ref(),
-    ];
     let shell_executable = executable
         .file_stem()
         .and_then(OsStr::to_str)
@@ -8534,6 +8585,22 @@ fn spawn(
             program.to_str(),
             Some("wbash" | "bash" | "wbash.exe" | "bash.exe")
         );
+    #[cfg(windows)]
+    if let Some(result) = spawn_foreground(
+        session,
+        streams,
+        program,
+        executable,
+        arguments,
+        shell_executable,
+    ) {
+        return result;
+    }
+    let stream_handles = [
+        streams.input.as_ref(),
+        streams.output.as_ref(),
+        streams.errors.as_ref(),
+    ];
     let child = if shell_executable {
         session.spawn_shell(executable, arguments, stream_handles, Some(streams))
     } else {
@@ -8556,6 +8623,10 @@ fn spawn_shell(
     executable: &Path,
     arguments: &[OsString],
 ) -> StageResult {
+    #[cfg(windows)]
+    if let Some(result) = spawn_foreground(session, streams, program, executable, arguments, true) {
+        return result;
+    }
     let standard = [
         streams.input.as_ref(),
         streams.output.as_ref(),
@@ -8568,6 +8639,85 @@ fn spawn_shell(
         },
         Err(error) => launch_failed(streams, program, error, 126),
     }
+}
+
+#[cfg(windows)]
+fn spawn_foreground(
+    session: &mut Session<'_>,
+    streams: &mut Streams,
+    program: &OsStr,
+    executable: &Path,
+    arguments: &[OsString],
+    shell_executable: bool,
+) -> Option<StageResult> {
+    let command = session.foreground_command.as_ref()?.clone();
+    if streams.input.is_some()
+        || session.exec_context
+        || (shell_executable
+            && arguments
+                .first()
+                .is_some_and(|argument| argument.to_string_lossy().starts_with("--wbash-")))
+    {
+        return None;
+    }
+    let mut input = match children::create_foreground_input() {
+        Ok(Some(input)) => input,
+        Ok(None) => return None,
+        Err(error) => return Some(launch_failed(streams, program, error, 126)),
+    };
+    let group = match if session.inherited_job {
+        Group::new_inherited()
+    } else {
+        Group::new()
+    } {
+        Ok(group) => group,
+        Err(error) => return Some(launch_failed(streams, program, error, 126)),
+    };
+    let handles = [
+        Some(input.child()),
+        streams.output.as_ref(),
+        streams.errors.as_ref(),
+    ];
+    let process = if shell_executable {
+        let descriptors = Session::shell_descriptors(session.state, Some(streams));
+        group.spawn_shell(executable, arguments, handles, &descriptors)
+    } else {
+        group.spawn(executable, arguments, handles)
+    };
+    let process = match process {
+        Ok(process) => process,
+        Err(error) => return Some(launch_failed(streams, program, error, 126)),
+    };
+    if let Err(error) = input.activate() {
+        let _ = group.terminate(1);
+        return Some(launch_failed(streams, program, error, 126));
+    }
+    let pid = process.id();
+    let id = crate::job_control::available_job_id(&session.state.background_jobs);
+    let activity = session.state.job_activity;
+    session.state.job_activity = activity.wrapping_add(1);
+    Some(StageResult::Foreground(Box::new(
+        crate::children::BackgroundJob {
+            id,
+            pid,
+            command,
+            process,
+            group,
+            job_control: session.state.set_option_enabled("monitor"),
+            monitor_generation: session.state.monitor_generation,
+            activity,
+            was_stopped: false,
+            status: None,
+            notified: false,
+            suspension: None,
+            stop_signal: None,
+            hup_ignored: false,
+            coprocess_marker: None,
+            termination_signal: None,
+            internal: false,
+            foreground_input: Some(input),
+        },
+    )))
 }
 
 fn spawn_pipeline_shell(

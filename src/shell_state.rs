@@ -5232,7 +5232,7 @@ impl ShellState {
         status
     }
 
-    fn wait_job(
+    pub(crate) fn wait_job(
         &mut self,
         index: usize,
         errors: &mut dyn Write,
