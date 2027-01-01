@@ -866,6 +866,19 @@ fn prompt_escapes_distinguish_short_and_full_host_and_version() {
 }
 
 #[test]
+fn prompt_time_and_shell_name_escapes_are_expanded() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("PS1='\\s|\\D{%Y}|\\A|\\t|end> '\r");
+    let year = jiff::Zoned::now().strftime("%Y").to_string();
+    shell.expect(&format!("wbash|{year}|"));
+    shell.expect("|end>");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn promptvars_expands_prompt_words_and_can_be_disabled() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

@@ -19,7 +19,7 @@ pub(crate) fn prompt_text(
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_else(|| default.to_owned());
     let mut expanded = String::with_capacity(prompt.len());
-    let mut characters = prompt.chars();
+    let mut characters = prompt.chars().peekable();
     while let Some(character) = characters.next() {
         if character != '\\' {
             expanded.push(character);
@@ -34,7 +34,25 @@ pub(crate) fn prompt_text(
             'e' => expanded.push('\x1b'),
             'n' => expanded.push('\n'),
             'r' => expanded.push('\r'),
-            't' => expanded.push('\t'),
+            'd' | 't' | 'T' | '@' | 'A' => {
+                let format = match escape {
+                    'd' => "%a %b %e",
+                    't' => "%H:%M:%S",
+                    'T' => "%I:%M:%S",
+                    '@' => "%I:%M %p",
+                    _ => "%H:%M",
+                };
+                expanded.push_str(&prompt_time(format));
+            }
+            'D' if characters.peek() == Some(&'{') => {
+                characters.next();
+                let format: String = characters
+                    .by_ref()
+                    .take_while(|character| *character != '}')
+                    .collect();
+                expanded.push_str(&prompt_time(if format.is_empty() { "%X" } else { &format }));
+            }
+            's' => expanded.push_str("wbash"),
             'v' => {
                 let version = state
                     .variable("BASH_VERSION")
@@ -79,6 +97,10 @@ pub(crate) fn prompt_text(
         }
     }
     pipeline::expand_prompt(&expanded, status, state)
+}
+
+fn prompt_time(format: &str) -> String {
+    jiff::fmt::strtime::format(format, &jiff::Zoned::now()).unwrap_or_default()
 }
 
 fn prompt_hostname(state: &ShellState, full: bool) -> String {
