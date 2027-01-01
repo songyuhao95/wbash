@@ -10533,6 +10533,81 @@ test -e /dev/fd/3; printf '%s\n' "$?"; cat < /dev/stdin"#,
 }
 
 #[test]
+fn dynamic_fd_redirection_persists_until_explicit_close() {
+    let directory = TestDirectory::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            r#"exec {fd}>dynamic
+printf 'allocated:%s\n' "$fd"
+printf 'payload' >&$fd
+test -e "/dev/fd/$fd"; printf 'open:%s\n' "$?"
+exec {fd}>&-
+test -e "/dev/fd/$fd"; printf 'closed:%s\n' "$?"
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"allocated:10\nopen:0\nclosed:1\n");
+    assert_eq!(
+        fs::read(directory.path().join("dynamic")).unwrap(),
+        b"payload"
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn varredir_close_reclaims_dynamic_fd_after_the_command() {
+    let directory = TestDirectory::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            r#"shopt -s varredir_close
+exec {fd}>dynamic
+printf 'allocated:%s\n' "$fd"
+test -e "/dev/fd/$fd"; printf 'open:%s\n' "$?"
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"allocated:10\nopen:1\n");
+    assert!(
+        fs::read(directory.path().join("dynamic"))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn dynamic_fd_is_inherited_by_a_nested_wbash() {
+    let directory = TestDirectory::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .env("WBASH_TEST_SHELL", env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"exec {fd}>dynamic
+"$WBASH_TEST_SHELL" -c 'printf child >&$1' child "$fd"
+exec {fd}>&-
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        fs::read(directory.path().join("dynamic")).unwrap(),
+        b"child"
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn test_variable_and_file_flags_follow_shell_and_windows_state() {
     let directory = TestDirectory::new();
     fs::write(directory.path().join("file"), b"content").unwrap();

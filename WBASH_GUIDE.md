@@ -259,6 +259,13 @@ scp .\local.txt user@host:/tmp/local.txt
 验收必须连接可控的 SSH 服务端并检查远程命令、TTY、Unicode 路径、退出状态和密钥
 验证；本地 `scp source target` 成功不能代替远程传输验收。
 
+已在 Windows OpenSSH 9.5p1 上对可控 Paramiko SSH/SFTP 服务端完成一次真实数据验收：
+远程 `ssh` 命令返回 0，包含 Unicode 文件名和 NUL 字节的二进制文件通过 `scp` 上传、
+下载均返回 0，远端和下载文件的 SHA-256 均为
+`be248008ed447b44f6c2e8ddd41a7beaf98231765e2143327d3a956883ebea66`；同一服务端的
+`wbash -c 'ssh ...'` 转发也返回 0。该证据覆盖远程命令和 SFTP 数据路径，不替代
+TTY、密钥认证、known_hosts 策略和生产凭据验收。
+
 wbash 不会在脚本中打印或保存密码。生产环境应使用 Windows OpenSSH 支持的密钥
 代理和主机密钥验证，并将远程路径按目标系统的 Shell 语法传递。
 

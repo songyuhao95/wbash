@@ -1,6 +1,6 @@
 # START_handoff — wbash 唯一权威交接文档
 
-> 更新基准：2026-12-31。本文档是项目唯一权威的目标、架构、当前状态、验收标准和会话交接说明。README.md 只负责项目入口；不要在其他文件维护项目历史或当前状态。
+> 更新基准：2027-01-01。本文档是项目唯一权威的目标、架构、当前状态、验收标准和会话交接说明。README.md 只负责项目入口；不要在其他文件维护项目历史或当前状态。
 
 ## 1. 项目目标
 
@@ -139,6 +139,13 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-hup-events-20261231-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-hup-events-20261231-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-hup-events-20261231-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批完成一次真实 Windows OpenSSH 9.5p1 远程数据验收：可控 Paramiko SSH/SFTP 服务端上的 `ssh` 远程命令返回 0；包含 Unicode 文件名和 NUL 字节的二进制文件通过 `scp` 上传、下载均返回 0；远端和下载文件 SHA-256 均为 `be248008ed447b44f6c2e8ddd41a7beaf98231765e2143327d3a956883ebea66`；同一服务端的 `wbash -c 'ssh ...'` 转发返回 0。此证据覆盖远程命令和 SFTP 数据路径，但不替代 TTY、密钥认证、known_hosts 策略和生产凭据验收。
+- 本批新增动态 fd 回归：显式 `exec {fd}` 的持久化与关闭、`varredir_close` 的自动回收、以及嵌套 `wbash` 的动态描述符继承；三个定向测试均通过。
+- 本批完整 Windows release 串行测试通过，0 失败：653 个集成非忽略测试（含 awk 5/5、entry 512/512、external 7/7、file_management 10/10、interactive 44/44、regex_tools 24/24、search 12/12、storage 5/5、streams 26/26、text 8/8），单元测试 4/4，性能基准按约定忽略。
+- 本批 `cargo fmt --check`、Clippy、release 构建、package 和 `verify-package.py` 均通过；发布入口验证为 133/133，发布包 SHA-256 为 `aa0e95d3d5ac04a5e9d0d850f7e5085d2e9d2c431c2478f41e86a2356c82b42e`。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-final-20270101-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-final-20270101-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-final-20270101-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 最近的 RETURN 聚焦差分：2/2 通过；定向 Rust RETURN 回归：10/10 通过。
 - 最近完整扩展 CentOS 矩阵曾以 WBASH_GUEST_TIMEOUT=600 完成 915/915；扩展超时不替代固定矩阵，也不改变正式 GNU 状态。
 - 先前固定 WBASH_GUEST_TIMEOUT=180 矩阵超时的记录已由 `nameref`、`new-exp` 和 `execscript` 的新固定矩阵证据取代；旧输出仍不作为通过依据。
