@@ -75,6 +75,7 @@ pub fn console_session() -> i32 {
 
 fn read_commands(state: &mut ShellState) -> i32 {
     let mut status = 0;
+    let mut ignored_eof = 0;
     #[cfg(windows)]
     let mut editor = match crate::line_editor::LineEditor::new() {
         Ok(editor) => editor,
@@ -94,8 +95,22 @@ fn read_commands(state: &mut ShellState) -> i32 {
         #[cfg(not(windows))]
         let input = read_line();
         let source = match input {
-            Ok(Some(source)) => source,
-            Ok(None) => return status,
+            Ok(Some(source)) => {
+                ignored_eof = 0;
+                source
+            }
+            Ok(None) => {
+                let limit = state
+                    .variable("IGNOREEOF")
+                    .and_then(|value| value.to_string_lossy().parse::<usize>().ok())
+                    .unwrap_or(10);
+                if state.set_option_enabled("ignoreeof") && ignored_eof < limit {
+                    ignored_eof += 1;
+                    eprintln!("Use \"exit\" to leave the shell.");
+                    continue;
+                }
+                return status;
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                 eprintln!();
                 status = 130;

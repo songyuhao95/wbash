@@ -300,6 +300,23 @@ fn histappend_disabled_replaces_history_on_exit() {
 }
 
 #[test]
+fn ignoreeof_requires_exit_after_the_configured_number_of_eofs() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("set -o ignoreeof; IGNOREEOF=2\r");
+    shell.expect("wbash$");
+    shell.send("\u{4}");
+    shell.expect("Use \"exit\" to leave the shell.");
+    shell.expect("wbash$");
+    shell.send("\u{4}");
+    shell.expect("Use \"exit\" to leave the shell.");
+    shell.expect("wbash$");
+    shell.send("\u{4}");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn checkwinsize_updates_columns_and_lines_after_a_command() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());
