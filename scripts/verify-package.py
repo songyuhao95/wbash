@@ -384,7 +384,7 @@ def main():
     assert compound.returncode == 0 and compound.stdout == b"selected", compound
     assert compound.stderr == b"", compound
     redirected = run(
-        [directory / "wbash.exe", "-c", "if printf condition; then printf selected | cat; fi >out; cat out"],
+        [directory / "wbash.exe", "-c", "if printf condition; then printf selected | cat; fi >condition-output; cat condition-output"],
         directory,
         b"",
     )
@@ -404,7 +404,7 @@ done""", "script", "one", "two words"],
     assert loop.stderr == b"", loop
     piped_loop = run(
         [directory / "wbash.exe", "-c",
-         "for item in alpha beta; do printf '<%s>' \"$item\"; done | cat >out; cat out"],
+         "for item in alpha beta; do printf '<%s>' \"$item\"; done | cat >piped-output; cat piped-output"],
         directory, b"",
     )
     assert piped_loop.returncode == 0 and piped_loop.stdout == b"<alpha><beta>", piped_loop
@@ -540,11 +540,11 @@ printf 'mixed:%s\\n' @(*.txt|*.md)"""],
         assert while_loop.stderr == b"", while_loop
         until_pipeline = run(
             [directory / "wbash.exe", "-c",
-             "set --; until shift; do set -- x; printf '[%s]' \"$#\"; done | cat >out; cat out; set --; until shift; do set -- x; printf '{%s}' \"$#\"; done >redirected; cat redirected"],
+             "set --; until shift; do set -- x; printf '[%s]' \"$#\"; done | cat >until-output; cat until-output; set --; until shift; do set -- x; printf '{%s}' \"$#\"; done >redirected; cat redirected"],
             root, b"",
         )
         assert until_pipeline.returncode == 0 and until_pipeline.stdout == b"[1]{1}", until_pipeline
-        assert (root / "out").read_bytes() == b"[1]" and (root / "redirected").read_bytes() == b"{1}"
+        assert (root / "until-output").read_bytes() == b"[1]" and (root / "redirected").read_bytes() == b"{1}"
         assert until_pipeline.stderr == b"", until_pipeline
         nested_condition = run(
             [directory / "wbash.exe", "-c",

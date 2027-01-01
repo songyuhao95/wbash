@@ -142,6 +142,19 @@ impl Completion {
                 && let Ok(entries) = std::fs::read_dir(directory_path)
             {
                 let lower = name.to_lowercase();
+                let ignored_suffixes = state
+                    .variable("FIGNORE")
+                    .map(|value| {
+                        value
+                            .to_string_lossy()
+                            .split(':')
+                            .filter(|suffix| !suffix.is_empty())
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let mut accepted = Vec::new();
+                let mut ignored = Vec::new();
                 for entry in entries.flatten() {
                     let filename = entry.file_name();
                     let Some(filename) = filename.to_str() else {
@@ -157,7 +170,24 @@ impl Completion {
                     if is_directory {
                         replacement.push('/');
                     }
-                    candidates.insert(escape(&replacement, quote, is_directory));
+                    let escaped = escape(&replacement, quote, is_directory);
+                    if !is_directory
+                        && ignored_suffixes
+                            .iter()
+                            .any(|suffix| filename.ends_with(suffix))
+                    {
+                        ignored.push(escaped);
+                    } else {
+                        accepted.push(escaped);
+                    }
+                }
+                let selected = if !accepted.is_empty() || state.shopt_enabled("force_fignore") {
+                    accepted
+                } else {
+                    ignored
+                };
+                for candidate in selected {
+                    candidates.insert(candidate);
                 }
             }
         }

@@ -359,6 +359,28 @@ fn no_empty_cmd_completion_skips_path_candidates() {
 }
 
 #[test]
+fn file_completion_honors_fignore_and_force_fignore() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("visible.txt"), b"").unwrap();
+    fs::write(directory.path().join("visible.log"), b"").unwrap();
+    fs::write(directory.path().join("only.txt"), b"").unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("FIGNORE=.txt\r");
+    shell.expect("wbash$");
+    shell.send("printf '<%s>\\n' vis\t\r");
+    shell.expect("<visible.log>");
+    shell.expect("wbash$");
+    shell.send("shopt -u force_fignore\r");
+    shell.expect("wbash$");
+    shell.send("printf '<%s>\\n' only\t\r");
+    shell.expect("<only.txt>");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn line_editor_searches_history_and_edits_with_shortcuts() {
     let directory = tempfile::tempdir().unwrap();
     let history = directory.path().join("history");
