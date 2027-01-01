@@ -103,12 +103,11 @@ pub(crate) fn resolve_job(
         _ => {
             let substring = name.strip_prefix('?');
             let pattern = substring.unwrap_or(name);
-            let folded = pattern.to_lowercase();
             let mut matches = jobs.iter().enumerate().filter(|(_, job)| {
                 !job.internal
                     && (job.status.is_none() || !job.notified)
                     && if substring.is_some() {
-                        job.command.to_lowercase().contains(&folded)
+                        job.command.contains(pattern)
                     } else {
                         job.command.starts_with(pattern)
                     }

@@ -10418,6 +10418,20 @@ cat leader-trap leader-result wait-result child-result
 }
 
 #[test]
+fn job_specification_substrings_are_case_sensitive() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "UpperMarker() { sleep 1; }; UpperMarker &\nkill -0 %?uppermarker 2>/dev/null\nprintf 'lower:%s\\n' \"$?\"\nkill -0 %?UpperMarker\nprintf 'exact:%s\\n' \"$?\"\nwait %1",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"lower:1\nexact:0\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn job_specs_are_shared_by_jobs_kill_and_wait() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

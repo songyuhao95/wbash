@@ -25,6 +25,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批修复作业规格 `%?substring` 错误忽略大小写的问题；新增大小写敏感回归。定向测试、fmt、Clippy、release、完整 Windows 串行测试（entry 534/534、interactive 64/64）、package、verify-package 133/133 和 OpenSSH 验证均通过。wbash.exe SHA-256 为 `b8eca645c364734a3048e17aee14e685b0ba00a07fc2c750de6b82549b74b44b`。
+- 固定 CentOS 三组 `target/centos-job-case-20270101-{execscript,nameref,new-exp}/report.json` 均 passed=true、双端 status=0；各自日志均含 P0-DATA 和 P0-END。长期目标仍未完成，继续第 3 节路线。
+
 - 本批修复交互提示符仅在 PWD 实际匹配 HOME 前缀时缩写；新增 ConPTY 回归。修复 Windows 作业进程退出后的存活判断，避免对仍持有句柄的已退出进程重复终止。
 - 本批定向嵌套作业信号测试、fmt、Clippy、release 和完整 Windows 串行测试通过（interactive 64/64、entry 533/533）；package、verify-package 133/133 和 OpenSSH 端到端验证通过。发布包 wbash.exe SHA-256 为 `22a9d586cf3f15202ec164443f9f111356da43bfbacc3d1f4e5869bb8c2f8318`。
 - 固定 CentOS 三组 `target/centos-home-job-20270101-{execscript,nameref,new-exp}/report.json` 均 passed=true、双端 status=0；各自 centos-serial.log 包含 P0-DATA 和 P0-END。长期目标仍未完成，继续第 3 节路线。
