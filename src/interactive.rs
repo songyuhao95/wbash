@@ -44,13 +44,8 @@ pub(crate) fn prompt_text(state: &ShellState, name: &str, default: &str) -> Stri
                     .map(|value| value.to_string_lossy().into_owned())
                     .unwrap_or_default(),
             ),
-            'h' => expanded.push_str(
-                &state
-                    .variable("COMPUTERNAME")
-                    .or_else(|| state.variable("HOSTNAME"))
-                    .map(|value| value.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            ),
+            'h' => expanded.push_str(&prompt_hostname(state, false)),
+            'H' => expanded.push_str(&prompt_hostname(state, true)),
             'w' => expanded.push_str(&prompt_working_directory(state)),
             'W' => expanded.push_str(&prompt_working_directory_name(state)),
             'j' => expanded.push_str(
@@ -60,6 +55,12 @@ pub(crate) fn prompt_text(state: &ShellState, name: &str, default: &str) -> Stri
                     .filter(|job| !job.internal)
                     .count()
                     .to_string(),
+            ),
+            'V' => expanded.push_str(
+                &state
+                    .variable("BASH_VERSION")
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
             ),
             '$' => expanded.push('$'),
             '\\' => expanded.push('\\'),
@@ -71,6 +72,19 @@ pub(crate) fn prompt_text(state: &ShellState, name: &str, default: &str) -> Stri
         }
     }
     expanded
+}
+
+fn prompt_hostname(state: &ShellState, full: bool) -> String {
+    let hostname = state
+        .variable("COMPUTERNAME")
+        .or_else(|| state.variable("HOSTNAME"))
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if full {
+        hostname
+    } else {
+        hostname.split('.').next().unwrap_or_default().to_owned()
+    }
 }
 
 fn prompt_working_directory(state: &ShellState) -> String {

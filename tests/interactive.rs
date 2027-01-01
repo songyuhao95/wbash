@@ -855,6 +855,17 @@ fn job_count_prompt_escape_tracks_visible_background_jobs() {
 }
 
 #[test]
+fn prompt_escapes_distinguish_short_and_full_host_and_version() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("COMPUTERNAME=prompt-host.example.test PS1='\\h|\\H|\\v|\\V> '\r");
+    shell.expect("prompt-host|prompt-host.example.test|4.4|");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn arithmetic_commands_update_variables_and_keep_the_console_usable() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

@@ -25,6 +25,10 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批区分提示符 `\h`/`\H` 的短主机名和完整主机名，增加 `\V` 完整 Bash 版本（`\v` 保留主次版本）；新增 ConPTY 回归覆盖带域名主机和版本展开。
+- 本批定向测试 `1/1`、fmt、Clippy、release 和完整 Windows 串行测试均通过；interactive `61/61`，entry `533/533`，其余测试组通过，性能基准按约定忽略。首次编译因已退出父进程遗留的项目测试 worker 占用 `wbash.exe` 而失败，清理该孤儿进程后重跑通过。
+- 本批 package、verify-package `133/133` 与 OpenSSH 端到端验收通过；`wbash.exe` SHA-256 为 `2132d6483dacf1e2d57b64a5b3b1b66185747ea8340530b1867f1190741c8ea2`。
+- 本批固定 CentOS 三组分别见 `target/centos-host-version-20270101-execscript/report.json`、`target/centos-host-version-20270101-nameref/report.json`、`target/centos-host-version-20270101-new-exp/report.json`；均 `passed: true`、双端 status 为 `0`，对应 `centos-serial.log` 均包含 P0-DATA 和 P0-END。
 - 本批补齐交互提示符作业计数转义 `\j`：统计当前 Shell 可见的非内部后台作业，随后台作业创建和 `wait` 回收实时更新；新增 `job_count_prompt_escape_tracks_visible_background_jobs` ConPTY 回归。
 - 本批扩展交互提示符动态展开：`\u` 读取 `USERNAME`/`USER`，`\h` 读取 `COMPUTERNAME`/`HOSTNAME`，`\w` 将当前 `PWD` 的 HOME 前缀显示为 `~`，`\W` 显示当前目录 basename；新增 `dynamic_prompt_escapes_follow_shell_identity_and_directory` ConPTY 回归。
 - 本批接入交互 `PS1` 和 `PS2`：Windows ConPTY 主提示符与不完整命令续行提示符现在读取 ShellState 中的变量，默认仍为 `wbash$ ` 与 `> `；统一支持 `\a`、`\e`、`\n`、`\r`、`\t`、`\v`、`\$`、`\\` 以及 `\[...\]` 标记。新增 `ps1_and_ps2_customize_interactive_prompts` 与 `prompt_escapes_are_expanded_in_the_interactive_prompt` 两条 ConPTY 回归。
