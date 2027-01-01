@@ -395,6 +395,31 @@ fn file_completion_honors_fignore_and_force_fignore() {
 }
 
 #[test]
+fn directory_completion_honors_direxpand_and_dirspell() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("inside.txt"), b"").unwrap();
+    fs::create_dir(directory.path().join("documents")).unwrap();
+    fs::write(directory.path().join("documents").join("inside.txt"), b"").unwrap();
+    let home_text = home.to_string_lossy().replace('\\', "/");
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send(&format!("HOME='{home_text}'; shopt -s direxpand\r"));
+    shell.expect("wbash$");
+    shell.send("printf '<%s>\\n' ~/ins\t\r");
+    shell.expect(&format!("<{home_text}/inside.txt>"));
+    shell.expect("wbash$");
+    shell.send("shopt -s dirspell\r");
+    shell.expect("wbash$");
+    shell.send("printf '<%s>\\n' documens/ins\t\r");
+    shell.expect("<documents/inside.txt>");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn line_editor_searches_history_and_edits_with_shortcuts() {
     let directory = tempfile::tempdir().unwrap();
     let history = directory.path().join("history");

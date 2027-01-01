@@ -138,9 +138,20 @@ impl Completion {
             } else {
                 Some(crate::files::windows_path(std::ffi::OsStr::new(directory)))
             };
-            if let Some(directory_path) = expanded
-                && let Ok(entries) = std::fs::read_dir(directory_path)
-            {
+            let (directory, directory_path) = match expanded {
+                Some(directory_path) => {
+                    if directory_path.is_dir() {
+                        (directory.to_owned(), directory_path)
+                    } else if state.shopt_enabled("dirspell") {
+                        correct_directory(directory)
+                            .unwrap_or_else(|| (directory.to_owned(), directory_path))
+                    } else {
+                        (directory.to_owned(), directory_path)
+                    }
+                }
+                None => return (start, Vec::new(), false),
+            };
+            if let Ok(entries) = std::fs::read_dir(directory_path) {
                 let lower = name.to_lowercase();
                 let ignored_suffixes = state
                     .variable("FIGNORE")
@@ -166,7 +177,12 @@ impl Completion {
                         continue;
                     }
                     let is_directory = entry.path().is_dir();
-                    let mut replacement = format!("{directory}{filename}");
+                    let replacement_directory = if state.shopt_enabled("direxpand") {
+                        expand_directory(&directory).unwrap_or_else(|| directory.to_owned())
+                    } else {
+                        directory.to_owned()
+                    };
+                    let mut replacement = format!("{replacement_directory}{filename}");
                     if is_directory {
                         replacement.push('/');
                     }
@@ -193,6 +209,85 @@ impl Completion {
         }
         (start, candidates.into_iter().collect(), false)
     }
+}
+
+fn expand_directory(directory: &str) -> Option<String> {
+    let rest = directory.strip_prefix("~/")?;
+    let home = crate::shell::home_directory()?;
+    let mut expanded = PathBuf::from(home)
+        .join(rest)
+        .to_string_lossy()
+        .replace('\\', "/");
+    if !expanded.ends_with('/') {
+        expanded.push('/');
+    }
+    Some(expanded)
+}
+
+fn correct_directory(directory: &str) -> Option<(String, PathBuf)> {
+    let body = directory.strip_suffix(['/', '\\']).unwrap_or(directory);
+    let separator = body.rfind(['/', '\\']);
+    let (parent, misspelled) =
+        separator.map_or(("", body), |index| (&body[..=index], &body[index + 1..]));
+    if misspelled.is_empty() {
+        return None;
+    }
+    let parent_path = if parent.is_empty() {
+        PathBuf::from(".")
+    } else if let Some(rest) = parent.strip_prefix("~/") {
+        PathBuf::from(crate::shell::home_directory()?).join(rest)
+    } else {
+        crate::files::windows_path(std::ffi::OsStr::new(parent))
+    };
+    let mut best = None;
+    let mut best_distance = usize::MAX;
+    for entry in std::fs::read_dir(parent_path).ok()?.flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let candidate = entry.file_name().to_string_lossy().into_owned();
+        let distance = edit_distance(&misspelled.to_lowercase(), &candidate.to_lowercase());
+        if distance < best_distance {
+            best = Some(candidate);
+            best_distance = distance;
+        } else if distance == best_distance {
+            best = None;
+        }
+    }
+    let candidate = best?;
+    if best_distance > 2 {
+        return None;
+    }
+    let corrected = format!("{parent}{candidate}/");
+    let corrected_path = if parent.is_empty() {
+        PathBuf::from(candidate)
+    } else if let Some(rest) = parent.strip_prefix("~/") {
+        PathBuf::from(crate::shell::home_directory()?)
+            .join(rest)
+            .join(&candidate)
+    } else {
+        let parent_path = crate::files::windows_path(std::ffi::OsStr::new(parent));
+        parent_path.join(candidate)
+    };
+    Some((corrected, corrected_path))
+}
+
+fn edit_distance(left: &str, right: &str) -> usize {
+    let mut previous: Vec<_> = (0..=right.chars().count()).collect();
+    for (left_index, left_character) in left.chars().enumerate() {
+        let mut current = vec![left_index + 1];
+        for (right_index, right_character) in right.chars().enumerate() {
+            current.push(if left_character == right_character {
+                previous[right_index]
+            } else {
+                1 + previous[right_index]
+                    .min(previous[right_index + 1])
+                    .min(current[right_index])
+            });
+        }
+        previous = current;
+    }
+    previous[right.chars().count()]
 }
 
 fn completion_words(line: &str, wordbreaks: &str) -> Vec<String> {
