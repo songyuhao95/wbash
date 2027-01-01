@@ -7959,6 +7959,16 @@ fn execute_prepared(
     }
     let command_name = program.to_str().filter(|name| !name.contains(['/', '\\']));
     let cached = command_name.and_then(|name| session.state.cached_command(name));
+    let cached = if session.state.shopt_enabled("checkhash")
+        && cached.as_ref().is_some_and(|path| !path.is_file())
+    {
+        if let Some(name) = command_name {
+            session.state.forget_cached_command(name);
+        }
+        None
+    } else {
+        cached
+    };
     let executable = if let Some(executable) = cached {
         executable
     } else {

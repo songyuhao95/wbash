@@ -1,3 +1,4 @@
+use std::env;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -2426,6 +2427,34 @@ fn shopt_cdspell_corrects_unique_directory_typos_but_rejects_ambiguity() {
         String::from_utf8_lossy(&result.stderr).contains("cd: chil"),
         "{result:?}"
     );
+}
+
+#[test]
+fn shopt_checkhash_researches_path_after_a_cached_executable_disappears() {
+    let directory = TestDirectory::new();
+    let first = directory.path().join("first");
+    let second = directory.path().join("second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let command = env::var_os("ComSpec").unwrap();
+    fs::copy(&command, first.join("tool.exe")).unwrap();
+    fs::copy(&command, second.join("tool.exe")).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            &format!(
+                "hash -p '{}' tool; cmd.exe /d /c del '{}'; shopt -s checkhash; PATH='{}'; tool /d /c exit 0; printf 'status:%s\\n' \"$?\"",
+                first.join("tool.exe").display(),
+                first.join("tool.exe").display(),
+                second.display(),
+            ),
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "status:0\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
 }
 
 #[test]

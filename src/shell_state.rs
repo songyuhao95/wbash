@@ -2718,6 +2718,12 @@ impl ShellState {
         Some(crate::files::windows_path(OsStr::new(&path)))
     }
 
+    pub(crate) fn forget_cached_command(&mut self, name: &str) {
+        if self.commands.remove(name) {
+            self.refresh_command_array();
+        }
+    }
+
     /// Record the location of an external command found through PATH.
     pub(crate) fn remember_command(&mut self, name: &str, path: &Path) {
         self.commands.insert(
