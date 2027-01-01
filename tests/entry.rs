@@ -890,6 +890,27 @@ fn public_help_describes_startup_without_executing_a_script() {
 }
 
 #[test]
+fn every_published_entry_provides_help() {
+    let directory = TestDirectory::new();
+    for name in include_str!("../src/commands.txt").split_whitespace() {
+        let executable = directory.entry(name);
+        let result = Command::new(executable)
+            .arg("--help")
+            .env_remove("BASH_ENV")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(0), "{name}: {result:?}");
+        assert!(result.stderr.is_empty(), "{name}: {result:?}");
+        let help = String::from_utf8(result.stdout).unwrap();
+        assert!(help.contains(name), "{name}: {help}");
+        assert!(
+            help.contains("Usage:") && help.contains("--help"),
+            "{name}: {help}"
+        );
+    }
+}
+
+#[test]
 fn shell_builtin_help_uses_command_resolution_and_redirects() {
     let directory = TestDirectory::new();
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))

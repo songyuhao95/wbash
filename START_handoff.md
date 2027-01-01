@@ -141,8 +141,12 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-hup-events-20261231-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批完成一次真实 Windows OpenSSH 9.5p1 远程数据验收：可控 Paramiko SSH/SFTP 服务端上的 `ssh` 远程命令返回 0；包含 Unicode 文件名和 NUL 字节的二进制文件通过 `scp` 上传、下载均返回 0；远端和下载文件 SHA-256 均为 `be248008ed447b44f6c2e8ddd41a7beaf98231765e2143327d3a956883ebea66`；同一服务端的 `wbash -c 'ssh ...'` 转发返回 0。此证据覆盖远程命令和 SFTP 数据路径，但不替代 TTY、密钥认证、known_hosts 策略和生产凭据验收。
 - 本批新增动态 fd 回归：显式 `exec {fd}` 的持久化与关闭、`varredir_close` 的自动回收、以及嵌套 `wbash` 的动态描述符继承；三个定向测试均通过。
-- 本批完整 Windows release 串行测试通过，0 失败：653 个集成非忽略测试（含 awk 5/5、entry 512/512、external 7/7、file_management 10/10、interactive 44/44、regex_tools 24/24、search 12/12、storage 5/5、streams 26/26、text 8/8），单元测试 4/4，性能基准按约定忽略。
-- 本批 `cargo fmt --check`、Clippy、release 构建、package 和 `verify-package.py` 均通过；发布入口验证为 133/133，发布包 SHA-256 为 `aa0e95d3d5ac04a5e9d0d850f7e5085d2e9d2c431c2478f41e86a2356c82b42e`。
+- 本批新增发布基线回归 `every_published_entry_provides_help`：真实运行 `src/commands.txt` 中全部 133 个入口的 `--help`，均返回 0、无 stderr 且包含入口名、Usage 和 `--help`。
+- 本批完整 Windows release 串行测试通过，0 失败：654 个集成非忽略测试（含 awk 5/5、entry 513/513、external 7/7、file_management 10/10、interactive 44/44、regex_tools 24/24、search 12/12、storage 5/5、streams 26/26、text 8/8），单元测试 4/4，性能基准按约定忽略。
+- 本批 `cargo fmt --check`、Clippy、release 构建、package 和 `verify-package.py` 均通过；发布入口验证为 133/133，发布包 SHA-256 为 `443cf7db6fba8d6d25a876962a331579ae4b5a373e2d27f5d831e3e5368d2041`。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-help-20270101-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-help-20270101-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-help-20270101-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-final-20270101-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-final-20270101-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-final-20270101-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
