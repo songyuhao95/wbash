@@ -78,7 +78,7 @@ impl Completion {
                     if options.contains("noquote") {
                         candidate
                     } else {
-                        escape(&candidate, quote, directory)
+                        escape_completion(&candidate, quote, directory, state)
                     }
                 })
                 .collect();
@@ -186,7 +186,7 @@ impl Completion {
                     if is_directory {
                         replacement.push('/');
                     }
-                    let escaped = escape(&replacement, quote, is_directory);
+                    let escaped = escape_completion(&replacement, quote, is_directory, state);
                     if !is_directory
                         && ignored_suffixes
                             .iter()
@@ -430,6 +430,20 @@ fn escape(value: &str, quote: Option<char>, directory: bool) -> String {
             }
             result
         }
+    }
+}
+
+fn escape_completion(
+    value: &str,
+    quote: Option<char>,
+    directory: bool,
+    state: &ShellState,
+) -> String {
+    let escaped = escape(value, quote, directory);
+    if quote.is_none() && !state.shopt_enabled("complete_fullquote") {
+        escaped.replace(r"\$", "$")
+    } else {
+        escaped
     }
 }
 

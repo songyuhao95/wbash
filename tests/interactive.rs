@@ -420,6 +420,26 @@ fn directory_completion_honors_direxpand_and_dirspell() {
 }
 
 #[test]
+fn file_completion_honors_complete_fullquote() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("price$tag.txt"), b"").unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("unset tag\r");
+    shell.expect("wbash$");
+    shell.send("printf '<%s>\\n' pri\t\r");
+    shell.expect("<price$tag.txt>");
+    shell.expect("wbash$");
+    shell.send("shopt -u complete_fullquote\r");
+    shell.expect("wbash$");
+    shell.send("printf '<%s>\\n' pri\t\r");
+    shell.expect("<price.txt>");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn line_editor_searches_history_and_edits_with_shortcuts() {
     let directory = tempfile::tempdir().unwrap();
     let history = directory.path().join("history");

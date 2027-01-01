@@ -37,6 +37,14 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-progcomp-20270101-nameref/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-progcomp-20270101-new-exp/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 
+- 本批补齐文件补全的 `complete_fullquote` 开关：默认继续为文件名中的 `$` 等元字符添加反斜杠，`shopt -u complete_fullquote` 时允许 `$` 按 Bash 语义不加反斜杠；新增 `file_completion_honors_complete_fullquote` ConPTY 回归，定向测试通过。
+- 本批完整 Windows release 串行测试无失败：单元测试 5/5、entry 527/527、interactive 51/51、awk 5/5、external 7/7、file_management 10/10、regex_tools 24/24、search 12/12、storage 5/5、streams 26/26、text 8/8；性能测试 1 个通过、1 个按约定忽略，Doc-tests 0/0。
+- 本批 `cargo fmt --check`、Clippy、release 构建、`scripts/package.ps1` 和 `scripts/verify-package.py` 均通过；发布入口验证为 133/133，当前发布包 `wbash.exe` SHA-256 为 `bf3c6785cdfda39b6f75572f896f99a6f4ec82e2e1ff3825df0e7a151971db06`。
+- 本批再次运行 `scripts/verify-openssh.py`：Windows OpenSSH SSH、SCP、公钥、严格 `known_hosts`、PTY、Unicode/NUL 数据和 `wbash` 转发检查全部通过。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-complete-fullquote-20270101-execscript/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-complete-fullquote-20270101-nameref/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-complete-fullquote-20270101-new-exp/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+
 - 本批实现交互目录补全的 `direxpand` 和 `dirspell`：启用 `direxpand` 时 `~/` 目录前缀替换为实际 Windows 目录，启用 `dirspell` 时对最后一级目录进行唯一最近拼写纠正；新增 `directory_completion_honors_direxpand_and_dirspell` ConPTY 回归，定向测试通过。
 - 本批完整 Windows release 串行测试无失败：单元测试 5/5、entry 527/527、interactive 50/50、awk 5/5、external 7/7、file_management 10/10、regex_tools 24/24、search 12/12、storage 5/5、streams 26/26、text 8/8；性能测试 1 个通过、1 个按约定忽略，Doc-tests 0/0。
 - 本批 `cargo fmt --check`、Clippy、release 构建、`scripts/package.ps1` 和 `scripts/verify-package.py` 均通过；发布入口验证为 133/133，当前发布包 `wbash.exe` SHA-256 为 `438020b5902dafb1a8b2905e6f621210e530406c034cc0087b41a77cee3751ec`。
