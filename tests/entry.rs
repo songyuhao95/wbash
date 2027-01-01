@@ -10663,6 +10663,55 @@ cat chld"#,
 }
 
 #[test]
+fn chld_trap_runs_for_each_foreground_child_process() {
+    let binary = env!("CARGO_BIN_EXE_wbash").replace('\\', "/");
+    let directory = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            &format!("trap 'printf chld' CHLD\n'{binary}' -c :\n'{binary}' -c :"),
+        ])
+        .env_remove("BASH_ENV")
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"chldchld");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn chld_trap_runs_after_command_substitution_child_exits() {
+    let directory = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "trap 'printf chld' CHLD\nvalue=$(printf x)\nprintf 'value:%s' \"$value\"",
+        ])
+        .env_remove("BASH_ENV")
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"chldvalue:x");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn ignored_chld_trap_does_not_run_for_foreground_child_processes() {
+    let directory = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "trap '' CHLD\nprintf done"])
+        .env_remove("BASH_ENV")
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"done");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn terminating_a_job_stops_its_descendants_without_stopping_other_jobs() {
     let directory = TestDirectory::new();
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))

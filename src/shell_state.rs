@@ -4922,7 +4922,10 @@ impl ShellState {
     }
 
     pub(crate) fn refresh_background_jobs(&mut self) {
-        let chld_trapped = self.traps.contains_key("CHLD");
+        let chld_trapped = self
+            .traps
+            .get("CHLD")
+            .is_some_and(|action| !action.is_empty());
         let mut completed = 0;
         for job in &mut self.background_jobs {
             if job.internal {
@@ -5250,7 +5253,11 @@ impl ShellState {
                     Ok(Some(status)) => {
                         self.background_jobs[index].status = Some(status);
                         self.background_jobs[index].notified = false;
-                        if self.traps.contains_key("CHLD") {
+                        if self
+                            .traps
+                            .get("CHLD")
+                            .is_some_and(|action| !action.is_empty())
+                        {
                             self.pending_signals.push(17);
                         }
                         continue;

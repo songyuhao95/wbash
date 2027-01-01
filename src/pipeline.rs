@@ -1300,7 +1300,7 @@ pub(crate) fn complete_line(
 }
 
 enum StageResult {
-    Child(Process),
+    Child { process: Process, report_chld: bool },
     Status(i32),
     CompoundStatus(i32),
 }
@@ -1309,7 +1309,7 @@ impl StageResult {
     fn wait(self) -> Option<i32> {
         match self {
             Self::Status(status) | Self::CompoundStatus(status) => Some(status),
-            Self::Child(mut child) => match child.wait() {
+            Self::Child { mut process, .. } => match process.wait() {
                 Ok(status) => status,
                 Err(error) => {
                     eprintln!("wbash: cannot wait for child: {error}");
@@ -1317,6 +1317,21 @@ impl StageResult {
                 }
             },
         }
+    }
+
+    fn wait_with_chld_trap(self, session: &mut Session<'_>) -> Option<i32> {
+        let report_chld = matches!(
+            &self,
+            Self::Child {
+                report_chld: true,
+                ..
+            }
+        );
+        let status = self.wait();
+        if report_chld {
+            session.record_child_completion();
+        }
+        status
     }
 }
 
@@ -3381,6 +3396,20 @@ fn find_exec(program: &str, arguments: &[OsString]) -> bool {
 }
 
 impl<'a> Session<'a> {
+    fn record_child_completion(&mut self) {
+        if self.mode == RunMode::Worker {
+            return;
+        }
+        if self
+            .state
+            .traps
+            .get("CHLD")
+            .is_some_and(|action| !action.is_empty())
+        {
+            self.state.pending_signals.push(17);
+        }
+    }
+
     fn new(status: i32, state: &'a mut ShellState, mode: RunMode, loop_depth: usize) -> Self {
         if mode == RunMode::Interactive {
             state
@@ -4538,6 +4567,7 @@ impl<'a> Session<'a> {
             .iter()
             .position(|job| job.pid == pid)
             .ok_or_else(|| io::Error::other("background process disappeared"))?;
+        let internal = self.state.background_jobs[index].internal;
         let status = loop {
             match self.state.background_jobs[index].try_wait()? {
                 Some(status) => break status,
@@ -4546,6 +4576,9 @@ impl<'a> Session<'a> {
         };
         self.state.completed_jobs.insert(pid, status);
         self.state.background_jobs.remove(index);
+        if internal {
+            self.record_child_completion();
+        }
         Ok(status)
     }
 
@@ -4707,6 +4740,7 @@ impl<'a> Session<'a> {
         let status = child
             .wait()?
             .ok_or_else(|| io::Error::from(io::ErrorKind::Interrupted))?;
+        self.record_child_completion();
         let mut output = loop {
             match capture.recv_timeout(Duration::from_millis(50)) {
                 Ok(result) => break result?,
@@ -5155,7 +5189,7 @@ fn run_pipeline_inner(
             );
         let result = start(stage, streams, false, session);
         let check_failure = !matches!(result, StageResult::CompoundStatus(_));
-        let status = result.wait()?;
+        let status = result.wait_with_chld_trap(session)?;
         if records_status {
             session.state.update_pipeline_status([if test && inverted {
                 i32::from(status == 0)
@@ -5293,7 +5327,7 @@ fn run_pipeline_inner(
     let statuses = results
         .into_iter()
         .chain(last)
-        .map(StageResult::wait)
+        .map(|result| result.wait_with_chld_trap(session))
         .collect::<Option<Vec<_>>>()?;
     let last_status = *statuses.last().unwrap();
     if session.exit_requested || session.return_requested {
@@ -5769,11 +5803,11 @@ fn start(
                             &executable,
                             &operands,
                         )
-                        .wait()
+                        .wait_with_chld_trap(session)
                         .unwrap_or(126)
                     }
                     Err(error) => launch_failed(&mut streams, OsStr::new("subshell"), error, 126)
-                        .wait()
+                        .wait_with_chld_trap(session)
                         .unwrap_or(126),
                 }
             }
@@ -6611,7 +6645,7 @@ fn run_time(
     let mut timing_streams = streams.try_clone().unwrap_or_default();
     let started = std::time::Instant::now();
     let status = execute_prepared(inner, rest, source_prefix, in_pipeline, streams, session)
-        .wait()
+        .wait_with_chld_trap(session)
         .unwrap_or(1);
     let elapsed = started.elapsed().as_secs_f64();
     let status = if negate {
@@ -8039,7 +8073,7 @@ fn execute_prepared(
             }
         }
     };
-    spawn(session, &mut streams, program, &executable, arguments)
+    spawn(session, &mut streams, program, &executable, arguments, true)
 }
 
 fn is_wbash_executable(program: &OsString) -> bool {
@@ -8411,7 +8445,7 @@ fn start_builtin(
     let mut operands = Vec::with_capacity(arguments.len() + 2);
     operands.extend([BUILTIN_FLAG.into(), program.into()]);
     operands.extend_from_slice(arguments);
-    spawn(session, streams, program, &executable, &operands)
+    spawn(session, streams, program, &executable, &operands, false)
 }
 
 fn spawn(
@@ -8420,6 +8454,7 @@ fn spawn(
     program: &OsStr,
     executable: &Path,
     arguments: &[OsString],
+    report_chld: bool,
 ) -> StageResult {
     let stream_handles = [
         streams.input.as_ref(),
@@ -8443,7 +8478,10 @@ fn spawn(
             .and_then(|group| group.spawn(executable, arguments, stream_handles))
     };
     match child {
-        Ok(child) => StageResult::Child(child),
+        Ok(child) => StageResult::Child {
+            process: child,
+            report_chld,
+        },
         Err(error) => launch_failed(streams, program, error, 126),
     }
 }
@@ -8461,7 +8499,10 @@ fn spawn_shell(
         streams.errors.as_ref(),
     ];
     match session.spawn_shell(executable, arguments, standard, Some(streams)) {
-        Ok(child) => StageResult::Child(child),
+        Ok(child) => StageResult::Child {
+            process: child,
+            report_chld: true,
+        },
         Err(error) => launch_failed(streams, program, error, 126),
     }
 }
@@ -8479,7 +8520,10 @@ fn spawn_pipeline_shell(
         streams.errors.as_ref(),
     ];
     match session.spawn_pipeline_shell(executable, arguments, standard, Some(streams)) {
-        Ok(child) => StageResult::Child(child),
+        Ok(child) => StageResult::Child {
+            process: child,
+            report_chld: true,
+        },
         Err(error) => launch_failed(streams, program, error, 126),
     }
 }

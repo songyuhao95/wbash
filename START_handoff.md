@@ -25,6 +25,14 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批修复 `SIGCHLD` 触发边界：真实前台外部程序、子 Shell、管道 Shell 和命令替换子进程完成时各排队一次 `CHLD`；wbash 内部 builtin worker 不伪造父 Shell 子进程事件；Windows 进程替换内部作业仅在真实等待完成时记录；空动作 `trap '' CHLD` 不产生伪事件。新增 5 条 `entry` 回归，覆盖前台子进程、命令替换和忽略 trap。
+- 本批定向 CHLD 测试 5/5 通过；完整 Windows release 串行测试通过：单元测试 5/5、entry 530/530、interactive 55/55、awk 5/5、external 7/7、file_management 10/10、regex_tools 24/24、search 12/12、storage 5/5、streams 26/26、text 8/8；性能测试 1 个通过、1 个按约定忽略，Doc-tests 0/0。
+- 本批 `cargo fmt --check`、Clippy、release 构建、`scripts/package.ps1` 和 `scripts/verify-package.py` 均通过；发布入口验证为 133/133，当前发布包 `wbash.exe` SHA-256 为 `3494328db15c60113a3ac75284664802bb23f6f73659c6b255e90efeb07775de`。
+- 本批 `scripts/verify-openssh.py` 真实通过 Windows OpenSSH 的 SSH、SCP、公钥、严格 `known_hosts`、PTY、Unicode/NUL 数据和 `wbash` 转发检查。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-chld-20270101-execscript/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-chld-20270101-nameref/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-chld-20270101-new-exp/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END。
+
 ### 正式 GNU 状态
 
 - 当前正式通过组：79/79；execscript、nameref、new-exp 的固定矩阵均已取得完整的 P0-END、P0-DATA 和 report.json，并完成 Windows/CentOS 闭环。GNU 官方组已完成，但长期兼容目标仍未完成。
