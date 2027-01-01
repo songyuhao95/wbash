@@ -47,10 +47,9 @@ use windows_sys::Win32::System::Threading::{
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetCurrentProcessId, GetCurrentThread, GetExitCodeProcess, GetProcessTimes, INFINITE,
     InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE, ResetEvent, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    STARTUPINFOW, SetEvent, TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects,
-    WaitForSingleObject,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    ResetEvent, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, SetEvent,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 static INTERRUPT: OnceLock<OwnedHandle> = OnceLock::new();
@@ -982,8 +981,15 @@ impl Group {
             if process_id != pid {
                 continue;
             }
+            if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+                return Ok(true);
+            }
             if unsafe { TerminateProcess(process.as_raw_handle(), exit_code) } == 0 {
-                return Err(io::Error::last_os_error());
+                let error = io::Error::last_os_error();
+                if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+                    return Ok(true);
+                }
+                return Err(error);
             }
             return Ok(true);
         }
@@ -1097,12 +1103,12 @@ pub fn terminate_process(pid: u32, exit_code: u32) -> io::Result<()> {
 }
 
 pub fn process_exists(pid: u32) -> bool {
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     if handle.is_null() {
         return false;
     }
-    drop(unsafe { OwnedHandle::from_raw_handle(handle) });
-    true
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    (unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) }) == WAIT_TIMEOUT
 }
 
 fn duplicate_stream(file: Option<&File>, standard: u32) -> io::Result<OwnedHandle> {

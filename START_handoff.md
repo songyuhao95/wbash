@@ -25,6 +25,10 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批修复交互提示符仅在 PWD 实际匹配 HOME 前缀时缩写；新增 ConPTY 回归。修复 Windows 作业进程退出后的存活判断，避免对仍持有句柄的已退出进程重复终止。
+- 本批定向嵌套作业信号测试、fmt、Clippy、release 和完整 Windows 串行测试通过（interactive 64/64、entry 533/533）；package、verify-package 133/133 和 OpenSSH 端到端验证通过。发布包 wbash.exe SHA-256 为 `22a9d586cf3f15202ec164443f9f111356da43bfbacc3d1f4e5869bb8c2f8318`。
+- 固定 CentOS 三组 `target/centos-home-job-20270101-{execscript,nameref,new-exp}/report.json` 均 passed=true、双端 status=0；各自 centos-serial.log 包含 P0-DATA 和 P0-END。长期目标仍未完成，继续第 3 节路线。
+
 - 本批增加提示符 `\!` 历史编号与 `\#` 交互命令编号；历史清空重置历史编号而不重置命令编号。新增 ConPTY 回归。
 - 本批定向测试 `1/1`、fmt、Clippy、release 和完整 Windows 串行测试通过；interactive `63/63`、entry `533/533`，其余测试组通过，性能基准按约定忽略。
 - 本批 package、verify-package `133/133` 和 OpenSSH 端到端验收通过；`wbash.exe` SHA-256 为 `f2d5435e7f67c354783c5acd9d4a35cdfb5509ba826ff17ed41843bba152dd33`。

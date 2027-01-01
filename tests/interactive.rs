@@ -896,6 +896,21 @@ fn prompt_numbers_follow_command_and_history_state() {
 }
 
 #[test]
+fn working_directory_prompt_only_abbreviates_a_matching_home_prefix() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("HOME=/alpha PWD=/bravo/child PS1='path:\\w> '\r");
+    shell.expect("path:/bravo/child>");
+    shell.send("PWD=/alpha/child\r");
+    shell.expect("path:~/child>");
+    shell.send("PWD=/alphabet/child\r");
+    shell.expect("path:/alphabet/child>");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn arithmetic_commands_update_variables_and_keep_the_console_usable() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

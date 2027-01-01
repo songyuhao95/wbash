@@ -116,7 +116,11 @@ fn prompt_working_directory(state: &ShellState) -> String {
     let Some(rest) = directory.get(home.len()..) else {
         return directory;
     };
-    if rest.starts_with(['\\', '/']) {
+    if directory
+        .get(..home.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&home))
+        && rest.starts_with(['\\', '/'])
+    {
         format!("~{rest}")
     } else {
         directory
