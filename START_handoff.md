@@ -31,13 +31,20 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ### 最近可靠验收证据
 
-- Windows release 全量串行测试：657 个集成非忽略测试通过，0 失败，单元测试 5/5；性能基准按约定忽略。
+- Windows release 全量串行测试：658 个集成非忽略测试通过，0 失败，单元测试 5/5；性能基准按约定忽略。
 - cargo fmt --check：通过。
 - cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings：通过。
 - 最新 Windows x64 release 构建：通过。
 - scripts/package.ps1：通过。
 - scripts/verify-package.py：133/133 发布工具入口通过。
-- 最新发布包 wbash.exe SHA-256：ad4e742e61cd216538100e8b886e9a74d648d500dc72723ecc1ffb4d09fe0dea。
+- 最新发布包 wbash.exe SHA-256：e014d53e82cbe15569fcfb27a4c6c27a7c69ea15a9b8006acc4541f41d496006。
+- 本批修复 `trap -p` 的动作序列化：使用可复用的 Shell 引号输出含单引号、控制字符或其他特殊字符的 trap 动作；新增 `trap_print_reuses_actions_containing_single_quotes` 回归。
+- 本批完整 Windows release 串行测试通过，0 失败：658 个集成非忽略测试、单元测试 5/5，性能基准按约定忽略；`cargo fmt --check`、Clippy、release 构建均通过。
+- 本批 package 和 `verify-package.py` 均通过，发布入口验证为 133/133，发布包 SHA-256 为 `e014d53e82cbe15569fcfb27a4c6c27a7c69ea15a9b8006acc4541f41d496006`。
+- 本批再次运行 `scripts/verify-openssh.py`：Windows OpenSSH 9.5p1 的 `ssh`、`scp`、公钥、严格 `known_hosts`、PTY、Unicode/NUL 二进制数据、错误凭据和 `wbash` 转发检查全部通过。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-20270101-trap-quote-upstream-run-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-20270101-trap-quote-upstream-run-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-20270101-trap-quote-upstream-run-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批按 Bash 4.4 `trap` 语义恢复单独 `trap SIGNAL_SPEC` 的默认处理：非 POSIX 模式下 `trap INT`、`trap EXIT`、`trap ERR`、`trap DEBUG` 和 `trap RETURN` 清除对应现有 trap；POSIX 模式仍要求显式 `-`；新增 `trap_single_signal_spec_reverts_the_existing_trap` 回归。
 - 本批完整 Windows release 串行测试通过，0 失败：657 个集成非忽略测试、单元测试 5/5，性能基准按约定忽略；`cargo fmt --check`、Clippy、release 构建均通过。
 - 本批 package 和 `verify-package.py` 均通过，发布入口验证为 133/133，发布包 SHA-256 为 `ad4e742e61cd216538100e8b886e9a74d648d500dc72723ecc1ffb4d09fe0dea`。

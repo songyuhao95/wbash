@@ -4220,7 +4220,12 @@ impl ShellState {
                 {
                     continue;
                 }
-                let _ = writeln!(output, "trap -- '{action}' {}", trap_signal_display(signal));
+                let _ = writeln!(
+                    output,
+                    "trap -- {} {}",
+                    crate::shell::quote_reusable(action),
+                    trap_signal_display(signal)
+                );
             }
             return 0;
         }

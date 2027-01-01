@@ -1167,6 +1167,17 @@ fn trap_print_accepts_numeric_exit_signal_filters() {
 }
 
 #[test]
+fn trap_print_reuses_actions_containing_single_quotes() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", "trap \"printf 'quoted'\" INT; trap -p INT"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"trap -- 'printf '\\''quoted'\\''' SIGINT\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn trap_accepts_combined_options_and_option_terminator() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
