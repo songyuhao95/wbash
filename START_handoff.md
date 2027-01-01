@@ -29,6 +29,14 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 - 当前正式通过组：79/79；execscript、nameref、new-exp 的固定矩阵均已取得完整的 P0-END、P0-DATA 和 report.json，并完成 Windows/CentOS 闭环。GNU 官方组已完成，但长期兼容目标仍未完成。
 
+- 本批新增 `localvar_inherit` shell option：函数中的新 `local` binding 继承外层同名变量的值和非-nameref 属性，默认保持关闭；新增 `localvar_inherit_copies_values_and_attributes` 回归，未将 nameref 继承语义扩大为已完成。
+- 本批完整 Windows release 串行测试通过，0 失败：658 个集成非忽略测试、单元测试 5/5；entry 521/521、interactive 44/44，性能基准按约定 1 个通过、1 个忽略。
+- 本批 `cargo fmt --check`、Clippy、最新 release 构建均通过；`scripts/package.ps1` 和 `scripts/verify-package.py` 通过，发布入口验证为 133/133，当前发布包 `wbash.exe` SHA-256 为 `508de60c227e8e3ec66319fff146b285130bed3926ed7c1d87960b969cc805cc`。
+- 本批再次运行 `scripts/verify-openssh.py`：Windows OpenSSH SSH、SCP、公钥、严格 `known_hosts`、PTY、Unicode/NUL 数据和 `wbash` 转发检查全部通过。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-20270101-localvar-inherit-execscript/report.json` 中 CentOS/Windows status 均为 0、`passed: true`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-20270101-localvar-inherit-nameref/report.json` 中 CentOS/Windows status 均为 0、`passed: true`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-20270101-localvar-inherit-new-exp/report.json` 中 CentOS/Windows status 均为 0、`passed: true`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+
 ### 最近可靠验收证据
 
 - Windows release 全量串行测试：658 个集成非忽略测试通过，0 失败，单元测试 5/5；性能基准按约定忽略。

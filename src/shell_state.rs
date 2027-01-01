@@ -180,6 +180,7 @@ const SHOPT_OPTIONS: &[(&str, bool)] = &[
     ("interactive_comments", false),
     ("lastpipe", false),
     ("lithist", false),
+    ("localvar_inherit", false),
     ("login_shell", false),
     ("mailwarn", false),
     ("no_empty_cmd_completion", false),
@@ -1540,6 +1541,10 @@ impl ShellState {
     ) -> Result<(), ReadonlyVariable> {
         if scope != VariableScope::GLOBAL && self.binding_at(scope, name).is_none() {
             self.check_writable_at(VariableScope::GLOBAL, name)?;
+            let inherited_binding = self
+                .shopt_enabled("localvar_inherit")
+                .then(|| self.binding(name).cloned())
+                .flatten();
             let inherited_value = self
                 .temporary_assignments
                 .contains_key(name)
@@ -1551,6 +1556,10 @@ impl ShellState {
             let binding = self.binding_mut_at(scope, name);
             binding.exported = exported;
             binding.scalar = inherited_value;
+            if let Some(mut inherited_binding) = inherited_binding {
+                inherited_binding.nameref = None;
+                *binding = inherited_binding;
+            }
         }
         self.binding_mut_at(scope, name).declared = true;
         if scope == VariableScope::GLOBAL {

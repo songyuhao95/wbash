@@ -8082,6 +8082,23 @@ fn local_unset_variable_shadows_exported_global() {
 }
 
 #[test]
+fn localvar_inherit_copies_values_and_attributes() {
+    let output = Command::new(WBASH)
+        .args([
+            "-c",
+            r#"value=outer; declare -i number=7; probe() { local value number; printf 'values:<%s>:<%s>\n' "$value" "$number"; declare -p value number; }; shopt -s localvar_inherit; probe"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"values:<outer>:<7>\ndeclare -- value=\"outer\"\ndeclare -i number=\"7\"\n"
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn indexed_array_brace_expansion_precedes_parameters_and_arithmetic() {
     let directory = TestDirectory::new();
     fs::write(directory.path().join("1=taila"), b"glob decoy\n").unwrap();
