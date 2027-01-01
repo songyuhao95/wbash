@@ -6254,6 +6254,8 @@ fn start_prepared(
         session.flush_nameref_diagnostics(&mut streams);
         return StageResult::Status(empty_status);
     };
+    let last_argument = words.last().unwrap_or(program);
+    session.state.set_last_argument(last_argument);
     if !program
         .to_str()
         .is_some_and(|name| session.state.functions.contains_key(name))

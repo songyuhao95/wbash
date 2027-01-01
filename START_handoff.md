@@ -37,7 +37,14 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 最新 Windows x64 release 构建：通过。
 - scripts/package.ps1：通过。
 - scripts/verify-package.py：133/133 发布工具入口通过。
-- 最新发布包 wbash.exe SHA-256：e014d53e82cbe15569fcfb27a4c6c27a7c69ea15a9b8006acc4541f41d496006。
+- 最新发布包 wbash.exe SHA-256：744fd31a1387b9e2736c78372fa928e2c209c5a6e1acaf203fd41783297ddb52。
+- 本批补齐 Bash 特殊参数 `$_` 的命令边界更新：命令展开读取上一条命令的最后参数，命令执行前保存当前展开后的最后参数；覆盖普通命令、函数调用、外部命令、无参数命令和赋值-only 命令的回归语义。
+- 本批完整 Windows release 串行测试通过，0 失败：658 个集成非忽略测试、单元测试 5/5，性能基准按约定忽略；新增 `underscore_special_parameter_tracks_the_previous_command_argument` 回归通过；`cargo fmt --check`、Clippy、release 构建均通过。
+- 本批 package 和 `verify-package.py` 均通过，发布入口验证为 133/133，发布包 wbash.exe SHA-256 为 `744fd31a1387b9e2736c78372fa928e2c209c5a6e1acaf203fd41783297ddb52`。
+- 本批再次运行 `scripts/verify-openssh.py`：Windows OpenSSH 9.5p1 的 SSH、SCP、公钥、严格 `known_hosts`、PTY、Unicode/NUL 二进制数据、错误凭据和 `wbash` 转发检查全部通过。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-20270101-underscore-upstream-run-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-20270101-underscore-upstream-run-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-20270101-underscore-upstream-run-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批修复 `trap -p` 的动作序列化：使用可复用的 Shell 引号输出含单引号、控制字符或其他特殊字符的 trap 动作；新增 `trap_print_reuses_actions_containing_single_quotes` 回归。
 - 本批完整 Windows release 串行测试通过，0 失败：658 个集成非忽略测试、单元测试 5/5，性能基准按约定忽略；`cargo fmt --check`、Clippy、release 构建均通过。
 - 本批 package 和 `verify-package.py` 均通过，发布入口验证为 133/133，发布包 SHA-256 为 `e014d53e82cbe15569fcfb27a4c6c27a7c69ea15a9b8006acc4541f41d496006`。

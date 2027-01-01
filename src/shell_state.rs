@@ -2356,6 +2356,12 @@ impl ShellState {
         self.update_variable(name, value, false)
     }
 
+    pub(crate) fn set_last_argument(&mut self, value: &OsStr) {
+        let value = shell_text::from_native(value);
+        let value = value.to_string_lossy();
+        let _ = self.assign("_", &value);
+    }
+
     pub(crate) fn assign_for_variable(&mut self, name: &str, value: &str) -> io::Result<()> {
         let scope = self.variable_scope(name);
         if self

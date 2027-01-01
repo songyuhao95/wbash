@@ -1456,6 +1456,27 @@ fn public_noninteractive_shell_loads_bash_env_before_the_command() {
 }
 
 #[test]
+fn underscore_special_parameter_tracks_the_previous_command_argument() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            r#"printf '%s\n' first second
+printf 'before:<%s>\n' "$_"
+show_last() { printf 'function:<%s>\n' "$_"; }
+show_last function-argument
+printf 'after:<%s>\n' "$_""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"first\nsecond\nbefore:<second>\nfunction:<function-argument>\nafter:<function-argument>\n"
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn public_shell_pid_expansion_keeps_the_invoking_pid_in_workers() {
     let directory = TestDirectory::new();
     fs::write(
