@@ -22,9 +22,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_TYPE_UNKNOWN, GetFileType, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND,
 };
 use windows_sys::Win32::System::Console::{
-    CTRL_BREAK_EVENT, CTRL_C_EVENT, GetConsoleCP, GetNumberOfConsoleInputEvents, GetStdHandle,
-    INPUT_RECORD, KEY_EVENT, LEFT_CTRL_PRESSED, RIGHT_CTRL_PRESSED, ReadConsoleInputW,
-    STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
+    CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
+    GetConsoleCP, GetNumberOfConsoleInputEvents, GetStdHandle, INPUT_RECORD, KEY_EVENT,
+    LEFT_CTRL_PRESSED, RIGHT_CTRL_PRESSED, ReadConsoleInputW, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -574,19 +575,25 @@ pub fn ignore_console_interrupts() {
     IGNORE_CONSOLE_INTERRUPTS.store(true, Ordering::Release);
 }
 
+fn console_signal_for_event(event: u32) -> Option<i32> {
+    match event {
+        CTRL_C_EVENT => Some(2),
+        CTRL_BREAK_EVENT => Some(3),
+        CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT => Some(1),
+        _ => None,
+    }
+}
+
 unsafe extern "system" fn on_control_event(event: u32) -> i32 {
     if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT)
         && IGNORE_CONSOLE_INTERRUPTS.load(Ordering::Acquire)
     {
         return 1;
     }
-    if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT)
+    if let Some(signal) = console_signal_for_event(event)
         && let Some(interrupt) = INTERRUPT.get()
     {
-        CONSOLE_SIGNAL.store(
-            if event == CTRL_BREAK_EVENT { 3 } else { 2 },
-            Ordering::Release,
-        );
+        CONSOLE_SIGNAL.store(signal as u64, Ordering::Release);
         unsafe { SetEvent(interrupt.as_raw_handle()) };
         return 1;
     }
@@ -1256,4 +1263,20 @@ fn command_line(executable: &OsStr, arguments: &[OsString]) -> io::Result<Vec<u1
     }
     command.push(0);
     Ok(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, console_signal_for_event};
+    use windows_sys::Win32::System::Console::{CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT};
+
+    #[test]
+    fn maps_windows_console_events_to_bash_signals() {
+        assert_eq!(console_signal_for_event(CTRL_C_EVENT), Some(2));
+        assert_eq!(console_signal_for_event(CTRL_BREAK_EVENT), Some(3));
+        assert_eq!(console_signal_for_event(CTRL_CLOSE_EVENT), Some(1));
+        assert_eq!(console_signal_for_event(CTRL_LOGOFF_EVENT), Some(1));
+        assert_eq!(console_signal_for_event(CTRL_SHUTDOWN_EVENT), Some(1));
+        assert_eq!(console_signal_for_event(99), None);
+    }
 }

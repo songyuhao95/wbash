@@ -31,13 +31,13 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ### 最近可靠验收证据
 
-- Windows release 全量串行测试：650 个集成非忽略测试通过，0 失败，单元测试 3/3；性能基准按约定忽略。
+- Windows release 全量串行测试：650 个集成非忽略测试通过，0 失败，单元测试 4/4；性能基准按约定忽略。
 - cargo fmt --check：通过。
 - cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings：通过。
 - 最新 Windows x64 release 构建：通过。
 - scripts/package.ps1：通过。
 - scripts/verify-package.py：133/133 发布工具入口通过。
-- 最新发布包 wbash.exe SHA-256：0b29fd4f64593a64d3902f446207a373e3e0e89a6a8879ae6fb06153a0a21dc0。
+- 最新发布包 wbash.exe SHA-256：aa0e95d3d5ac04a5e9d0d850f7e5085d2e9d2c431c2478f41e86a2356c82b42e。
 - 本批修复 Windows 交互行编辑器对异步 trapped signal 的唤醒：等待控制台输入时轮询待处理信号，返回空输入单元让主循环按正常 trap 生命周期处理；新增 `asynchronous_traps_wake_the_line_editor` 回归。
 - 本批为普通异步后台作业增加退出监视器：当 `SIGCHLD` trap 已订阅且作业在交互提示符空闲期间完成时，唤醒行编辑器并交给既有作业刷新逻辑生成逐作业 trap；新增 `asynchronous_sigchld_wakes_the_line_editor` 回归，未改变进程替换和 coprocess 的内部作业过滤。
 - 本批新增 `help`、`times`、`suspend` 内建分派、帮助主题和回归覆盖；Windows `suspend` 对当前 Shell 明确报告不支持，不伪造暂停成功。
@@ -133,6 +133,12 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-ctrl-break-trap-20261231-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-ctrl-break-trap-20261231-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-ctrl-break-trap-20261231-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批扩展 Windows 控制台事件映射：`CTRL_CLOSE_EVENT`、`CTRL_LOGOFF_EVENT` 和 `CTRL_SHUTDOWN_EVENT` 统一映射为 Bash `SIGHUP`，并保留 Ctrl-C=`SIGINT`、Ctrl-Break=`SIGQUIT`；新增 `maps_windows_console_events_to_bash_signals` 单元回归。
+- 本批完整 Windows release 串行测试通过，0 失败：650 个集成非忽略测试（含 awk 5/5、entry 509/509、external 7/7、file_management 10/10、interactive 44/44、regex_tools 24/24、search 12/12、storage 5/5、streams 26/26、text 8/8），单元测试 4/4，性能基准按约定忽略。
+- 本批 `cargo fmt --check`、Clippy、release 构建、package 和 `verify-package.py` 均通过；发布入口验证为 133/133，发布包 SHA-256 为 `aa0e95d3d5ac04a5e9d0d850f7e5085d2e9d2c431c2478f41e86a2356c82b42e`。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-hup-events-20261231-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-hup-events-20261231-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-hup-events-20261231-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 最近的 RETURN 聚焦差分：2/2 通过；定向 Rust RETURN 回归：10/10 通过。
 - 最近完整扩展 CentOS 矩阵曾以 WBASH_GUEST_TIMEOUT=600 完成 915/915；扩展超时不替代固定矩阵，也不改变正式 GNU 状态。
 - 先前固定 WBASH_GUEST_TIMEOUT=180 矩阵超时的记录已由 `nameref`、`new-exp` 和 `execscript` 的新固定矩阵证据取代；旧输出仍不作为通过依据。
