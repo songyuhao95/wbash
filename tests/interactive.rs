@@ -298,6 +298,20 @@ fn line_editor_runs_completion_functions_with_context_and_options() {
 }
 
 #[test]
+fn line_editor_uses_custom_completion_wordbreaks() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("COMP_WORDBREAKS=' ;'; tool() { printf 'arg:<%s>\\n' \"$1\"; }; suggest() { COMPREPLY=(right); compopt -o nospace; }; complete -F suggest tool\r");
+    shell.expect("wbash$");
+    shell.send("tool left:r\t\r");
+    shell.expect("arg:<right>");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn line_editor_searches_history_and_edits_with_shortcuts() {
     let directory = tempfile::tempdir().unwrap();
     let history = directory.path().join("history");

@@ -1133,7 +1133,7 @@ fn completion_matches(
         .state
         .variable("COMP_WORDBREAKS")
         .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| " \t\n\"'><=;|&(:".to_owned());
+        .unwrap_or_else(|| crate::completion::DEFAULT_COMP_WORDBREAKS.to_owned());
     let previous_options = session
         .state
         .active_completion
@@ -7825,6 +7825,17 @@ fn execute_prepared(
         operands.extend([SESSION_BUILTIN_FLAG.into(), program.clone(), snapshot]);
         operands.extend_from_slice(arguments);
         return spawn_shell(session, &mut streams, program, &executable, &operands);
+    }
+    if !in_pipeline
+        && arguments.is_empty()
+        && session.state.shopt_enabled("autocd")
+        && crate::files::windows_path(shell_text::to_native(program).as_ref()).is_dir()
+    {
+        return StageResult::Status(streams.session_builtin(
+            "cd",
+            std::slice::from_ref(program),
+            session,
+        ));
     }
     let program = shell_text::to_native(program);
     let native_arguments: Vec<_> = arguments

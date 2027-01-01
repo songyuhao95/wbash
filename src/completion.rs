@@ -9,6 +9,7 @@ use crate::shell_state::ShellState;
 
 const DEFAULT: &str = "\0default";
 const EMPTY: &str = "\0empty";
+pub(crate) const DEFAULT_COMP_WORDBREAKS: &str = " \t\n\"'><=;|&(:";
 const ACTIONS: &[(&str, char)] = &[
     ("alias", 'a'),
     ("builtin", 'b'),

@@ -234,6 +234,13 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 最近的 RETURN 聚焦差分：2/2 通过；定向 Rust RETURN 回归：10/10 通过。
 - 最近完整扩展 CentOS 矩阵曾以 WBASH_GUEST_TIMEOUT=600 完成 915/915；扩展超时不替代固定矩阵，也不改变正式 GNU 状态。
 - 先前固定 WBASH_GUEST_TIMEOUT=180 矩阵超时的记录已由 `nameref`、`new-exp` 和 `execscript` 的新固定矩阵证据取代；旧输出仍不作为通过依据。
+- 本批实现 `shopt -s autocd` 的目录命令自动切换，以及 `shopt -s cdable_vars` 的变量目录解析；新增 `entry` 回归覆盖 `PWD`/`OLDPWD` 状态，定向测试通过。
+- 本批完成 `COMP_WORDBREAKS` 的共享默认值和交互补全分隔符语义；完整 Windows release 串行测试通过，0 失败：654 个集成非忽略测试、单元测试 5/5，性能基准按约定忽略。
+- 本批 `cargo fmt --check`、Clippy 和 release 构建均通过；package 与 `verify-package.py` 通过，发布入口验证为 133/133，发布包 SHA-256 为 `d40b5e563785d4b30295c06a86a49d81b013fedd637ea2f5ecdc63f968395700`。
+- 本批再次运行 `scripts/verify-openssh.py`：Windows OpenSSH 的 ssh/scp、公钥、严格 `known_hosts`、PTY、Unicode/NUL 二进制数据、错误凭据和 `wbash` 转发检查全部通过。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-options-20270101-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-options-20270101-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-options-20270101-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 
 ### 当前实现亮点
 

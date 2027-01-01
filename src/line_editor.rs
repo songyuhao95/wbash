@@ -34,7 +34,11 @@ impl Completion {
         cursor: usize,
         state: &mut ShellState,
     ) -> (usize, Vec<String>, bool) {
-        let (start, command) = word_start(&line[..cursor]);
+        let wordbreaks = state
+            .variable("COMP_WORDBREAKS")
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| crate::completion::DEFAULT_COMP_WORDBREAKS.to_owned());
+        let (start, command) = word_start(&line[..cursor], &wordbreaks);
         let raw = &line[start..cursor];
         if let Some(prefix) = raw.strip_prefix('$') {
             let (prefix, braces) = prefix
@@ -57,7 +61,7 @@ impl Completion {
             return (start, candidates, false);
         }
         let (quote, prefix) = unquote(raw);
-        let words = completion_words(&line[..cursor]);
+        let words = completion_words(&line[..cursor], &wordbreaks);
         if let Some((matches, options)) =
             crate::pipeline::complete_line(state, line, cursor, &words)
             && (!matches.is_empty()
@@ -154,7 +158,7 @@ impl Completion {
     }
 }
 
-fn completion_words(line: &str) -> Vec<String> {
+fn completion_words(line: &str, wordbreaks: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut start = None;
     let mut quote = None;
@@ -172,12 +176,12 @@ fn completion_words(line: &str) -> Vec<String> {
         } else if matches!(character, '\'' | '"') {
             start.get_or_insert(index);
             quote = Some(character);
-        } else if matches!(character, ';' | '|' | '&' | '\n') {
-            words.clear();
-            start = None;
-        } else if character.is_whitespace() {
+        } else if wordbreaks.contains(character) {
             if let Some(begin) = start.take() {
                 words.push(unquote(&line[begin..index]).1);
+            }
+            if matches!(character, ';' | '|' | '&' | '\n') {
+                words.clear();
             }
         } else {
             start.get_or_insert(index);
@@ -187,7 +191,7 @@ fn completion_words(line: &str) -> Vec<String> {
     words
 }
 
-fn word_start(line: &str) -> (usize, bool) {
+fn word_start(line: &str, wordbreaks: &str) -> (usize, bool) {
     let mut start = 0;
     let mut command = true;
     let mut in_word = false;
@@ -212,16 +216,15 @@ fn word_start(line: &str) -> (usize, bool) {
                 in_word = true;
             }
             quote = Some(character);
-        } else if matches!(character, ';' | '|' | '&' | '\n') {
-            command = true;
-            in_word = false;
-            start = index + character.len_utf8();
-        } else if character.is_whitespace() {
+        } else if wordbreaks.contains(character) {
             if in_word {
                 command = false;
             }
             in_word = false;
             start = index + character.len_utf8();
+            if matches!(character, ';' | '|' | '&' | '\n') {
+                command = true;
+            }
         } else if !in_word {
             start = index;
             in_word = true;

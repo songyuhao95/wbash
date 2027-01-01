@@ -305,6 +305,19 @@ fn cd_in_session_named(
             }
         }
     }
+    if !target.is_dir()
+        && state.shopt_enabled("cdable_vars")
+        && let Some(name) = path
+            .to_str()
+            .filter(|name| crate::shell::valid_variable_name(name))
+        && let Some(value) = state.variable(name)
+    {
+        let value = crate::shell_text::to_native(&value).into_owned();
+        let variable_target = windows_path(&value);
+        if variable_target.is_dir() {
+            target = variable_target;
+        }
+    }
     if !path.is_empty()
         && let Err(error) = env::set_current_dir(&target)
     {
