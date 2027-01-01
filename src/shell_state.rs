@@ -4237,7 +4237,19 @@ impl ShellState {
         };
         if signals.is_empty() {
             if arguments.len() == 1 {
-                return 0;
+                let signal = action.to_string_lossy();
+                let valid = matches!(
+                    signal.to_ascii_uppercase().as_str(),
+                    "EXIT" | "ERR" | "DEBUG" | "RETURN"
+                ) || signal_spec(&signal).is_some();
+                if !self.posix && valid {
+                    return self.trap(
+                        &[OsString::from("-"), action.clone()],
+                        output,
+                        errors,
+                        location,
+                    );
+                }
             }
             let _ = writeln!(errors, "trap: usage: trap [-lp] [[arg] signal_spec ...]");
             return 2;

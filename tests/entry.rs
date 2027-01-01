@@ -1186,6 +1186,20 @@ fn trap_accepts_combined_options_and_option_terminator() {
 }
 
 #[test]
+fn trap_single_signal_spec_reverts_the_existing_trap() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "trap 'echo caught' INT; trap INT; trap -p INT; trap 'echo exit' 0; trap 0; trap -p EXIT",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stdout.is_empty(), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn xtrace_reports_expanded_words_and_nested_commands_to_stderr() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .env_remove("PS4")
