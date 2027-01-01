@@ -25,6 +25,10 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批用内建命令权威清单验证帮助覆盖，修复 `builtin` 对工具及禁用内建的 `--help` 错误分派，新增回归。
+- 本批 fmt、Clippy、release、完整 Windows 串行测试（entry 542/542、interactive 66/66）、package、133/133、OpenSSH 均通过。发布 `wbash.exe` SHA-256 为 `595d93832d4427b7e865ae120a46186520c49b2b947f217524b94b04786d229a`。
+- 当前固定差分矩阵 `target/centos-help-audit-20270102-{0,16,32,48,64}` 的 79 组双端退出 0，报告及 P0-DATA/P0-END 完整；平台适配不等同于原始官方断言全部通过，正式基线仍为 76/79。
+
 - 本批为交互式直接前台命令接入 Windows 作业控制，支持 Ctrl+Z 停止和 `fg` 恢复；内部工具进程保留原有控制台输入，避免与分页器争抢输入。新增 ConPTY 回归。
 - 本批 fmt、Clippy、release、完整 Windows 串行测试（entry 541/541、interactive 66/66）、package、133/133 和 OpenSSH 均通过。发布 `wbash.exe` SHA-256 为 `0f69fa3f6c300a063b9871800ba578c8926ebaae3ee50bda4697608bd40ca5fc`。
 - 本批固定 CentOS 报告位于 `target/centos-foreground-20270102-{0,16,32,48,64}`；`trap` 首轮参考端因管道调度差异退出 1，独立重跑 `target/centos-foreground-20270102-79` 双端退出 0。其余组双端退出 0，各报告及串口 P0-DATA/P0-END 已核验。正式状态按原验收口径登记，长期目标仍未完成。
@@ -146,7 +150,7 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ### 正式 GNU 状态
 
-- 当前正式通过组：79/79；execscript、nameref、new-exp 的固定矩阵均已取得完整的 P0-END、P0-DATA 和 report.json，并完成 Windows/CentOS 闭环。GNU 官方组已完成，但长期兼容目标仍未完成。
+- 按用户指定的正式基线登记 76/79；execscript、nameref、new-exp 的固定差分矩阵虽有通过记录，但包含平台夹具适配，不能仅凭差分报告将其登记为正式通过。须复核原始官方断言及适配范围。长期目标未完成。
 
 - 本批实现交互 `shopt -s histverify`：历史展开结果回填到 ConPTY 编辑缓冲区，等待用户确认或修改；实现 `shopt -s histreedit`：历史展开失败时保留原输入并回到编辑器；新增两条 ConPTY 回归，并将双 Shell 默认覆盖历史的退出顺序固定化以消除测试竞态。
 - 本批完整 Windows release 串行测试无失败：单元测试 5/5、entry 527/527、interactive 55/55、awk 5/5、external 7/7、file_management 10/10、regex_tools 24/24、search 12/12、storage 5/5、streams 26/26、text 8/8；性能测试 1 个通过、1 个按约定忽略，Doc-tests 0/0。
@@ -567,7 +571,7 @@ git ls-remote --heads origin
 
 ### 基线
 
-- 正式 GNU Bash 状态从实际证据重新确认；当前登记值为 79/79，无剩余官方测试组。
+- 正式 GNU Bash 状态从实际证据重新确认；基线为 76/79，剩余 execscript、nameref、new-exp。
 - src/commands.txt 的 133 个发布工具入口是不可退化的发布基线。
 - 不依赖旧提交哈希、旧测试目录或对话记忆；以 Git 命令、本文档和新生成的验收证据为准。
 

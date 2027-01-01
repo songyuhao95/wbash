@@ -1107,7 +1107,7 @@ pub fn has_session_builtin(program: &str) -> bool {
     )
 }
 
-const ENABLE_BUILTINS: &[&str] = &[
+pub(crate) const ENABLE_BUILTINS: &[&str] = &[
     ".",
     ":",
     "alias",

@@ -6415,7 +6415,7 @@ fn start_prepared(
     if !program
         .to_str()
         .is_some_and(|name| session.state.functions.contains_key(name))
-        && let Some(result) = shell_help(program, arguments, &mut streams)
+        && let Some(result) = shell_help(program, arguments, &mut streams, session.state)
     {
         return result;
     }
@@ -7347,7 +7347,7 @@ fn execute_prepared(
     if !program
         .to_str()
         .is_some_and(|name| session.state.functions.contains_key(name))
-        && let Some(result) = shell_help(program, arguments, &mut streams)
+        && let Some(result) = shell_help(program, arguments, &mut streams, session.state)
     {
         return result;
     }
@@ -7358,9 +7358,6 @@ fn execute_prepared(
         let Some((name, rest)) = arguments.split_first() else {
             return StageResult::Status(0);
         };
-        if let Some(result) = shell_help(name, rest, &mut streams) {
-            return result;
-        }
         let name_text = name.to_string_lossy();
         if !crate::type_builtin::is_builtin(&name_text)
             || !session.state.builtin_enabled(&name_text)
@@ -7370,6 +7367,9 @@ fn execute_prepared(
                 &format!("builtin: {name_text}: not a shell builtin"),
             );
             return StageResult::Status(1);
+        }
+        if let Some(result) = shell_help(name, rest, &mut streams, session.state) {
+            return result;
         }
         return execute_prepared(name, rest, source_prefix, in_pipeline, streams, session);
     }
@@ -8208,9 +8208,13 @@ fn shell_help(
     program: &OsStr,
     arguments: &[OsString],
     streams: &mut Streams,
+    state: &ShellState,
 ) -> Option<StageResult> {
     let name = program.to_str()?;
-    if arguments != ["--help"] || !crate::shell_help::contains(name) {
+    if arguments != ["--help"]
+        || !crate::shell_help::contains(name)
+        || (crate::type_builtin::is_builtin(name) && !state.builtin_enabled(name))
+    {
         return None;
     }
     let result = match streams.output.as_mut() {

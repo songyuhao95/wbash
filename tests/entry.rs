@@ -950,6 +950,23 @@ fn every_published_entry_provides_help() {
 }
 
 #[test]
+fn builtin_help_rejects_utilities_and_disabled_builtins() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "builtin cat --help; printf 'utility:%s\\n' \"$?\"; enable -n read; builtin read --help; printf 'disabled:%s\\n' \"$?\"; PATH= read --help; printf 'direct:%s\\n' \"$?\"",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"utility:1\ndisabled:1\ndirect:127\n");
+    let errors = String::from_utf8(result.stderr).unwrap();
+    assert!(errors.contains("cat: not a shell builtin"), "{errors}");
+    assert!(errors.contains("read: not a shell builtin"), "{errors}");
+}
+
+#[test]
 fn shell_builtin_help_uses_command_resolution_and_redirects() {
     let directory = TestDirectory::new();
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
