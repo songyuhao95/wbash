@@ -150,14 +150,20 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-final-20270101-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-final-20270101-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-final-20270101-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，CentOS/Windows status 均为 0。
-- 本批新增 `scripts/verify-openssh.py`：在 Windows OpenSSH 9.5p1 上对本机一次性 Paramiko 服务端真实验证公钥认证、严格 `known_hosts`、`ssh -tt` PTY 请求、错误密钥和错误主机密钥失败，以及 `wbash -c` 的 `ssh` 转发；脚本通过 `icacls` 收紧临时私钥 ACL，并在退出时删除凭据和临时目录。
-- SSH/SCP 验收缺口已由远程 Unicode/NUL 二进制 `scp` 数据证据与上述安全/TTY/转发脚本共同覆盖；不使用生产凭据，不把本地 `scp` 成功冒充远程验收。
+- 本批新增并扩展 `scripts/verify-openssh.py`：在 Windows OpenSSH 9.5p1 上对本机一次性 Paramiko SSH/SFTP 服务端真实验证 `ssh`/`scp` 公钥认证、严格 `known_hosts`、`ssh -tt` PTY 请求、Unicode 路径和含 NUL 字节的二进制上传下载及 SHA-256、错误密钥和错误主机密钥失败，以及 `wbash -c` 的 `ssh` 转发；脚本通过 `icacls` 收紧临时私钥 ACL，并在退出时删除凭据和临时目录。
+- SSH/SCP 验收现在由永久脚本和远程数据断言共同覆盖；不使用生产凭据，不把本地 `scp` 成功冒充远程验收。
 - 本批定向 `entry` OpenSSH 测试为 1/1；`scripts/verify-openssh.py` 真实运行通过。
 - 本批完整 Windows release 串行测试通过，0 失败：654 个集成非忽略测试、单元测试 4/4，性能基准按约定忽略；`cargo fmt --check`、Clippy 和 release 构建均通过。
 - 本批 package 和 `verify-package.py` 均通过，发布入口验证为 133/133，发布包 SHA-256 为 `92e99c940edd7b6e002abc28c6b852980c411dc0bccc62cb1aa4602f03e778e9`。
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-openssh-20270101-upstream-run-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-openssh-20270101-upstream-run-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-openssh-20270101-upstream-run-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批再次运行 `scripts/verify-openssh.py`：Windows OpenSSH 9.5p1 的 `ssh`、`scp`、公钥、严格 `known_hosts`、PTY、Unicode/NUL 二进制数据、错误凭据和 `wbash` 转发检查全部通过。
+- 本批完整 Windows release 串行测试再次通过，0 失败：654 个集成非忽略测试、单元测试 4/4，性能基准按约定忽略；`cargo fmt --check`、Clippy 和 release 构建均通过。
+- 本批 package 和 `verify-package.py` 均通过，发布入口验证为 133/133，发布包 SHA-256 为 `2ac7cd96cb2d17b56586b91e7a381c8d67d60334f561f5de89d95b86c444b20a`。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-openssh-scp-20270101-upstream-run-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-openssh-scp-20270101-upstream-run-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-openssh-scp-20270101-upstream-run-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 最近的 RETURN 聚焦差分：2/2 通过；定向 Rust RETURN 回归：10/10 通过。
 - 最近完整扩展 CentOS 矩阵曾以 WBASH_GUEST_TIMEOUT=600 完成 915/915；扩展超时不替代固定矩阵，也不改变正式 GNU 状态。
 - 先前固定 WBASH_GUEST_TIMEOUT=180 矩阵超时的记录已由 `nameref`、`new-exp` 和 `execscript` 的新固定矩阵证据取代；旧输出仍不作为通过依据。

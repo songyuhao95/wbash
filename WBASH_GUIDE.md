@@ -266,16 +266,17 @@ scp .\local.txt user@host:/tmp/local.txt
 `wbash -c 'ssh ...'` 转发也返回 0。该证据覆盖远程命令和 SFTP 数据路径，不替代
 TTY、密钥认证、known_hosts 策略和生产凭据验收。
 
-可用仓库内的回归脚本复验公钥认证、严格 `known_hosts`、PTY 请求、错误密钥、错误主机
-密钥，以及 `wbash -c` 的 `ssh` 转发：
+可用仓库内的回归脚本复验 `ssh`/`scp` 公钥认证、严格 `known_hosts`、PTY 请求、Unicode
+路径和二进制数据、错误密钥、错误主机密钥，以及 `wbash -c` 的 `ssh` 转发：
 
 ```powershell
 python .\scripts\verify-openssh.py
 ```
 
-脚本在本机回环地址启动一次性 Paramiko 服务端，所有私钥只存在临时目录，并通过
-`icacls` 收紧为当前用户可读；脚本结束时临时目录和凭据都会删除。它不需要生产账号、
-密码、代理或远程主机，且失败的认证和主机密钥检查必须真实返回非零状态。
+脚本在本机回环地址启动一次性 Paramiko SSH/SFTP 服务端，上传和下载包含 NUL 字节的
+Unicode 文件并校验 SHA-256；所有私钥只存在临时目录，并通过 `icacls` 收紧为当前用户
+可读，脚本结束时临时目录和凭据都会删除。它不需要生产账号、密码、代理或远程主机，
+且失败的认证和主机密钥检查必须真实返回非零状态。
 
 wbash 不会在脚本中打印或保存密码。生产环境应使用 Windows OpenSSH 支持的密钥
 代理和主机密钥验证，并将远程路径按目标系统的 Shell 语法传递。
