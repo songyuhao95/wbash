@@ -29,6 +29,14 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 - 当前正式通过组：79/79；execscript、nameref、new-exp 的固定矩阵均已取得完整的 P0-END、P0-DATA 和 report.json，并完成 Windows/CentOS 闭环。GNU 官方组已完成，但长期兼容目标仍未完成。
 
+- 本批将 `FIGNORE` 与 `force_fignore` 过滤下沉到共享 `file_matches`，因此 `complete -f`、`compgen -f`、`dirnames`/`plusdirs` 与交互文件补全保持一致；新增 `programmable_file_completion_honors_fignore_and_force_fignore` 回归，定向测试通过。
+- 本批完整 Windows release 串行测试无失败：单元测试 5/5、entry 527/527、interactive 48/48，其他发布与工具测试组全部通过；性能基准按约定 1 个通过、1 个忽略。
+- 本批 `cargo fmt --check`、Clippy、最新 release 构建、`scripts/package.ps1` 和 `scripts/verify-package.py` 均通过；发布入口验证为 133/133，当前发布包 `wbash.exe` SHA-256 为 `f4fa96dcfe6c4cd74306d89e9817d402ca8fad6c9c8b2efe9848a9ff5364d95e`。
+- 本批再次运行 `scripts/verify-openssh.py`：Windows OpenSSH SSH、SCP、公钥、严格 `known_hosts`、PTY、Unicode/NUL 数据和 `wbash` 转发检查全部通过。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-fignore-prog-20270101-execscript/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-fignore-prog-20270101-nameref/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-fignore-prog-20270101-new-exp/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+
 - 本批实现文件名补全的 `FIGNORE` 与 `force_fignore` 语义：匹配后缀的普通文件默认被过滤，目录不受影响；关闭 `force_fignore` 且没有非忽略候选时保留唯一忽略候选；新增 `file_completion_honors_fignore_and_force_fignore` ConPTY 回归，定向测试通过。
 - 本批完整 Windows release 串行测试无失败：单元测试 5/5、entry 526/526、interactive 48/48，其他发布与工具测试组全部通过；性能基准按约定 1 个通过、1 个忽略。
 - 本批 `cargo fmt --check`、Clippy、最新 release 构建和 `scripts/package.ps1` 均通过；修复 `scripts/verify-package.py` 在受保护发布目录中重复覆盖重定向文件的验证器缺陷后，`verify-package.py` 通过，发布入口验证为 133/133，当前发布包 `wbash.exe` SHA-256 为 `4968da0f5951078bbbd0d6bcf2f9c1fc1bee4ad9e4c675e9dcf8a9448e2e6689`。

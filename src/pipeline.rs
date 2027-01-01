@@ -1220,7 +1220,7 @@ fn completion_matches(
     let options = session.state.active_completion.take().unwrap_or_default();
     session.state.active_completion = previous_options;
     if options.contains("plusdirs") || options.contains("dirnames") && matches.is_empty() {
-        matches.extend(crate::completion::file_matches(word, true));
+        matches.extend(crate::completion::file_matches(session.state, word, true));
     }
     (crate::completion::finish(spec, matches, word), options)
 }

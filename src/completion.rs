@@ -404,7 +404,7 @@ fn apply_options(options: &mut BTreeSet<String>, changes: &[(String, bool)]) {
     }
 }
 
-pub(crate) fn file_matches(prefix: &str, directories: bool) -> Vec<String> {
+pub(crate) fn file_matches(state: &ShellState, prefix: &str, directories: bool) -> Vec<String> {
     let split = prefix.rfind(['/', '\\']).map_or(0, |index| index + 1);
     let (directory, leaf) = prefix.split_at(split);
     let path = if directory.is_empty() {
@@ -420,13 +420,42 @@ pub(crate) fn file_matches(prefix: &str, directories: bool) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(path) else {
         return Vec::new();
     };
-    let mut matches = Vec::new();
+    let ignored_suffixes = state
+        .variable("FIGNORE")
+        .map(|value| {
+            value
+                .to_string_lossy()
+                .split(':')
+                .filter(|suffix| !suffix.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut accepted = Vec::new();
+    let mut ignored = Vec::new();
     for entry in entries.flatten() {
         let filename = entry.file_name().to_string_lossy().into_owned();
-        if filename.starts_with(leaf) && (!directories || entry.path().is_dir()) {
-            matches.push(format!("{directory}{filename}"));
+        let is_directory = entry.path().is_dir();
+        if filename.starts_with(leaf) && (!directories || is_directory) {
+            let candidate = format!("{directory}{filename}");
+            if !directories
+                && !is_directory
+                && ignored_suffixes
+                    .iter()
+                    .any(|suffix| filename.ends_with(suffix))
+            {
+                ignored.push(candidate);
+            } else {
+                accepted.push(candidate);
+            }
         }
     }
+    let mut matches = if !accepted.is_empty() || directories || state.shopt_enabled("force_fignore")
+    {
+        accepted
+    } else {
+        ignored
+    };
     matches.sort();
     matches
 }
@@ -435,7 +464,9 @@ pub(crate) fn generate(state: &ShellState, spec: &CompletionSpec, word: &str) ->
     let mut matches = Vec::new();
     for action in &spec.actions {
         match action.as_str() {
-            "file" | "directory" => matches.extend(file_matches(word, action == "directory")),
+            "file" | "directory" => {
+                matches.extend(file_matches(state, word, action == "directory"))
+            }
             _ => matches.extend(state.completion_action(action)),
         }
     }

@@ -1062,6 +1062,30 @@ complete -W words 2>/dev/null || printf 'missing:%s\n' "$?""#,
 }
 
 #[test]
+fn programmable_file_completion_honors_fignore_and_force_fignore() {
+    let directory = TestDirectory::new();
+    fs::write(directory.path().join("visible.txt"), b"").unwrap();
+    fs::write(directory.path().join("visible.log"), b"").unwrap();
+    fs::write(directory.path().join("only.txt"), b"").unwrap();
+    let run = |script: &str| {
+        Command::new(env!("CARGO_BIN_EXE_wbash"))
+            .args(["-c", script])
+            .current_dir(directory.path())
+            .env_remove("BASH_ENV")
+            .output()
+            .unwrap()
+    };
+    let filtered = run("FIGNORE=.txt; compgen -f -- ''");
+    assert_eq!(filtered.status.code(), Some(0), "{filtered:?}");
+    assert_eq!(filtered.stdout, b"visible.log\n");
+    assert!(filtered.stderr.is_empty(), "{filtered:?}");
+    let fallback = run("FIGNORE=.txt; shopt -u force_fignore; compgen -f -- only");
+    assert_eq!(fallback.status.code(), Some(0), "{fallback:?}");
+    assert_eq!(fallback.stdout, b"only.txt\n");
+    assert!(fallback.stderr.is_empty(), "{fallback:?}");
+}
+
+#[test]
 fn programmable_completion_exports_wordbreaks_to_functions() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
