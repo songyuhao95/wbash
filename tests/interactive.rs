@@ -883,6 +883,19 @@ fn promptvars_expands_prompt_words_and_can_be_disabled() {
 }
 
 #[test]
+fn prompt_numbers_follow_command_and_history_state() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("history -c; PS1='number:\\#:\\!> '\r");
+    shell.expect("number:2:1>");
+    shell.send(":\r");
+    shell.expect("number:3:2>");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn arithmetic_commands_update_variables_and_keep_the_console_usable() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

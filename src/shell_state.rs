@@ -542,6 +542,8 @@ pub struct ShellState {
     pub aliases: Aliases,
     pub history: History,
     #[serde(skip)]
+    pub(crate) interactive_commands: usize,
+    #[serde(skip)]
     pub(crate) fc_command: Option<String>,
     #[serde(skip)]
     pub(crate) fc_history_command: Option<String>,

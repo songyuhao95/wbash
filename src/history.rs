@@ -53,6 +53,10 @@ struct Entry {
 }
 
 impl History {
+    pub(crate) fn next_number(&self) -> i64 {
+        self.display_base + self.entries.len() as i64 + 1
+    }
+
     pub fn set_path(&mut self, path: Option<&OsStr>) {
         let path = path.map(history_file_path);
         if self.path_override != path {

@@ -61,6 +61,8 @@ pub(crate) fn prompt_text(
                     .count()
                     .to_string(),
             ),
+            '!' => expanded.push_str(&state.history.next_number().to_string()),
+            '#' => expanded.push_str(&(state.interactive_commands + 1).to_string()),
             'V' => expanded.push_str(
                 &state
                     .variable("BASH_VERSION")
@@ -314,6 +316,9 @@ fn read_commands(state: &mut ShellState) -> i32 {
         }
         if incomplete {
             continue;
+        }
+        if !source.trim().is_empty() {
+            state.interactive_commands += 1;
         }
         let result = if source.is_empty() {
             let commands = shell::commands_with_extglob(

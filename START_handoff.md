@@ -25,6 +25,10 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批增加提示符 `\!` 历史编号与 `\#` 交互命令编号；历史清空重置历史编号而不重置命令编号。新增 ConPTY 回归。
+- 本批定向测试 `1/1`、fmt、Clippy、release 和完整 Windows 串行测试通过；interactive `63/63`、entry `533/533`，其余测试组通过，性能基准按约定忽略。
+- 本批 package、verify-package `133/133` 和 OpenSSH 端到端验收通过；`wbash.exe` SHA-256 为 `f2d5435e7f67c354783c5acd9d4a35cdfb5509ba826ff17ed41843bba152dd33`。
+- 本批固定 CentOS 三组分别见 `target/centos-prompt-number-20270101-execscript/report.json`、`target/centos-prompt-number-20270101-nameref/report.json`、`target/centos-prompt-number-20270101-new-exp/report.json`；均 `passed: true`、双端 status 为 `0`，对应 `centos-serial.log` 均包含 P0-DATA 和 P0-END。
 - 本批将 PS1/PS2 的 `promptvars` 展开接入共享执行器，支持参数、上一命令状态和命令替换；关闭 `promptvars` 时保留字面量，POSIX 模式仍展开。新增 ConPTY 回归覆盖动态变量、状态与开关。
 - 本批定向测试 `1/1`、fmt、Clippy、release 和完整 Windows 串行测试通过；interactive `62/62`，entry `533/533`，其余测试组通过，性能基准按约定忽略。
 - 本批 package、verify-package `133/133` 和 OpenSSH 端到端验收通过；`wbash.exe` SHA-256 为 `83f5e225316f4aa3960d1deaebb6cf51fd2c700a5b689682ca7dcdb6df7747c5`。
