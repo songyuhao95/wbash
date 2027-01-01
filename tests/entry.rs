@@ -2398,6 +2398,37 @@ fn shopt_autocd_and_cdable_vars_change_directory_with_shell_state() {
 }
 
 #[test]
+fn shopt_cdspell_corrects_unique_directory_typos_but_rejects_ambiguity() {
+    let directory = TestDirectory::new();
+    fs::create_dir(directory.path().join("child")).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            "shopt -s cdspell; cd chlid; printf 'corrected:%s:%s\\n' \"$PWD\" \"$OLDPWD\"; cd ..; mkdir chile; cd chil; printf 'ambiguous:%s\\n' \"$?\"",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let output = String::from_utf8_lossy(&result.stdout);
+    let root = directory.path().to_string_lossy();
+    let child = directory
+        .path()
+        .join("child")
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        output.contains(&format!("corrected:{child}:{root}")),
+        "{output}"
+    );
+    assert!(output.contains("ambiguous:1"), "{output}");
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("cd: chil"),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn public_command_string_shopt_nocaseglob_matches_paths_without_changing_case() {
     let directory = TestDirectory::new();
     fs::write(directory.path().join("Alpha.txt"), b"").unwrap();

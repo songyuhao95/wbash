@@ -3,6 +3,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{self, IsTerminal, Read, Write};
+use std::path::{Component, PathBuf};
 
 use crate::files::windows_path;
 use crate::printf::{EscapeMode, write_escape};
@@ -219,6 +220,91 @@ pub(crate) fn cd_in_session(
     cd_in_session_named(state, arguments, output, errors, location, "cd")
 }
 
+fn spelling_distance_one(left: &OsStr, right: &OsStr) -> bool {
+    let left: Vec<_> = left.to_string_lossy().chars().collect();
+    let right: Vec<_> = right.to_string_lossy().chars().collect();
+    if left == right {
+        return true;
+    }
+    if left.len() == right.len() {
+        let differences: Vec<_> = left
+            .iter()
+            .zip(&right)
+            .enumerate()
+            .filter_map(|(index, (left, right))| (left != right).then_some(index))
+            .collect();
+        return differences.len() == 1
+            || (differences.len() == 2
+                && differences[1] == differences[0] + 1
+                && left[differences[0]] == right[differences[1]]
+                && left[differences[1]] == right[differences[0]]);
+    }
+    if left.len().abs_diff(right.len()) != 1 {
+        return false;
+    }
+    let (longer, shorter) = if left.len() > right.len() {
+        (&left, &right)
+    } else {
+        (&right, &left)
+    };
+    let mut long_index = 0;
+    let mut short_index = 0;
+    let mut skipped = false;
+    while long_index < longer.len() && short_index < shorter.len() {
+        if longer[long_index] == shorter[short_index] {
+            long_index += 1;
+            short_index += 1;
+        } else if skipped {
+            return false;
+        } else {
+            skipped = true;
+            long_index += 1;
+        }
+    }
+    true
+}
+
+fn correct_directory_spelling(path: &OsStr) -> Option<PathBuf> {
+    let requested = windows_path(path);
+    let absolute = if requested.is_absolute() {
+        requested
+    } else {
+        env::current_dir().ok()?.join(requested)
+    };
+    let mut corrected = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => corrected.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => corrected.push(component.as_os_str()),
+            Component::Normal(name) => {
+                let direct = corrected.join(name);
+                if direct.is_dir() {
+                    corrected = direct;
+                    continue;
+                }
+                let mut matches = std::fs::read_dir(&corrected)
+                    .ok()?
+                    .filter_map(Result::ok)
+                    .filter_map(|entry| {
+                        entry
+                            .file_type()
+                            .ok()
+                            .filter(|file_type| file_type.is_dir())
+                            .filter(|_| spelling_distance_one(name, &entry.file_name()))
+                            .map(|_| entry.path())
+                    });
+                let candidate = matches.next()?;
+                if matches.next().is_some() {
+                    return None;
+                }
+                corrected = candidate;
+            }
+        }
+    }
+    corrected.is_dir().then_some(corrected)
+}
+
 fn cd_in_session_named(
     state: &mut ShellState,
     arguments: &[OsString],
@@ -317,6 +403,12 @@ fn cd_in_session_named(
         if variable_target.is_dir() {
             target = variable_target;
         }
+    }
+    if !target.is_dir()
+        && state.shopt_enabled("cdspell")
+        && let Some(corrected) = correct_directory_spelling(&path)
+    {
+        target = corrected;
     }
     if !path.is_empty()
         && let Err(error) = env::set_current_dir(&target)

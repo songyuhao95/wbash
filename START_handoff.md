@@ -241,6 +241,12 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-options-20270101-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-options-20270101-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-options-20270101-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批实现 `shopt -s cdspell` 的唯一目录拼写修正：支持单字符编辑错误和相邻换位，歧义候选保持失败；新增 `entry` 回归通过。
+- 本批完整 Windows release 串行测试通过，0 失败：655 个集成非忽略测试、单元测试 5/5，性能基准按约定忽略；`cargo fmt --check`、Clippy 和 release 构建均通过。
+- 本批 package 与 `verify-package.py` 通过，发布入口验证为 133/133，发布包 SHA-256 为 `93e3388bba53ad79520b1ef51be6764dd4e22d757e6a037d3514fdb692322241`；`scripts/verify-openssh.py` 通过。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-cdspell-20270101-execscript/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-cdspell-20270101-nameref/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-cdspell-20270101-new-exp/report.json` 完整，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 
 ### 当前实现亮点
 
