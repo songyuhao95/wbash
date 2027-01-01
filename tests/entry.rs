@@ -10419,6 +10419,53 @@ cat leader-trap leader-result wait-result child-result
 
 #[test]
 #[cfg(windows)]
+fn shell_can_stop_itself_and_be_continued_externally() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "printf 'ready\\n'; kill -STOP $$; printf 'resumed\\n'",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut ready = String::new();
+    reader.read_line(&mut ready).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "shell exited before continuation"
+    );
+    let resumed = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(["-c", &format!("kill -CONT {}", child.id())])
+        .output()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if !resumed.status.success() || Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("shell did not resume: {resumed:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut remaining = String::new();
+    reader.read_to_string(&mut remaining).unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert!(status.success());
+    assert_eq!(ready, "ready\n");
+    assert_eq!(remaining, "resumed\n");
+}
+
+#[test]
+#[cfg(windows)]
 fn kill_stop_and_cont_resume_a_non_job_pid() {
     use std::io::{BufRead, BufReader};
     use std::time::Duration;
@@ -10647,14 +10694,17 @@ kill -STOP %1 || exit 93
 kill -CONT %1 || exit 94
 fg %1 >foreground
 printf 'foreground:%s\n' "$?"
-kill -STOP $$ 2>/dev/null
-printf 'self:%s\n' "$?"
+kill -CONT $$
+printf 'continue-self:%s\n' "$?"
 "#,
         ])
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"stopped:147\nforeground:7\nself:1\n");
+    assert_eq!(
+        result.stdout,
+        b"stopped:147\nforeground:7\ncontinue-self:0\n"
+    );
     assert!(result.stderr.is_empty(), "{result:?}");
     let stopped = fs::read_to_string(directory.path().join("stopped")).unwrap();
     assert!(stopped.contains("Stopped"), "{stopped:?}");

@@ -4116,11 +4116,10 @@ impl ShellState {
             if pid == std::process::id() && signal != 9 {
                 let trapped = signal_name(signal).is_some_and(|name| self.traps.contains_key(name));
                 if matches!(signal, 19..=22) && !trapped {
-                    let _ = writeln!(
-                        errors,
-                        "kill: ({pid}) - stopping processes is not supported on Windows"
-                    );
-                    status = 1;
+                    if let Err(error) = crate::children::set_process_suspended(pid, true) {
+                        let _ = writeln!(errors, "kill: ({pid}) - {error}");
+                        status = 1;
+                    }
                 } else if signal_name(signal).is_some() {
                     self.pending_signals.push(signal);
                 } else {
