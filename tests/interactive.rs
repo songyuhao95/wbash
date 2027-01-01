@@ -796,6 +796,35 @@ fn incomplete_commands_read_more_lines_with_a_secondary_prompt() {
 }
 
 #[test]
+fn ps1_and_ps2_customize_interactive_prompts() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("PS1='main> '; PS2='cont> '\r");
+    shell.expect("main>");
+    shell.send("printf '<%s>\\n' 'continued\r");
+    shell.expect("cont>");
+    shell.send("quote'\r");
+    shell.expect("<continued");
+    shell.expect("quote>");
+    shell.expect("main>");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
+fn prompt_escapes_are_expanded_in_the_interactive_prompt() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("PS1='line\\n\\$> '\r");
+    shell.expect("line");
+    shell.expect("$>");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn arithmetic_commands_update_variables_and_keep_the_console_usable() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

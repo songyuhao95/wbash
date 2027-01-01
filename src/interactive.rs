@@ -7,6 +7,47 @@ use crate::{aliases::Aliases, children, pipeline, shell, shell_state::ShellState
 #[cfg(windows)]
 pub const SESSION_FLAG: &str = "--wbash-terminal-session";
 
+pub(crate) fn prompt_text(state: &ShellState, name: &str, default: &str) -> String {
+    let prompt = state
+        .variable(name)
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| default.to_owned());
+    let mut expanded = String::with_capacity(prompt.len());
+    let mut characters = prompt.chars();
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            expanded.push(character);
+            continue;
+        }
+        let Some(escape) = characters.next() else {
+            expanded.push('\\');
+            break;
+        };
+        match escape {
+            'a' => expanded.push('\x07'),
+            'e' => expanded.push('\x1b'),
+            'n' => expanded.push('\n'),
+            'r' => expanded.push('\r'),
+            't' => expanded.push('\t'),
+            'v' => {
+                let version = state
+                    .variable("BASH_VERSION")
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                expanded.push_str(&version.split('.').take(2).collect::<Vec<_>>().join("."));
+            }
+            '$' => expanded.push('$'),
+            '\\' => expanded.push('\\'),
+            '[' | ']' => {}
+            _ => {
+                expanded.push('\\');
+                expanded.push(escape);
+            }
+        }
+    }
+    expanded
+}
+
 #[cfg(windows)]
 pub fn launch() -> i32 {
     use std::time::{Duration, Instant};
@@ -88,7 +129,9 @@ fn read_commands(state: &mut ShellState) -> i32 {
     };
     loop {
         #[cfg(not(windows))]
-        if let Err(error) = write!(io::stderr().lock(), "wbash$ ") {
+        let prompt = prompt_text(state, "PS1", "wbash$ ");
+        #[cfg(not(windows))]
+        if let Err(error) = write!(io::stderr().lock(), "{prompt}") {
             eprintln!("wbash: cannot write prompt: {error}");
             return 1;
         }
@@ -156,7 +199,8 @@ fn read_commands(state: &mut ShellState) -> i32 {
             else {
                 break;
             };
-            if let Err(error) = write!(io::stderr().lock(), "> ") {
+            let prompt = prompt_text(state, "PS2", "> ");
+            if let Err(error) = write!(io::stderr().lock(), "{prompt}") {
                 eprintln!("wbash: cannot write prompt: {error}");
                 return 1;
             }

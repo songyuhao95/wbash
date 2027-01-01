@@ -25,6 +25,14 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批接入交互 `PS1` 和 `PS2`：Windows ConPTY 主提示符与不完整命令续行提示符现在读取 ShellState 中的变量，默认仍为 `wbash$ ` 与 `> `；统一支持 `\a`、`\e`、`\n`、`\r`、`\t`、`\v`、`\$`、`\\` 以及 `\[...\]` 标记。新增 `ps1_and_ps2_customize_interactive_prompts` 与 `prompt_escapes_are_expanded_in_the_interactive_prompt` 两条 ConPTY 回归。
+- 本批定向提示符测试通过 `2/2`；完整 Windows release 串行测试通过：单元测试 `7/7`、entry `533/533`、interactive `58/58`、awk `5/5`、external `7/7`、file_management `10/10`、regex_tools `24/24`、search `12/12`、storage `5/5`、streams `26/26`、text `8/8`；性能测试 `1` 个通过、`1` 个按约定忽略，Doc-tests `0/0`。
+- 本批 `cargo fmt --check`、Clippy（`-D warnings`）和 release 构建通过；`scripts/package.ps1` 与 `scripts/verify-package.py` 重跑通过，发布入口验证为 `133/133`，发布包 `wbash.exe` SHA-256 为 `da0a4363a2bb366b6deaef538a98518a080d937767a946486f6458de3fd20e68`。首次包验证曾出现一次未登记的管道 `Permission denied` 瞬态失败，随后完整重跑通过，未把首次失败当作证据。
+- 本批 `scripts/verify-openssh.py` 真实通过 Windows OpenSSH SSH、SCP、公钥认证、严格 `known_hosts`、TTY、Unicode/NUL 数据和 `wbash` 转发检查。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-ps1-20270101-execscript/report.json` 完整且 `passed: true`、CentOS/Windows status 均为 `0`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，`1/1` 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-ps1-20270101-nameref/report.json` 完整且 `passed: true`、CentOS/Windows status 均为 `0`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，`1/1` 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-ps1-20270101-new-exp/report.json` 完整且 `passed: true`、CentOS/Windows status 均为 `0`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，`1/1` 通过。
+
 - 本批修正 `cmdhist` 关闭语义：多行交互命令现在按输入行分别记录；`cmdhist` 开启时继续合并为单条历史，`lithist` 开启时保留嵌入换行。新增 `history::tests::cmdhist_disabled_records_each_input_line` 和 `history::tests::cmdhist_and_lithist_keep_the_expected_entry_shape`，直接验证条目边界。
 - 本批定向历史单元测试通过 `2/2`；完整 Windows release 串行测试通过：单元测试 `7/7`、entry `533/533`、interactive `56/56`、awk `5/5`、external `7/7`、file_management `10/10`、regex_tools `24/24`、search `12/12`、storage `5/5`、streams `26/26`、text `8/8`；性能测试 `1` 个通过、`1` 个按约定忽略，Doc-tests `0/0`。
 - 本批 `cargo fmt --check`、Clippy（`-D warnings`）、release 构建、`scripts/package.ps1` 和 `scripts/verify-package.py` 均通过；发布入口验证为 `133/133`，当前发布包 `wbash.exe` SHA-256 为 `59fa8d45a6283fa7f6d19390bbe203f82a2fdf141a37d86648eba74bf1183cbb`。

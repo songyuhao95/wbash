@@ -725,7 +725,8 @@ impl LineEditor {
         let mut surrogate = None;
         let mut last_tab = false;
         let mut pending_meta = false;
-        display.draw("wbash$ ", &line, cursor)?;
+        let prompt = crate::interactive::prompt_text(state, "PS1", "wbash$ ");
+        display.draw(&prompt, &line, cursor)?;
         loop {
             if !crate::children::wait_console_input(input)? {
                 let pending = crate::children::take_pending_signals();
@@ -823,7 +824,7 @@ impl LineEditor {
                     cursor = line.len();
                     display.draw(&format!("(reverse-i-search)${query}: "), &line, cursor)?;
                 } else {
-                    display.draw("wbash$ ", &line, cursor)?;
+                    display.draw(&prompt, &line, cursor)?;
                 }
                 continue;
             }
@@ -839,7 +840,7 @@ impl LineEditor {
                 }
                 if matches!(letter, 'B' | 'F' | 'D') {
                     last_tab = false;
-                    display.draw("wbash$ ", &line, cursor)?;
+                    display.draw(&prompt, &line, cursor)?;
                     continue;
                 }
             }
@@ -959,7 +960,7 @@ impl LineEditor {
                         }
                     }
                     last_tab = true;
-                    display.draw("wbash$ ", &line, cursor)?;
+                    display.draw(&prompt, &line, cursor)?;
                     continue;
                 }
                 (_, _)
@@ -985,7 +986,7 @@ impl LineEditor {
                 _ => continue,
             }
             last_tab = false;
-            display.draw("wbash$ ", &line, cursor)?;
+            display.draw(&prompt, &line, cursor)?;
         }
     }
 }
