@@ -25,6 +25,10 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批实现 `suspend` 的真实暂停，支持登录 Shell 的 `-f`，接入 `-l`/ `--login` 登录状态并修正 `logout` 判断；更新帮助和指南。新增外部 CONT 恢复、登录保护和 logout 回归。
+- 本批定向测试、fmt、Clippy、release、完整 Windows 串行测试（entry 539/539、interactive 64/64）、package、verify-package 133/133 和 OpenSSH 验证均通过。wbash.exe SHA-256 为 `504ce40a4a5fea9c4c511fd4b766630cd5b9996a7840a5edc832dbb4fbc2fc51`。
+- 固定 CentOS 三组 `target/centos-login-suspend-20270101-{execscript,nameref,new-exp}/report.json` 均 passed=true、双端 status=0；各日志均含 P0-DATA 和 P0-END。长期目标仍未完成。
+
 - 本批支持 Shell 自发 STOP 后由外部 CONT 恢复，新增独立进程回归。旧作业测试原先断言自暂停失败，首次全量运行因此挂起；调整为检查自 CONT，自暂停由新回归验证，随后完整验收通过。
 - 定向测试、fmt、Clippy、release、完整 Windows 串行测试（entry 536/536、interactive 64/64）、package、verify-package 133/133 和 OpenSSH 验证均通过。wbash.exe SHA-256 为 `06420b29bb15e7accc56e561a1b667bc3843e54ee94870843c419a306c11f6ea`。
 - 固定 CentOS 三组 `target/centos-self-stop-20270101-{execscript,nameref,new-exp}/report.json` 均 passed=true、双端 status=0；各日志均含 P0-DATA 和 P0-END。长期目标仍未完成。

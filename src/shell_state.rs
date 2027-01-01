@@ -3169,7 +3169,9 @@ impl ShellState {
             "times" => {
                 crate::shell_builtins::times(arguments, output, errors, diagnostics.child_times)
             }
-            "suspend" => crate::shell_builtins::suspend(arguments, errors),
+            "suspend" => {
+                crate::shell_builtins::suspend(arguments, self.shopt_enabled("login_shell"), errors)
+            }
             "jobs" => self.jobs(arguments, output, errors, location),
             "fg" | "bg" => {
                 self.foreground_background(program == "fg", arguments, output, errors, location)

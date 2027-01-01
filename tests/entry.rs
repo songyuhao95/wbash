@@ -953,7 +953,7 @@ fn declared_help_times_and_suspend_builtins_are_dispatched() {
         .current_dir(directory.path())
         .args([
             "-c",
-            "type help times suspend; help -d read; help >all-help; help missing 2>missing-help || printf 'missing:%s\\n' \"$?\"; help times >times-help; times; suspend 2>suspend-error; printf 'suspend:%s\\n' \"$?\"",
+            "type help times suspend; help -d read; help >all-help; help missing 2>missing-help || printf 'missing:%s\\n' \"$?\"; help times >times-help; times; suspend -z 2>suspend-error; printf 'suspend:%s\\n' \"$?\"",
         ])
         .env_remove("BASH_ENV")
         .output()
@@ -986,9 +986,9 @@ fn declared_help_times_and_suspend_builtins_are_dispatched() {
     assert!(
         fs::read_to_string(directory.path().join("suspend-error"))
             .unwrap()
-            .contains("cannot suspend")
+            .contains("invalid option")
     );
-    assert!(stdout.contains("suspend:1"), "{stdout}");
+    assert!(stdout.contains("suspend:2"), "{stdout}");
 }
 
 #[test]
@@ -10420,14 +10420,72 @@ cat leader-trap leader-result wait-result child-result
 #[test]
 #[cfg(windows)]
 fn shell_can_stop_itself_and_be_continued_externally() {
-    use std::io::{BufRead, BufReader, Read};
+    assert_shell_stops_and_resumes(
+        "printf 'ready\\n'; kill -STOP $$; printf 'resumed\\n'",
+        false,
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn suspend_builtin_stops_and_resumes_the_shell() {
+    assert_shell_stops_and_resumes("printf 'ready\\n'; suspend; printf 'resumed\\n'", false);
+    assert_shell_stops_and_resumes("printf 'ready\\n'; suspend -f; printf 'resumed\\n'", true);
+}
+
+#[test]
+#[cfg(windows)]
+fn login_shell_logout_uses_the_same_login_state_as_suspend() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-l",
+            "-c",
+            "shopt -q login_shell || exit 90; logout; printf unreachable",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stdout.is_empty(), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+#[cfg(windows)]
+fn suspend_requires_force_in_a_login_shell() {
     use std::time::{Duration, Instant};
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_wbash"))
-        .args([
-            "-c",
-            "printf 'ready\\n'; kill -STOP $$; printf 'resumed\\n'",
-        ])
+        .args(["-l", "-c", "suspend"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("login shell unexpectedly suspended");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(result.stderr, b"suspend: cannot suspend a login shell\n");
+}
+
+#[cfg(windows)]
+fn assert_shell_stops_and_resumes(script: &str, login: bool) {
+    use std::io::{BufRead, BufReader, Read};
+    use std::time::{Duration, Instant};
+
+    let mut arguments = Vec::new();
+    if login {
+        arguments.push("-l");
+    }
+    arguments.extend(["-c", script]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args(arguments)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

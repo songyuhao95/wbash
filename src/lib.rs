@@ -395,6 +395,7 @@ Examples:
 #[derive(Default)]
 struct InvocationOptions {
     interactive: bool,
+    login: bool,
     nounset: bool,
     allexport: bool,
     noglob: bool,
@@ -416,6 +417,9 @@ impl InvocationOptions {
         };
         let initial_last_argument = state.invocation.name.clone();
         state.set_last_argument(&initial_last_argument);
+        if self.login {
+            state.shopt.insert("login_shell".to_owned());
+        }
         if self.interactive {
             state.shopt.insert("expand_aliases".to_owned());
             state.shopt.insert("interactive_comments".to_owned());
@@ -481,7 +485,8 @@ fn parse_invocation(arguments: &[OsString]) -> Option<ParsedInvocation<'_>> {
         if text.starts_with("--") {
             match text {
                 "--posix" => options.posix = true,
-                "--norc" | "--noprofile" | "--login" | "--noediting" | "--verbose" => {}
+                "--login" => options.login = true,
+                "--norc" | "--noprofile" | "--noediting" | "--verbose" => {}
                 _ => return None,
             }
             index += 1;
@@ -502,8 +507,9 @@ fn parse_invocation(arguments: &[OsString]) -> Option<ParsedInvocation<'_>> {
                 'x' => options.xtrace = true,
                 'E' => options.errtrace = true,
                 'i' => options.interactive = true,
-                'l' | 'm' | 'b' | 'B' | 'C' | 'H' | 'P' | 'T' | 'h' | 'k' | 'p' | 't' | 'v'
-                | 'n' | 'r' => {}
+                'l' => options.login = true,
+                'm' | 'b' | 'B' | 'C' | 'H' | 'P' | 'T' | 'h' | 'k' | 'p' | 't' | 'v' | 'n'
+                | 'r' => {}
                 'o' => {
                     let name = if offset < letters.len() {
                         let name = &letters[offset..];

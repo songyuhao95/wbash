@@ -73,7 +73,7 @@ pub(crate) fn times(
     0
 }
 
-pub(crate) fn suspend(arguments: &[OsString], errors: &mut dyn Write) -> i32 {
+pub(crate) fn suspend(arguments: &[OsString], login_shell: bool, errors: &mut dyn Write) -> i32 {
     let mut force = false;
     for argument in arguments {
         match argument.to_str() {
@@ -90,12 +90,17 @@ pub(crate) fn suspend(arguments: &[OsString], errors: &mut dyn Write) -> i32 {
             }
         }
     }
-    let _ = force;
-    let _ = writeln!(
-        errors,
-        "suspend: cannot suspend the current shell on Windows"
-    );
-    1
+    if login_shell && !force {
+        let _ = writeln!(errors, "suspend: cannot suspend a login shell");
+        return 1;
+    }
+    match crate::children::set_process_suspended(std::process::id(), true) {
+        Ok(()) => 0,
+        Err(error) => {
+            let _ = writeln!(errors, "suspend: {error}");
+            1
+        }
+    }
 }
 
 fn test_operand_bytes(argument: &OsStr) -> Vec<u8> {

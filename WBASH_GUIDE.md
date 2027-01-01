@@ -209,8 +209,9 @@ wait-for-input
 ```
 
 对显式停止的作业，`wait %1` 会返回 `128 + SIGTSTP`（通常为 `148`），而不会把
-停止作业从作业表中删除。Windows 无法安全暂停当前 Shell 本身，因此 `suspend`
-内建会明确报告不支持；不要把该诊断当作暂停成功。
+停止作业从作业表中删除。`suspend` 暂停当前 Shell，登录 Shell 需要显式使用
+`suspend -f`。请先在另一个终端准备好恢复命令：`kill -CONT PID`；PID 可通过
+`printf '%s\n' "$$"` 获取。暂停整个 Shell 时，其后台线程也会暂停。
 
 ## 交互体验
 

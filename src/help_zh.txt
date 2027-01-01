@@ -150,7 +150,7 @@ break	[层数]	退出一个或多个外层循环。	省略层数时退出当前�
 continue	[层数]	跳到循环的下一次迭代。	省略层数时继续当前循环	{cmd}
 trap	[-lp] [动作 [信号...]]	设置或查看 Shell 信号处理动作。	-l 列出信号，-p 显示处理器，EXIT 在 Shell 退出时触发，动作 - 恢复默认处理	{cmd} 'echo done' EXIT
 times		显示 Shell 和子进程累计的用户态、内核态 CPU 时间。	输出两行，每行依次为用户态和内核态时间；Windows 下使用进程和 Job Object 计时	{cmd}
-suspend	[-f]	请求暂停当前 Shell。	Windows 原生 Shell 不支持暂停自身；命令会报告明确诊断而不是伪造成功	{cmd} -f
+suspend	[-f]	暂停当前 Shell，直到收到 CONT 信号。	-f 即使是登录 Shell 也允许暂停，使用 kill -CONT 从外部恢复进程	{cmd} -f
 complete	[-prDE] [-o 选项] [-A 动作] [-W 词表] [-F 函数] [名称...]	为命令设置可编程补全规则，也可查看或删除规则。	-p 输出可复用的规则，-r 删除规则，-D 设置默认规则，-E 设置空命令行规则，-W 指定词表，-F 使用 Shell 函数，-C 使用命令生成候选，-X 过滤候选，-P/-S 添加前后缀	{cmd} -W 'start stop status' service
 compgen	[-abcdefgjksuv] [-o 选项] [-A 动作] [-W 词表] [词]	生成匹配指定前缀的补全候选，每行输出一个。没有匹配时返回失败。	-W 从词表生成候选，-A 选择动作，-f 匹配文件，-d 匹配目录，-F 调用函数，-X 排除匹配模式的候选	{cmd} -W 'start stop status' st
 compopt	[-o|+o 选项] [-DE] [名称...]	查看或修改命令的补全选项。在补全函数中可省略名称以修改当前规则。	-o 开启选项，+o 关闭选项，-D 选择默认规则，-E 选择空命令行规则，nospace 禁止自动追加空格，filenames 启用文件名处理	{cmd} -o nospace service

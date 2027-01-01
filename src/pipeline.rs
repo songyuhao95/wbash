@@ -7787,7 +7787,7 @@ fn execute_prepared(
         return StageResult::Status(status);
     }
     if program == "logout" {
-        if session.state.set_option_enabled("login_shell") {
+        if session.state.shopt_enabled("login_shell") {
             session.exit_requested = !in_pipeline;
             return StageResult::Status(session.status);
         }
