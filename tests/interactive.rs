@@ -840,6 +840,21 @@ fn dynamic_prompt_escapes_follow_shell_identity_and_directory() {
 }
 
 #[test]
+fn job_count_prompt_escape_tracks_visible_background_jobs() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("PS1='jobs:\\j> '\r");
+    shell.expect("jobs:0>");
+    shell.send("sleep 1 &\r");
+    shell.expect("jobs:1>");
+    shell.send("wait\r");
+    shell.expect("jobs:0>");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn arithmetic_commands_update_variables_and_keep_the_console_usable() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

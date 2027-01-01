@@ -53,6 +53,14 @@ pub(crate) fn prompt_text(state: &ShellState, name: &str, default: &str) -> Stri
             ),
             'w' => expanded.push_str(&prompt_working_directory(state)),
             'W' => expanded.push_str(&prompt_working_directory_name(state)),
+            'j' => expanded.push_str(
+                &state
+                    .background_jobs
+                    .iter()
+                    .filter(|job| !job.internal)
+                    .count()
+                    .to_string(),
+            ),
             '$' => expanded.push('$'),
             '\\' => expanded.push('\\'),
             '[' | ']' => {}
