@@ -8099,6 +8099,23 @@ fn localvar_inherit_copies_values_and_attributes() {
 }
 
 #[test]
+fn localvar_unset_keeps_previous_scope_unset_until_return() {
+    let output = Command::new(WBASH)
+        .args([
+            "-c",
+            r#"value=global; inner() { unset value; printf 'inner:<%s>\n' "${value-unset}"; }; outer() { local value=outer; inner; printf 'outer:<%s>\n' "${value-unset}"; }; shopt -s localvar_unset; outer; printf 'global:<%s>\n' "$value""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"inner:<unset>\nouter:<unset>\nglobal:<global>\n"
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn indexed_array_brace_expansion_precedes_parameters_and_arithmetic() {
     let directory = TestDirectory::new();
     fs::write(directory.path().join("1=taila"), b"glob decoy\n").unwrap();

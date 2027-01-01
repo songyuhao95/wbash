@@ -181,6 +181,7 @@ const SHOPT_OPTIONS: &[(&str, bool)] = &[
     ("lastpipe", false),
     ("lithist", false),
     ("localvar_inherit", false),
+    ("localvar_unset", false),
     ("login_shell", false),
     ("mailwarn", false),
     ("no_empty_cmd_completion", false),
@@ -3040,7 +3041,9 @@ impl ShellState {
             self.posix = false;
         }
         let scope = self.variable_scope(name);
-        if scope != VariableScope::GLOBAL && scope == self.declaration_scope(false) {
+        let keep_unset = scope != VariableScope::GLOBAL
+            && (scope == self.declaration_scope(false) || self.shopt_enabled("localvar_unset"));
+        if keep_unset {
             *self.binding_mut_at(scope, name) = VariableBinding::default();
         } else {
             self.scope_bindings_mut(scope).remove(name);

@@ -36,6 +36,13 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 - 本批固定 CentOS `upstream-run-execscript`：`target/centos-20270101-localvar-inherit-execscript/report.json` 中 CentOS/Windows status 均为 0、`passed: true`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批固定 CentOS `upstream-run-nameref`：`target/centos-20270101-localvar-inherit-nameref/report.json` 中 CentOS/Windows status 均为 0、`passed: true`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 - 本批固定 CentOS `upstream-run-new-exp`：`target/centos-20270101-localvar-inherit-new-exp/report.json` 中 CentOS/Windows status 均为 0、`passed: true`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批新增 `localvar_unset` shell option：从嵌套函数 `unset` 调用命中前一动态作用域时保留该作用域的未设置 binding，直到声明它的函数返回；新增 `localvar_unset_keeps_previous_scope_unset_until_return` 回归。
+- 本批完整 Windows release 串行测试通过，0 失败：659 个集成非忽略测试、单元测试 5/5；entry 522/522、interactive 44/44，性能基准按约定 1 个通过、1 个忽略。
+- 本批 `cargo fmt --check`、Clippy、最新 release 构建均通过；`scripts/package.ps1` 和 `scripts/verify-package.py` 通过，发布入口验证为 133/133，当前发布包 `wbash.exe` SHA-256 为 `73e635b99bbab96854f9e595eab8c5207db0838a90fc90a58364d2b1b5570f42`。
+- 本批再次运行 `scripts/verify-openssh.py`：Windows OpenSSH SSH、SCP、公钥、严格 `known_hosts`、PTY、Unicode/NUL 数据和 `wbash` 转发检查全部通过。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-20270101-localvar-unset-execscript/report.json` 中 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-20270101-localvar-unset-nameref/report.json` 中 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-20270101-localvar-unset-new-exp/report.json` 中 `passed: true`、CentOS/Windows status 均为 0，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，1/1 通过。
 
 ### 最近可靠验收证据
 
