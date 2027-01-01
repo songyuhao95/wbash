@@ -67,6 +67,23 @@ fn builtin_topics() -> Vec<String> {
     topics.into_iter().collect()
 }
 
+fn matching_topics(pattern: &str) -> Vec<String> {
+    if guide(pattern).is_some() {
+        return vec![pattern.to_owned()];
+    }
+    let mut topics = BTreeSet::new();
+    for line in include_str!("help_zh.txt").lines() {
+        if let Some(names) = line.split('\t').next() {
+            for name in names.split_whitespace() {
+                if crate::glob::matches_pattern(pattern, name) {
+                    topics.insert(name.to_owned());
+                }
+            }
+        }
+    }
+    topics.into_iter().collect()
+}
+
 pub(crate) fn builtin_help(
     arguments: &[OsString],
     output: &mut dyn Write,
@@ -108,26 +125,34 @@ pub(crate) fn builtin_help(
     if arguments.is_empty() && writeln!(output, "Shell commands:").is_err() {
         return 1;
     }
-    for topic in topics {
-        let Some((usage, description, options, example)) = guide(&topic) else {
-            let _ = writeln!(errors, "help: no help topics match `{topic}'");
+    for pattern in topics {
+        let matches = matching_topics(&pattern);
+        if matches.is_empty() {
+            let _ = writeln!(errors, "help: no help topics match `{pattern}'");
             status = 1;
             continue;
-        };
-        if short {
-            if writeln!(output, "{topic} - {description}").is_err() {
+        }
+        for topic in matches {
+            let Some((usage, description, options, example)) = guide(&topic) else {
+                status = 1;
+                continue;
+            };
+            if short {
+                if writeln!(output, "{topic} - {description}").is_err() {
+                    return 1;
+                }
+            } else if man {
+                if write_man(topic.as_str(), usage, description, options, example, output).is_err()
+                {
+                    return 1;
+                }
+            } else if synopsis {
+                if writeln!(output, "{topic}: {usage}").is_err() {
+                    return 1;
+                }
+            } else if write(&topic, output).is_err() {
                 return 1;
             }
-        } else if man {
-            if write_man(topic.as_str(), usage, description, options, example, output).is_err() {
-                return 1;
-            }
-        } else if synopsis {
-            if writeln!(output, "{topic}: {usage}").is_err() {
-                return 1;
-            }
-        } else if write(&topic, output).is_err() {
-            return 1;
         }
     }
     status
@@ -139,6 +164,32 @@ mod tests {
     use std::ffi::OsString;
 
     use super::{builtin_help, guide};
+
+    #[test]
+    fn help_expands_topic_patterns_and_reports_unmatched_patterns() {
+        let arguments = ["-s", "read*", "no-such-topic*"].map(OsString::from);
+        let mut output = Vec::new();
+        let mut errors = Vec::new();
+        assert_eq!(builtin_help(&arguments, &mut output, &mut errors), 1);
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("read: "), "{output}");
+        assert!(output.contains("readarray: "), "{output}");
+        assert!(
+            String::from_utf8(errors)
+                .unwrap()
+                .contains("no-such-topic*")
+        );
+    }
+
+    #[test]
+    fn help_keeps_literal_bracket_topics() {
+        let arguments = ["-s", "["].map(OsString::from);
+        let mut output = Vec::new();
+        let mut errors = Vec::new();
+        assert_eq!(builtin_help(&arguments, &mut output, &mut errors), 0);
+        assert!(String::from_utf8(output).unwrap().starts_with("[: "));
+        assert!(errors.is_empty());
+    }
 
     #[test]
     fn every_published_command_has_a_unique_complete_guide() {

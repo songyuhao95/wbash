@@ -25,6 +25,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批为 `help` 增加主题 glob 模式匹配，保留字面 `[` 主题并报告未匹配模式；帮助单元测试通过。定向测试、fmt、Clippy、release、完整 Windows 串行测试（entry 534/534、interactive 64/64）、package、verify-package 133/133 和 OpenSSH 验证均通过。wbash.exe SHA-256 为 `90af3539398cae4a5af49107c0b2c8a5b71c94e73b4935d972d644a1896e685d`。
+- 固定 CentOS 三组 `target/centos-help-pattern-20270101-{execscript,nameref,new-exp}/report.json` 均 passed=true、双端 status=0；各日志均含 P0-DATA 和 P0-END。长期目标仍未完成。
+
 - 本批修复作业规格 `%?substring` 错误忽略大小写的问题；新增大小写敏感回归。定向测试、fmt、Clippy、release、完整 Windows 串行测试（entry 534/534、interactive 64/64）、package、verify-package 133/133 和 OpenSSH 验证均通过。wbash.exe SHA-256 为 `b8eca645c364734a3048e17aee14e685b0ba00a07fc2c750de6b82549b74b44b`。
 - 固定 CentOS 三组 `target/centos-job-case-20270101-{execscript,nameref,new-exp}/report.json` 均 passed=true、双端 status=0；各自日志均含 P0-DATA 和 P0-END。长期目标仍未完成，继续第 3 节路线。
 
