@@ -198,7 +198,11 @@ fn read_commands(state: &mut ShellState) -> i32 {
             let expansion = match expand_history_line(&source, state) {
                 Ok(expansion) => expansion,
                 Err(event) => {
-                    state.history.record(&source);
+                    state.history.record_script_command(
+                        &source,
+                        state.shopt_enabled("cmdhist"),
+                        state.shopt_enabled("lithist"),
+                    );
                     eprintln!("wbash: {event}: event not found");
                     #[cfg(windows)]
                     if state.shopt_enabled("histreedit") {
@@ -310,7 +314,11 @@ fn execute_line(source: &str, status: i32, state: &mut ShellState) -> pipeline::
     let source = match expand_history_line(source, state) {
         Ok(expansion) => expansion.command,
         Err(event) => {
-            state.history.record(source);
+            state.history.record_script_command(
+                source,
+                state.shopt_enabled("cmdhist"),
+                state.shopt_enabled("lithist"),
+            );
             eprintln!("wbash: {event}: event not found");
             return pipeline::Outcome {
                 status: 1,
@@ -329,7 +337,11 @@ fn expand_history_line(
 }
 
 fn execute_expanded_line(source: &str, status: i32, state: &mut ShellState) -> pipeline::Outcome {
-    state.history.record(source);
+    state.history.record_script_command(
+        source,
+        state.shopt_enabled("cmdhist"),
+        state.shopt_enabled("lithist"),
+    );
     if !state.shopt.contains("expand_aliases") && !state.disabled_shopt.contains("expand_aliases") {
         state.shopt.insert("expand_aliases".to_owned());
     }

@@ -25,6 +25,14 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批实现交互历史的 Bash `cmdhist`/`lithist` 语义：`cmdhist` 默认启用，多行命令默认保存为单行；启用 `lithist` 时保留换行；关闭 `cmdhist` 时仍保留逐行历史。历史展开失败路径也使用相同选项控制，新增 `multiline_history_honors_cmdhist_and_lithist` ConPTY 回归。
+- 本批定向多行历史测试通过 `1/1`，完整 Windows release 串行测试通过：单元测试 `5/5`、entry `533/533`、interactive `56/56`、awk `5/5`、external `7/7`、file_management `10/10`、regex_tools `24/24`、search `12/12`、storage `5/5`、streams `26/26`、text `8/8`；性能测试 `1` 个通过、`1` 个按约定忽略，Doc-tests `0/0`。
+- 本批 `cargo fmt --check`、Clippy（`-D warnings`）、release 构建、`scripts/package.ps1` 和 `scripts/verify-package.py` 均通过；发布入口验证为 `133/133`，当前发布包 `wbash.exe` SHA-256 为 `3a73333b0d0f5607a21276204f3dad71c08ad61166b2495d4c17870e69d7e646`。
+- 本批 `scripts/verify-openssh.py` 真实通过 Windows OpenSSH 的 SSH、SCP、公钥认证、严格 `known_hosts`、PTY、Unicode/NUL 数据和 `wbash` 转发检查。
+- 本批固定 CentOS `upstream-run-execscript`：`target/centos-cmdhist-20270101b-execscript/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 `0`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，`1/1` 通过。
+- 本批固定 CentOS `upstream-run-nameref`：`target/centos-cmdhist-20270101b-nameref/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 `0`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，`1/1` 通过。
+- 本批固定 CentOS `upstream-run-new-exp`：`target/centos-cmdhist-20270101b-new-exp/report.json` 中对应 case 的 `passed: true`、CentOS/Windows status 均为 `0`，`centos-serial.log` 同时包含 P0-DATA 和 P0-END，`1/1` 通过。首次矩阵命令曾误把 `wbash.exe` 文件传给要求目录的 `--package` 参数，比较阶段立即报路径错误，未计入通过；随后以正确的包目录完整重跑。
+
 - 本批修复 Windows 控制台 HUP：ConPTY 输入等待优先保留 HUP，不再被 SIGCHLD/子进程唤醒吞掉；交互层把 HUP 交给 pipeline 统一分发；无 HUP trap 时返回 Bash 信号状态 `129`，有 trap 时执行 trap 并保留 trap 后的正常状态。新增 `public_hup_trap_runs_without_replacing_the_default_signal_status` 回归。
 - 本批定向 HUP trap 回归通过 `1/1`；Ctrl-Break streams 回归通过 `3/3`；完整 Windows release 串行测试通过：单元测试 `5/5`、entry `533/533`、interactive `55/55`、awk `5/5`、external `7/7`、file_management `10/10`、regex_tools `24/24`、search `12/12`、storage `5/5`、streams `26/26`、text `8/8`；性能测试 `1` 个通过、`1` 个按约定忽略，Doc-tests `0/0`。
 - 本批完整 Windows 测试中的 `kill_jobspec_signals_nested_members_of_an_inherited_job_group` 曾出现一次偶发 `ERROR_ACCESS_DENIED`；定向连续重跑 `3/3` 通过，随后完整串行重跑无失败，未将首次偶发失败登记为通过证据。

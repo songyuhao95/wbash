@@ -150,7 +150,7 @@ const SHOPT_OPTIONS: &[(&str, bool)] = &[
     ("checkhash", false),
     ("checkjobs", false),
     ("checkwinsize", false),
-    ("cmdhist", false),
+    ("cmdhist", true),
     ("compat31", false),
     ("compat32", false),
     ("compat40", false),

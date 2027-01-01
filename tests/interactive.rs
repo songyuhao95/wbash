@@ -300,6 +300,55 @@ fn histappend_disabled_replaces_history_on_exit() {
 }
 
 #[test]
+fn multiline_history_honors_cmdhist_and_lithist() {
+    let directory = tempfile::tempdir().unwrap();
+    let history = directory.path().join("history");
+    let mut shell = Shell::with_history(directory.path(), history.as_os_str());
+    shell.expect("wbash$");
+    shell.send("if true; then\r");
+    shell.expect(">");
+    shell.send("printf default\r");
+    shell.expect(">");
+    shell.send("fi\r");
+    shell.expect("default");
+    shell.expect("wbash$");
+    shell.send("shopt -s lithist\r");
+    shell.expect("wbash$");
+    shell.send("if true; then\r");
+    shell.expect(">");
+    shell.send("printf literal\r");
+    shell.expect(">");
+    shell.send("fi\r");
+    shell.expect("literal");
+    shell.expect("wbash$");
+    shell.send("shopt -u cmdhist\r");
+    shell.expect("wbash$");
+    shell.send("if true; then\r");
+    shell.expect(">");
+    shell.send("printf split\r");
+    shell.expect(">");
+    shell.send("fi\r");
+    shell.expect("split");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+
+    let saved = fs::read_to_string(history).unwrap();
+    assert!(
+        saved.contains("if true; then printf default; fi"),
+        "{saved:?}"
+    );
+    assert!(
+        saved.contains("if true; then\nprintf literal\nfi"),
+        "{saved:?}"
+    );
+    assert!(
+        saved.contains("if true; then\nprintf split\nfi"),
+        "{saved:?}"
+    );
+}
+
+#[test]
 fn ignoreeof_requires_exit_after_the_configured_number_of_eofs() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());
