@@ -25,12 +25,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
-- 本批统一脚本入口与 source 的二进制内容检查，修复二进制及根目录诊断；execscript 的 Windows 二进制夹具改为真实含 NUL 的测试数据，移除已过时的目录诊断映射。定向测试、fmt、Clippy、release、完整 Windows 串行测试（entry 552/552）、package、133/133 和 OpenSSH 通过。发布 SHA-256：`2a492323105a471c253c73ec17653be07e6f3ab9d785b1e32a621c41d9d62f6c`。
-- 固定矩阵 `target/centos-binary-verified-2e7dcfc8b7ee4258bdd6b25628a57559-{0,16,32,48,64}` 共 79 组 passed=true，报告和 P0-DATA/P0-END 完整；trap 参考端首轮 status=1（trace 顺序），Windows 为 0。独立复测 `target/centos-binary-trap-recheck-8a1b54e3cfd0471b874fbdaf374c5a42` 双端 0。原始断言审计 `target/centos-binary-original-final-2e7dcfc8` 中 nameref、new-exp 双端 0；execscript Windows 为 1，剩余 shell 路径身份差异。正式基线仍为 76/79，长期目标未完成。
-
-- 本批修复持久 exec 与复合命令、函数局部重定向的作用域：标准流及额外描述符按局部变更恢复，未被局部覆盖的 exec 修改保留。新增标准流和额外描述符回归及 CentOS 对照用例。
-- fmt、Clippy、release、完整 Windows 串行测试（entry 551/551）、package、verify-package 133/133 和 OpenSSH 均通过。发布 wbash.exe SHA-256：`813a03336324ac5601a2b7d3eaf3114ccfd28ae177fbf7d8e43119b4177f465b`。
-- 固定矩阵 `target/centos-exec-scope-b20f88137ee6485e9d3ea325323d9f53-{0,16,32,48,64}` 共 79 个上游组和新增用例均 passed=true、双端 status=0，五份报告及 P0-DATA/P0-END 完整。正式基线仍为 76/79；适配差分不等于原始官方断言全部通过。原始断言审计中 nameref、new-exp 通过，execscript 仍有平台差异。长期目标未完成。
+- 本批补齐持久 exec 下 eval、source 的局部重定向作用域，保留未局部覆盖的描述符变更。定向回归、fmt、Clippy、release、完整 Windows 串行测试（entry 553/553）、package、133/133 和 OpenSSH 通过。发布 SHA-256：`6e7d3135e36c4bbe5f53d9c037e37eee2b8fea53e1fae762a5bec16ca6511cf1`。
+- 固定矩阵 `target/centos-eval-source-8c87c8470a884a73b35487f6b97fb63f-{0,16,32,48,64}` 共 79 组 passed=true、双端 status=0，报告及 P0-DATA/P0-END 完整。
+- 此前统一脚本入口与 source 的二进制内容检查，修复二进制及根目录诊断。原始断言审计 `target/centos-binary-original-final-2e7dcfc8` 中 nameref、new-exp 双端 0，execscript Windows 为 1，剩余 shell 路径身份差异。该审计不是本批发布包的证据，正式基线仍为 76/79，长期目标未完成。
 
 ### 当前实现亮点
 

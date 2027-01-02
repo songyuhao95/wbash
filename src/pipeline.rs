@@ -7752,9 +7752,16 @@ fn execute_prepared(
         if commands.is_empty() {
             session.status = 0;
         } else {
+            let scope = match RedirectScope::enter(session, &streams) {
+                Ok(scope) => scope,
+                Err(error) => return launch_failed(&mut streams, OsStr::new("redirect"), error, 1),
+            };
             session.state.xtrace_depth += 1;
             run_sequence(commands, session, Some(&streams));
             session.state.xtrace_depth -= 1;
+            if let Some(scope) = scope {
+                scope.leave(session);
+            }
         }
         return StageResult::Status(session.status);
     }
@@ -8483,6 +8490,26 @@ pub fn run_source_worker(
 }
 
 fn run_source(
+    program: &str,
+    arguments: &[OsString],
+    session: &mut Session<'_>,
+    streams: &mut Streams,
+) -> i32 {
+    let scope = match RedirectScope::enter(session, streams) {
+        Ok(scope) => scope,
+        Err(error) => {
+            streams.error(format_args!("redirect: {error}"));
+            return 1;
+        }
+    };
+    let status = run_source_inner(program, arguments, session, streams);
+    if let Some(scope) = scope {
+        scope.leave(session);
+    }
+    status
+}
+
+fn run_source_inner(
     program: &str,
     arguments: &[OsString],
     session: &mut Session<'_>,

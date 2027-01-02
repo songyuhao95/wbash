@@ -5767,6 +5767,40 @@ fn exec_streams_respect_compound_and_function_redirect_scopes() {
 }
 
 #[test]
+fn eval_and_source_redirects_override_persistent_exec_streams() {
+    let directory = TestDirectory::new();
+    fs::write(
+        directory.path().join("source.sh"),
+        "printf sourced; exec 4>other; exec >nested; printf nested",
+    )
+    .unwrap();
+    let output = Command::new(WBASH)
+        .current_dir(directory.path())
+        .args([
+            "-c",
+            "exec >outer; eval 'printf evaluated' >eval; . ./source.sh >sourceout; printf after; printf persistent >&4",
+        ])
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    for (name, expected) in [
+        ("outer", "after"),
+        ("eval", "evaluated"),
+        ("sourceout", "sourced"),
+        ("nested", "nested"),
+        ("other", "persistent"),
+    ] {
+        assert_eq!(
+            fs::read(directory.path().join(name)).unwrap(),
+            expected.as_bytes(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn compound_extra_descriptors_restore_only_locally_redirected_fds() {
     let directory = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
