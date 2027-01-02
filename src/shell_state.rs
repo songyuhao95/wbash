@@ -3855,8 +3855,14 @@ impl ShellState {
                 continue;
             }
             self.commands.remove(&name);
-            match crate::external::resolve(OsStr::new(&name)) {
-                Ok(path) => {
+            let path_variable = self.variable("PATH").unwrap_or_default();
+            match crate::external::search_shell_with_path(
+                OsStr::new(&name),
+                false,
+                Some(&path_variable),
+            ) {
+                Ok(paths) => {
+                    let path = &paths[0];
                     self.commands.insert(
                         &name,
                         shell_text::encode(&path.to_string_lossy()).into_owned(),

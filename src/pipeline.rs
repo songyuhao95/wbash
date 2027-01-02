@@ -8286,19 +8286,9 @@ fn execute_prepared(
     } else {
         let explicit_path = external::is_explicit_path(Path::new(program));
         let path_variable = session.state.variable("PATH").unwrap_or_default();
-        match external::resolve_with_path(program, &path_variable) {
-            Ok(executable) => {
-                if let Some(script_path) =
-                    external::earlier_script(program, &path_variable, &executable)
-                {
-                    return spawn_script_command(
-                        session,
-                        &mut streams,
-                        program,
-                        script_path,
-                        arguments,
-                    );
-                }
+        match external::search_shell_with_path(program, false, Some(&path_variable)) {
+            Ok(paths) => {
+                let executable = paths.into_iter().next().unwrap();
                 if let Some(name) = command_name {
                     session.state.remember_command(name, &executable);
                 }
@@ -8361,6 +8351,9 @@ fn execute_prepared(
             }
         }
     };
+    if external::is_shell_script(&executable) {
+        return spawn_script_command(session, &mut streams, program, executable, arguments);
+    }
     spawn(session, &mut streams, program, &executable, arguments, true)
 }
 

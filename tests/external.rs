@@ -60,6 +60,24 @@ impl Drop for TestDirectory {
 }
 
 #[test]
+fn shell_search_orders_scripts_and_native_executables() {
+    let directory = TestDirectory::new();
+    let scripts = directory.path().join("scripts");
+    let binaries = directory.path().join("binaries");
+    fs::create_dir(&scripts).unwrap();
+    fs::create_dir(&binaries).unwrap();
+    let script = scripts.join("probe");
+    let executable = binaries.join("probe.exe");
+    fs::write(&script, b"echo script").unwrap();
+    fs::copy(WBASH, &executable).unwrap();
+    let path = std::env::join_paths([&scripts, &binaries]).unwrap();
+    let found = external::search_shell_with_path(OsStr::new("probe"), true, Some(&path)).unwrap();
+    assert_eq!(found, [script.clone(), executable.clone()]);
+    assert!(external::is_shell_script(&script));
+    assert!(!external::is_shell_script(&executable));
+}
+
+#[test]
 fn resolve_searches_path_in_order_and_returns_an_absolute_exe_path() {
     let _environment = ENVIRONMENT_LOCK.lock().unwrap();
     let directory = TestDirectory::new();

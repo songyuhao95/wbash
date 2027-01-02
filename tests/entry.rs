@@ -3385,6 +3385,36 @@ fn public_path_search_prefers_an_earlier_shell_script_to_a_later_executable() {
 }
 
 #[test]
+fn public_type_hash_and_execution_share_the_shell_path() {
+    let directory = TestDirectory::new();
+    let scripts = directory.path().join("scripts");
+    let binaries = directory.path().join("binaries");
+    fs::create_dir(&scripts).unwrap();
+    fs::create_dir(&binaries).unwrap();
+    fs::write(scripts.join("pathprobe"), b"printf script").unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_wbash"), binaries.join("pathprobe.exe")).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .env("PATH", &binaries)
+        .env(
+            "WBASH_SEARCH_PATH",
+            std::env::join_paths([&scripts, &binaries]).unwrap(),
+        )
+        .args([
+            "-c",
+            r#"PATH=$WBASH_SEARCH_PATH
+hash pathprobe || exit 1
+[[ "$(type -P pathprobe)" == "$(hash -t pathprobe)" ]] || exit 2
+pathprobe -c 'printf native'
+pathprobe -c 'printf native'"#,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"scriptscript");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn public_source_uses_temporary_assignment_prefixes() {
     let directory = TestDirectory::new();
     let path_directory = directory.path().join("scripts");

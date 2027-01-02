@@ -199,7 +199,8 @@ fn show(
             return Ok(found);
         }
     }
-    let paths = external::search_with_path(name, options.all, path_variable).unwrap_or_default();
+    let paths =
+        external::search_shell_with_path(name, options.all, path_variable).unwrap_or_default();
     for path in paths
         .iter()
         .filter(|path| Some(*path) != hashed_path.as_ref())

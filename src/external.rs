@@ -2,31 +2,57 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-#[allow(dead_code)]
-pub(crate) fn earlier_script(
+pub(crate) fn search_shell_with_path(
     program: &OsStr,
-    path_variable: &OsStr,
-    executable: &Path,
-) -> Option<PathBuf> {
+    all: bool,
+    path_variable: Option<&OsStr>,
+) -> io::Result<Vec<PathBuf>> {
     let path = crate::files::windows_path(program);
-    if is_explicit_path(&path) {
-        return None;
+    if is_explicit_path(&path) && path.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            "is a directory",
+        ));
     }
-    for directory in crate::files::split_path_list(path_variable) {
-        let candidate = std::path::absolute(directory.join(&path)).ok()?;
-        if candidate.is_file()
-            && !is_pe_executable(&candidate)
-            && !candidate
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
-        {
-            return Some(candidate);
-        }
-        if executable.parent() == candidate.parent() {
-            return None;
+    let directories = if is_explicit_path(&path) {
+        vec![PathBuf::new()]
+    } else {
+        let search_path = path_variable
+            .map(OsStr::to_os_string)
+            .or_else(|| std::env::var_os("PATH"))
+            .unwrap_or_default();
+        crate::files::split_path_list(&search_path)
+    };
+    let mut matches = Vec::new();
+    for directory in directories {
+        let candidate = std::path::absolute(directory.join(&path))?;
+        let resolved = if is_shell_script(&candidate) {
+            Some(candidate)
+        } else {
+            search_with_path(candidate.as_os_str(), false, None)
+                .ok()
+                .and_then(|paths| paths.into_iter().next())
+        };
+        if let Some(resolved) = resolved {
+            matches.push(resolved);
+            if !all {
+                break;
+            }
         }
     }
-    None
+    if matches.is_empty() {
+        Err(io::ErrorKind::NotFound.into())
+    } else {
+        Ok(matches)
+    }
+}
+
+pub(crate) fn is_shell_script(path: &Path) -> bool {
+    path.is_file()
+        && !path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+        && !is_pe_executable(path)
 }
 
 pub fn resolve(program: &OsStr) -> io::Result<PathBuf> {
