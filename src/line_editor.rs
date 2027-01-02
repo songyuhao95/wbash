@@ -15,8 +15,9 @@ use windows_sys::Win32::System::Console::{
     SetConsoleMode, WriteConsoleW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB,
-    VK_UP,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LCONTROL, VK_LEFT,
+    VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+    VK_TAB, VK_UP,
 };
 
 use crate::shell_state::ShellState;
@@ -25,6 +26,45 @@ struct Completion {
     commands: Vec<String>,
     variables: Vec<String>,
     path: Option<std::ffi::OsString>,
+}
+
+struct HistorySearch {
+    query: String,
+    position: Option<usize>,
+    origin: usize,
+    forward: bool,
+    failing: bool,
+    original_line: String,
+    original_cursor: usize,
+}
+
+impl HistorySearch {
+    fn update(&mut self, history: &[String], repeat: bool) -> Option<usize> {
+        let position = if self.forward {
+            let start = self
+                .position
+                .map_or(self.origin, |index| index + usize::from(repeat));
+            (start..history.len()).find(|index| history[*index].contains(&self.query))
+        } else {
+            let end = self
+                .position
+                .map_or(self.origin, |index| index + usize::from(!repeat));
+            (0..end)
+                .rev()
+                .find(|index| history[*index].contains(&self.query))
+        };
+        self.failing = position.is_none();
+        if let Some(index) = position {
+            self.position = Some(index);
+        }
+        position
+    }
+
+    fn prompt(&self) -> String {
+        let failure = if self.failing { "failing " } else { "" };
+        let direction = if self.forward { "forward" } else { "reverse" };
+        format!("({failure}{direction}-i-search)${}: ", self.query)
+    }
 }
 
 impl Completion {
@@ -722,7 +762,7 @@ impl LineEditor {
         let mut draft = String::new();
         let mut line = initial.unwrap_or_default().to_owned();
         let mut cursor = line.len();
-        let mut search: Option<(String, usize)> = None;
+        let mut search: Option<HistorySearch> = None;
         let mut surrogate = None;
         let mut last_tab = false;
         let mut pending_meta = false;
@@ -758,9 +798,29 @@ impl LineEditor {
                 continue;
             }
             let code = key.wVirtualKeyCode;
+            if !is_surrogate
+                && matches!(
+                    code,
+                    VK_CONTROL
+                        | VK_SHIFT
+                        | VK_MENU
+                        | VK_LCONTROL
+                        | VK_RCONTROL
+                        | VK_LSHIFT
+                        | VK_RSHIFT
+                        | VK_LMENU
+                        | VK_RMENU
+                )
+            {
+                continue;
+            }
             let control = key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED) != 0;
             let alt = key.dwControlKeyState & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED) != 0;
             if code == VK_ESCAPE && !control && !alt {
+                if search.take().is_some() {
+                    display.draw(&prompt, &line, cursor)?;
+                    continue;
+                }
                 pending_meta = true;
                 continue;
             }
@@ -784,54 +844,51 @@ impl LineEditor {
             } else {
                 None
             };
-            if let Some((query, index)) = search.as_mut() {
-                match (code, letter) {
+            if let Some(current) = search.as_mut() {
+                let mut repeat = false;
+                let handled = match (code, letter) {
                     (VK_RETURN, _) => {
                         display.finish()?;
                         return Ok(Some(line));
                     }
-                    (_, Some('R')) => {
-                        *index = index.saturating_sub(1);
+                    (_, Some('R' | 'S')) => {
+                        let forward = letter == Some('S');
+                        repeat = true;
+                        current.forward = forward;
+                        true
                     }
                     (_, Some('C' | 'G')) => {
+                        line.clone_from(&current.original_line);
+                        cursor = current.original_cursor;
                         search = None;
-                        line = draft.clone();
-                        cursor = line.len();
+                        display.draw(&prompt, &line, cursor)?;
+                        continue;
                     }
                     (VK_BACK, _) => {
-                        query.pop();
-                        *index = history.len();
+                        current.query.pop();
+                        current.position = None;
+                        true
                     }
                     (_, _) if !control && !alt && character >= 32 => {
                         for value in crate::children::decode_console_unit(character, &mut surrogate)
                             .into_iter()
                             .flatten()
                         {
-                            query.push(value);
+                            current.query.push(value);
                         }
-                        *index = history.len();
+                        true
                     }
-                    _ => {}
-                }
-                if let Some((query, index)) = search.as_mut() {
-                    if let Some(found) = (0..*index)
-                        .rev()
-                        .find(|position| history[*position].contains(query.as_str()))
-                    {
-                        line = history[found].clone();
-                        *index = found;
-                    } else if let Some(found) = history
-                        .iter()
-                        .rposition(|entry| entry.contains(query.as_str()))
-                    {
-                        line = history[found].clone();
+                    _ => false,
+                };
+                if handled {
+                    if let Some(found) = current.update(&history, repeat) {
+                        line.clone_from(&history[found]);
+                        cursor = line.len();
                     }
-                    cursor = line.len();
-                    display.draw(&format!("(reverse-i-search)${query}: "), &line, cursor)?;
-                } else {
-                    display.draw(&prompt, &line, cursor)?;
+                    display.draw(&current.prompt(), &line, cursor)?;
+                    continue;
                 }
-                continue;
+                search = None;
             }
             if let Some(letter) = meta_letter {
                 match letter {
@@ -931,10 +988,18 @@ impl LineEditor {
                         .unwrap_or_else(|| draft.clone());
                     cursor = line.len();
                 }
-                (_, Some('R')) => {
-                    draft = line.clone();
-                    search = Some((String::new(), history.len()));
-                    display.draw("(reverse-i-search)$: ", &line, cursor)?;
+                (_, Some('R' | 'S')) => {
+                    let current = HistorySearch {
+                        query: String::new(),
+                        position: None,
+                        origin: history_index,
+                        forward: letter == Some('S'),
+                        failing: false,
+                        original_line: line.clone(),
+                        original_cursor: cursor,
+                    };
+                    display.draw(&current.prompt(), &line, cursor)?;
+                    search = Some(current);
                     last_tab = false;
                     continue;
                 }

@@ -25,9 +25,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
-- 本批修正 new-exp 参考端以非 root 身份运行，避免修改提示符期望；原始断言审计保留 execscript 的必要动态路径映射。Windows 完整串行测试、fmt、Clippy、release、package、verify-package 133/133 和 OpenSSH 均通过。发布 SHA-256：`0a0a4d4ef12b2651fe4220bfb968f97f98971285a34f37371fad70a61e7f0924`。
-- `target/centos-original-41f67d51e1254c64a8ae926d46840778` 的 nameref、new-exp、execscript 原始期望审计双端 status=0，P0-DATA/P0-END 和报告完整；输入仍有 Windows 平台适配，不等于未经适配的官方通过。
-- 固定适配矩阵 `target/centos-final-27dba7e049d54211ba4673fd000cf087-{0,16}` 与 `target/centos-final-e51ba32b72104de488e2c724989237d8-{-1,32,48,64}` 覆盖 79 组；trap 首轮参考端调度差异 status=1，单独重跑双端 0。所选报告双端 status=0，P0-DATA/P0-END 完整。正式基线仍为 76/79，长期目标未完成。
+- 本批修复历史搜索期间修饰键误退出，支持正反向查找、失败提示和取消，保留 Unicode 代理项输入。定向及完整 Windows 串行测试、fmt、Clippy、release、package、verify-package 133/133 和 OpenSSH 均通过。发布 SHA-256：`24abf4fd80337c40d8abf0314b78ee30077bdefbe8c2029fba8d1493198b40e8`。
+- `target/centos-interactive-original-57abb73c44d14ea08ec5774c83b3d7e8` 的 nameref、new-exp、execscript 原始期望审计双端 status=0，P0-DATA/P0-END 和报告完整；输入仍有 Windows 平台适配，不等于未经适配的官方通过。
+- 固定适配矩阵 `target/centos-interactive-57abb73c44d14ea08ec5774c83b3d7e8-{0,16,32,48,64}` 覆盖 79 组；trap 首轮参考端调度差异 status=1，`16-trap-retry` 单独重跑双端 0。所选报告双端 status=0，P0-DATA/P0-END 完整。正式基线仍为 76/79，长期目标未完成。
 
 ### 当前实现亮点
 

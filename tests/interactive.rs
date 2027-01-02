@@ -561,6 +561,32 @@ fn line_editor_searches_history_and_edits_with_shortcuts() {
 }
 
 #[test]
+fn history_search_does_not_wrap_and_can_change_direction() {
+    let directory = tempfile::tempdir().unwrap();
+    let history = directory.path().join("history");
+    fs::write(
+        &history,
+        "printf old > result # selected\r\nprintf new > result # selected\r\n",
+    )
+    .unwrap();
+    let mut shell = Shell::with_history(directory.path(), history.as_os_str());
+    shell.expect("wbash$");
+    shell.send("\u{12}selected");
+    shell.expect("printf new > result");
+    shell.send("\u{12}");
+    shell.expect("old > result");
+    shell.send("\u{12}");
+    shell.expect("failing reverse-i-search");
+    shell.send("\u{13}");
+    shell.expect("orward-i-search");
+    shell.send("\r");
+    shell.expect("wbash$");
+    assert_eq!(fs::read(directory.path().join("result")).unwrap(), b"new");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn history_histverify_reloads_expanded_command_for_confirmation() {
     let directory = tempfile::tempdir().unwrap();
     let history = directory.path().join("history");
