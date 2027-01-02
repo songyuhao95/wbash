@@ -28,6 +28,9 @@ wbash -- .\build.sh first second
 脚本文件不要求 Unix 可执行位；在 Windows 上，明确传给 wbash 的文本脚本会按
 Shell 脚本读取。脚本的 `$0` 是脚本路径，后续参数依次成为 `$1`、`$2` 等。
 
+请将 Bash 脚本保存为 UTF-8、LF 换行。Windows 编辑器若默认保存为 CRLF，
+回车可能被当作命令或参数的一部分；在编辑器中切换行尾为 LF 后重新运行。
+
 ### 从标准输入运行
 
 使用 `-s` 或省略脚本路径即可从标准输入读取脚本：
@@ -50,6 +53,27 @@ printf 'stdin script: %s %s\n' "$1" "$2"
 - `-x`：将展开后的命令写入跟踪输出。
 - `-E`：让函数和子 Shell 继承 `ERR` trap。
 - `--help`：显示启动帮助。
+
+在 PowerShell 中，单引号字符串可以避免 PowerShell 提前展开 Bash 的
+`$变量`。`-c` 后的第一个额外参数设置 Bash 的 `$0`，其余为位置参数：
+
+```powershell
+wbash -c 'printf "%s: %s\n" "$0" "$1"' report example
+wbash -o pipefail -c 'false | true; printf "status=%s\n" "$?"'
+```
+
+在脚本中用 `set -o` 和 `shopt` 查看选项；用 `set +o pipefail`
+或 `shopt -u name` 关闭对应选项。需要非交互运行时，可通过环境变量
+`BASH_ENV` 指定启动文件；仅指向可信脚本，不要将不可信目录加入启动路径。
+
+查看内建和工具的参数说明：
+
+```bash
+help
+help read
+read --help
+grep --help
+```
 
 ## Shell 基础
 
@@ -237,6 +261,106 @@ PS2='continue> '
 
 如果 Windows Terminal 没有正确显示颜色或宽字符，请确认终端使用 UTF-8、字体
 包含所需字符，并从同一个终端窗口启动 wbash。
+
+### 自定义补全
+
+在交互 Shell 中，可以为命令注册固定候选词或补全函数。以下配置仅在当前
+Shell 中生效；重新打开窗口后需重新执行：
+
+```bash
+complete -W 'start stop status' mytool
+complete -p mytool
+compgen -W 'start stop status' -- st
+complete -r mytool
+```
+
+使用 Tab 时需要根据上下文计算候选项，可用 `complete -F`。函数通过
+`COMP_WORDS`、`COMP_CWORD` 读取当前词，通过 `COMPREPLY` 返回候选：
+
+```bash
+mytool() { printf 'argument: %s\n' "$1"; }
+_mytool_complete() {
+    local current=${COMP_WORDS[COMP_CWORD]}
+    COMPREPLY=( $(compgen -W 'start stop status' -- "$current") )
+}
+complete -F _mytool_complete mytool
+```
+
+输入 `mytool st` 后按 Tab 测试。补全函数可使用 `compopt -o nospace`
+控制候选后是否自动加空格。检查注册内容用 `complete -p`，删除指定注册用
+`complete -r mytool`。`compgen` 无匹配时返回非零状态。
+
+### 历史与快捷键
+
+用 `history` 查看记录，`history -d N` 删除指定编号，`history -c`
+清空当前内存历史。用 `history -a` 追加新记录、`history -r` 读取历史文件；
+操作前检查 `HISTFILE`，避免意外写入其他文件。多个窗口共享历史时可启用
+`shopt -s histappend`，在需要时显式读取其他窗口追加的记录。
+
+方向键浏览历史，Ctrl+R 搜索，Ctrl+A / Ctrl+E 移动到行首 / 行尾，
+Ctrl+B / Ctrl+F 左右移动，Ctrl+K / Ctrl+U 删除到行尾 / 行首。
+Ctrl+W 删除前一个词，Ctrl+T 交换相邻字符。终端可能截获快捷键；
+遇到冲突时先检查 Windows Terminal 的键绑定。
+
+## 脚本实用模式
+
+### 参数、退出状态和管道
+
+脚本应引用包含空格或中文的参数，并将错误信息写入标准错误。将脚本保存为
+`report.sh` 后，可用 `wbash ./report.sh input.txt` 运行：
+
+```bash
+if [[ $# -ne 1 ]]; then
+    printf 'usage: %s file\n' "$0" >&2
+    exit 2
+fi
+if [[ ! -f $1 ]]; then
+    printf 'not a regular file: %s\n' "$1" >&2
+    exit 1
+fi
+wc -l < "$1"
+```
+
+默认管道状态来自最后一段；启用 `set -o pipefail` 后，失败时返回最右侧
+非零状态。紧接管道读取 `${PIPESTATUS[@]}` 可以检查各阶段，执行其他命令
+会覆盖它。需要捕获失败而继续时，使用 `if command; then ...; else ...; fi`。
+
+### 资源清理
+
+用 EXIT trap 清理脚本创建的资源，先保存原始退出状态：
+
+```bash
+cleanup() {
+    local status=$?
+    exec 3>&-
+    printf 'exit status: %s\n' "$status" >&2
+}
+trap cleanup EXIT
+exec 3>session.log
+printf 'started\n' >&3
+```
+
+`trap -p` 显示处理器，`trap - SIGNAL` 恢复默认处理，`trap '' SIGNAL`
+表示忽略信号。使用 `set -E` 控制 ERR 继承、`set -T` 控制 DEBUG 和
+RETURN 继承；调试 trap 中运行命令也会改变可见状态，建议先用小脚本验证顺序。
+Windows 信号由控制台事件和 wbash 的进程控制适配实现，不等同于 Unix 内核信号。
+
+### 重定向作用域
+
+```bash
+exec 3>&1
+exec >all.log
+printf 'outer\n'
+{ printf 'group\n'; } >group.log
+eval 'printf "eval\n"' >eval.log
+exec 1>&3
+exec 3>&-
+```
+
+无命令的 `exec` 在当前 Shell 保留描述符变更；复合命令、函数、`eval` 和
+`source` 上的局部重定向结束后恢复被覆盖的描述符。其他由 `exec` 修改的
+描述符仍保留。描述符复制按从左到右的顺序进行，`>file 2>&1` 与
+`2>&1 >file` 不等价。
 
 ## 发布工具
 
