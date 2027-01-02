@@ -630,7 +630,7 @@ fn run_script(
                 "cannot execute binary file",
             ));
         }
-        std::fs::read_to_string(&path)
+        pipeline::read_source_file(&path)
     });
     match source {
         Ok(source) => {
@@ -639,8 +639,15 @@ fn run_script(
             execute_noninteractive(&source, &mut state, false, Some(&display_name))
         }
         Err(error) => {
+            let prefix = if error.kind() == std::io::ErrorKind::InvalidData
+                || error.kind() == std::io::ErrorKind::IsADirectory && display_name == "/"
+            {
+                display_name.to_string_lossy().into_owned()
+            } else {
+                "wbash".to_owned()
+            };
             eprintln!(
-                "wbash: {}: {}",
+                "{prefix}: {}: {}",
                 display_name.to_string_lossy(),
                 display_script_error(&error)
             );

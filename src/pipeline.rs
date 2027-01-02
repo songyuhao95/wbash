@@ -8654,7 +8654,7 @@ fn run_source(
     status
 }
 
-fn read_source_file(path: &Path) -> io::Result<String> {
+pub(crate) fn read_source_file(path: &Path) -> io::Result<String> {
     let read = || {
         let mut bytes = std::fs::read(path)?;
         if bytes.iter().filter(|&&byte| byte == 0).count() > 256 {

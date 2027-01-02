@@ -5564,7 +5564,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
         b"$TMPDIR/bash-notthere", b"/tmp/bash-notthere"
     )
     windows_exec_files["exec3.sub"] = windows_exec_files["exec3.sub"].replace(
-        b"$TMPDIR/bash-notthere", b"./bash-notthere"
+        b"$TMPDIR/bash-notthere", b"/tmp/bash-notthere"
     )
     windows_exec_files["exec6.sub"] = (
         windows_exec_files["exec6.sub"]
@@ -5585,18 +5585,13 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
     )
     windows_exec_files["exec.right"] = (
         windows_exec_files["exec.right"]
-        .replace(b"/bin/sh: /bin/sh: cannot execute binary file\n126\n", b"0\n")
+        .replace(b"/bin/sh: /bin/sh: cannot execute binary file\n", b"./bin/sh: ./bin/sh: cannot execute binary file\n")
         .replace(
             b"/tmp/bash: notthere: No such file or directory",
             b"wbash: notthere: No such file or directory",
         )
-        .replace(
-            b"/: /: Is a directory\n126\n",
-            b"wbash: /: Is a directory\n126\n",
-        )
-        .replace(b"./exec3.sub: line 3: /tmp/bash-notthere", b"./exec3.sub: line 3: ./bash-notthere")
     )
-    windows_exec_files["bin/sh"] = b""
+    windows_exec_files["bin/sh"] = bytes(512)
     windows_new_exp_files = dict(fixtures["new-exp"])
     for name in ("new-exp1.sub", "new-exp2.sub"):
         windows_new_exp_files[name] = windows_new_exp_files[name].replace(

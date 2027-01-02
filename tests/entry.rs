@@ -10056,6 +10056,23 @@ fn executing_a_directory_reports_its_script_location() {
 }
 
 #[test]
+fn script_invocation_rejects_binary_content_before_parsing() {
+    let directory = TestDirectory::new();
+    fs::write(directory.path().join("binary"), vec![0_u8; 512]).unwrap();
+    let output = Command::new(WBASH)
+        .current_dir(directory.path())
+        .arg("./binary")
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(126), "{output:?}");
+    assert_eq!(
+        output.stderr,
+        b"./binary: ./binary: cannot execute binary file\n"
+    );
+}
+
+#[test]
 fn sourcing_binary_files_returns_bash_binary_status() {
     let directory = TestDirectory::new();
     fs::write(directory.path().join("binary"), vec![0_u8; 512]).unwrap();
