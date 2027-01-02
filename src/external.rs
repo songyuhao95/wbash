@@ -57,7 +57,7 @@ pub fn search_with_path(
     if is_explicit_path(&path) {
         if path.is_dir() {
             return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+                io::ErrorKind::IsADirectory,
                 "is a directory",
             ));
         }

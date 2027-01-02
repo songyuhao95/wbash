@@ -8210,6 +8210,11 @@ fn execute_prepared(
                 if error.kind() == io::ErrorKind::NotFound {
                     return command_not_found(&mut streams, program, session);
                 }
+                if error.kind() == io::ErrorKind::IsADirectory {
+                    let message = format!("{}: Is a directory", program.to_string_lossy());
+                    session.runtime_diagnostic(&mut streams, &message);
+                    return StageResult::Status(126);
+                }
                 return launch_failed(&mut streams, program, error, 126);
             }
         }
@@ -8426,7 +8431,10 @@ fn run_source(
         Ok(source) => source,
         Err(error) => {
             let filename = shell_text::to_native(filename);
-            let message = if error.kind() == io::ErrorKind::NotFound {
+            let binary = error.kind() == io::ErrorKind::InvalidData;
+            let message = if binary {
+                "cannot execute binary file".to_owned()
+            } else if error.kind() == io::ErrorKind::NotFound {
                 "No such file or directory".to_owned()
             } else if error.kind() == io::ErrorKind::IsADirectory {
                 "is a directory".to_owned()
@@ -8451,7 +8459,7 @@ fn run_source(
             if session.state.posix {
                 session.abort_sequence = true;
             }
-            return 1;
+            return if binary { 126 } else { 1 };
         }
     };
     let (caller_source, caller_line) = session
@@ -8532,10 +8540,21 @@ fn run_source(
 }
 
 fn read_source_file(path: &Path) -> io::Result<String> {
+    let read = || {
+        let mut bytes = std::fs::read(path)?;
+        if bytes.iter().filter(|&&byte| byte == 0).count() > 256 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "cannot execute binary file",
+            ));
+        }
+        bytes.retain(|&byte| byte != 0);
+        Ok(shell_text::from_bytes(&bytes).into_owned())
+    };
     #[cfg(windows)]
     {
         for _ in 0..1000 {
-            match std::fs::read_to_string(path) {
+            match read() {
                 Err(error) if error.raw_os_error() == Some(231) => {
                     std::thread::sleep(Duration::from_millis(1));
                 }
@@ -8543,7 +8562,7 @@ fn read_source_file(path: &Path) -> io::Result<String> {
             }
         }
     }
-    std::fs::read_to_string(path)
+    read()
 }
 
 fn resolve_source_path(filename: &OsStr, session: &Session<'_>) -> std::path::PathBuf {

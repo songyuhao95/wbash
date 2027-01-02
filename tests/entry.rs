@@ -1853,7 +1853,7 @@ fn launch_failures_use_stable_posix_diagnostics() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(126), "{output:?}");
-    assert_eq!(output.stderr, b"wbash: ./folder: is a directory\n");
+    assert_eq!(output.stderr, b"wbash: line 1: ./folder: Is a directory\n");
 }
 
 #[test]
@@ -9973,6 +9973,40 @@ fn debug_trap_reports_case_header_without_the_body() {
         b"D:case value in \nD:printf 'yes\\n'\nyes\nD:printf done\ndone"
     );
     assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn executing_a_directory_reports_its_script_location() {
+    let directory = TestDirectory::new();
+    fs::write(
+        directory.path().join("script.sh"),
+        b"./\nprintf 'status:%s' \"$?\"\n",
+    )
+    .unwrap();
+    let result = Command::new(WBASH)
+        .current_dir(directory.path())
+        .arg("./script.sh")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"status:126");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("line 1: ./: Is a directory"));
+}
+
+#[test]
+fn sourcing_binary_files_returns_bash_binary_status() {
+    let directory = TestDirectory::new();
+    fs::write(directory.path().join("binary"), vec![0_u8; 512]).unwrap();
+    let result = Command::new(WBASH)
+        .current_dir(directory.path())
+        .args(["-c", ". ./binary; printf 'status:%s' \"$?\""])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"status:126");
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("./binary: cannot execute binary file")
+    );
 }
 
 #[test]

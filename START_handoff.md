@@ -25,6 +25,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批修复显式目录执行的 Bash 风格诊断、source 二进制文件状态与 NUL 处理，并增加原始 `.right` 断言审计开关。fmt、Clippy、release、完整 Windows 串行测试（entry 549/549、interactive 66/66）、package、verify-package 133/133 和 OpenSSH 通过。发布 SHA-256：`f5f5279a11f718113cdd89f0ce6253860f7163750b1ec6bafa665cf6a1e990d9`。
+- 固定矩阵 `target/centos-source-binary-final-20270102-{0,16,32,48,64}` 共 79 组 passed=true、双端 status=0，五份报告及 P0-DATA/P0-END 完整。`--original-assertions` 使用原始 `.right` 及现有 Windows 输入夹具，nameref、new-exp 双端 0，execscript 仍失败（路径、Shell 身份和 Linux 二进制差异）。适配差分通过不等于官方原始测试全部通过，正式基线仍为 76/79，长期目标未完成。
+
 - 本批恢复子 Shell 自建 CHLD trap 对自身子进程完成事件的调度，新增回归。fmt、Clippy、release、完整 Windows 串行测试（entry 547/547、interactive 66/66）、package、133/133 和 OpenSSH 通过。发布 SHA-256：`f0e3a881c96cde5d56a3ae60a52b0143c2a426af17eb0a71273b7a57bf84d885`。
 - 固定矩阵 `target/centos-chld-final-20270102-{0,16,32,48,64}` 报告和 P0 标记完整；trap 参考端首轮因 trace 顺序返回 1，单独复核 `target/centos-chld-trap-recheck-20270102` 双端 0。其余组双端 0。正式基线仍为 76/79，长期目标未完成。
 

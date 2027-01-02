@@ -5586,18 +5586,10 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
             b"wbash: notthere: No such file or directory",
         )
         .replace(
-            b"./execscript: line 40: /: Is a directory\n126\n",
-            b"wbash: /: is a directory\n126\n",
-        )
-        .replace(
             b"/: /: Is a directory\n126\n",
             b"wbash: /: Is a directory\n126\n",
         )
         .replace(b"./exec3.sub: line 3: /tmp/bash-notthere", b"./exec3.sub: line 3: ./bash-notthere")
-        .replace(
-            b"./execscript: line 47: .: /: is a directory\n1\n126\n0\n",
-            b"./execscript: line 47: .: /: is a directory\n1\n1\n0\n",
-        )
     )
     windows_exec_files["bin/sh"] = b""
     windows_new_exp_files = dict(fixtures["new-exp"])
@@ -5784,12 +5776,26 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--bash-upstream-archive", type=Path)
     parser.add_argument("--case", dest="selected_cases", action="append")
+    parser.add_argument("--original-assertions", action="store_true")
     options = parser.parse_args()
     if options.bash_upstream_archive:
         try:
             CASES.extend(upstream_bash_tests(options.bash_upstream_archive))
         except (OSError, ValueError, tarfile.TarError) as error:
             parser.error(str(error))
+    if options.original_assertions:
+        groups = {"execscript": "exec", "nameref": "nameref", "new-exp": "new-exp"}
+        if not options.bash_upstream_archive:
+            parser.error("--original-assertions requires --bash-upstream-archive")
+        with tarfile.open(options.bash_upstream_archive, "r:gz") as archive:
+            for group, stem in groups.items():
+                case = next(case for case in CASES if case.name == f"upstream-run-{group}")
+                files = dict(case.windows_files or case.files)
+                with archive.extractfile(f"bash-4.4/tests/{stem}.right") as source:
+                    files[f"{stem}.right"] = source.read().replace(b"\r\n", b"\n")
+                case.windows_files = files
+        if not options.selected_cases:
+            options.selected_cases = [f"upstream-run-{group}" for group in groups]
     if options.selected_cases:
         selected = set(options.selected_cases)
         unknown = selected - {case.name for case in CASES}
