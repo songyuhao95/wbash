@@ -44,6 +44,38 @@ impl Drop for TestDirectory {
 
 #[test]
 #[cfg(windows)]
+fn script_search_skips_files_without_windows_execute_access() {
+    let directory = TestDirectory::new();
+    let denied = directory.path().join("denied");
+    let allowed = directory.path().join("allowed");
+    fs::create_dir(&denied).unwrap();
+    fs::create_dir(&allowed).unwrap();
+    fs::write(denied.join("probe"), b"printf denied").unwrap();
+    fs::write(allowed.join("probe"), b"printf allowed").unwrap();
+    let result = Command::new("icacls.exe")
+        .arg(denied.join("probe"))
+        .args(["/deny", "*S-1-1-0:(X)"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let output = Command::new(WBASH)
+        .args([
+            "-c",
+            "PATH=./denied:./allowed; probe; printf '\\n'; ./denied/probe; printf 'status:%s\\n' \"$?\"",
+        ])
+        .current_dir(directory.path())
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, b"allowed\nstatus:126\n", "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Permission denied"),
+        "{output:?}"
+    );
+}
+
+#[test]
+#[cfg(windows)]
 fn shell_history_tracks_script_commands_and_fc_substitutions() {
     let directory = TestDirectory::new();
     let history = directory.path().join("历史 文件");

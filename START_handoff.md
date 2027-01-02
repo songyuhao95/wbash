@@ -25,9 +25,10 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
-- 本批增加 nameref、new-exp 官方夹具逐文件校验：参考端须与归档一致，Windows 仅允许 new-exp 两个脚本的临时路径替换，禁止使用生成的辅助脚本。定向篡改验证被拒绝。Windows 完整串行测试、fmt、Clippy、release、package、verify-package 133/133 和 OpenSSH 通过。发布 SHA-256：`78647d7150f65bdcca9403bf99054cac168929950082b021b3af609a782d1bb8`。
-- 正式通过组由 76/79 增至 **78/79**：nameref、new-exp 的夹具校验和原始期望审计双端 status=0，见 `target/centos-fixture-original-da5622a8d96b4696a19296ce36d1c93c`。new-exp 的路径映射仅替换临时文件路径与对应诊断路径。execscript 仍有权限相关夹具适配，不能登记正式通过。
-- 固定适配矩阵 `target/centos-fixture-da5622a8d96b4696a19296ce36d1c93c-{0,16,32,48,64}` 覆盖 79 组；trap 参考端调度差异后 `16-trap-2` 单独重跑双端 0。所选报告双端 status=0，P0-DATA/P0-END 完整。长期目标未完成。
+- 正式通过组为 **79/79**。execscript 通过真实 Windows 执行 ACL、只读文件和发布工具路径映射验证；脚本和诊断路径存在平台适配，不代表 Linux 脚本未经适配即可在 Windows 原样运行。
+- `--original-assertions` 对 execscript、nameref、new-exp 校验归档夹具及允许的平台映射，拒绝其他改动；execscript 篡改反例被拒绝。三组原始期望审计双端 status=0，证据为 `target/centos-original-125b0d80a20d499ab07c3e7a8f64291e`。
+- 当前发布包固定适配矩阵：`target/centos-final-543c74027f74497bab2e3def6a5f155b-0`、同前缀 `-16`，以及 `target/centos-final-bbc7c8a9730047ad8f56945b61f45ca0-{32,48,64,trap}`。首次 trap 参考端 status=1（调度顺序差异），保留该报告；独立重跑双端 0。所选 79 组均双端 status=0，P0-DATA/P0-END 和 report.json 完整。
+- 本批定向测试、Windows 完整串行测试、fmt、Clippy、release、package、verify-package 133/133 和真实 OpenSSH SSH/SCP 验证通过。发布 wbash.exe SHA-256：`f0f685191215e3680e4d880e36a3b774f2afb6d2392312a49c33b3b68c627ada`。长期目标仍未完成，继续下列路线。
 
 ### 当前实现亮点
 

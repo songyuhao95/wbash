@@ -4351,6 +4351,7 @@ def compare(guest, shell_driver, package, output):
                         contents = contents.replace(
                             b"{WBASH_EXECUTABLE}", os.fsencode(str(package / "wbash.exe"))
                         )
+                        contents = contents.replace(b"{WBASH_PACKAGE}", os.fsencode(package.as_posix()))
                     if case.name == "upstream-run-type" and file == "type.right":
                         contents = (contents
                             .replace(b"/bin/sh", os.fsencode(str(package / "wbash.exe")))
@@ -4359,6 +4360,9 @@ def compare(guest, shell_driver, package, output):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(contents)
             environment = dict(os.environ, PATH=str(package) + os.pathsep + os.environ["PATH"])
+            if case.name == "upstream-run-execscript":
+                environment["WBASH_ICACLS"] = str(Path(os.environ["SystemRoot"]) / "System32" / "icacls.exe")
+                environment["WBASH_PACKAGE"] = package.as_posix()
             environment.update(case.environment)
             environment.update({
                 name: value.replace("{cwd}", str(directory)).replace(
@@ -5547,12 +5551,14 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
         flags=re.DOTALL,
     )
     assert count == 1
+    original_exec7 = fixtures["execscript"]["exec7.sub"]
     fixtures["execscript"]["exec7.sub"] = (
-        fixtures["execscript"]["exec7.sub"]
+        original_exec7
         .replace(b'[ $UID -eq 0 ] && { echo "exec7.sub: the test suite should not be run as root" >&2 ; }', b":")
         .replace(b"chmod 655 testa/foo", b"chmod 644 testa/foo")
     )
-    fixtures["execscript"]["exec6.sub"] = fixtures["execscript"]["exec6.sub"].replace(
+    original_exec6 = fixtures["execscript"]["exec6.sub"]
+    fixtures["execscript"]["exec6.sub"] = original_exec6.replace(
         b"touch /tmp/notwrite\nchmod 400 /tmp/notwrite",
         b"mkdir /tmp/notwrite",
     ).replace(b"rm -f /tmp/notwrite", b"rmdir /tmp/notwrite")
@@ -5575,18 +5581,17 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
         b"$TMPDIR/bash-notthere", b"/tmp/bash-notthere"
     )
     windows_exec_files["exec6.sub"] = (
-        windows_exec_files["exec6.sub"]
-        .replace(b"touch $TMPDIR/notwrite\nchmod 400 $TMPDIR/notwrite", b"mkdir $TMPDIR/notwrite")
-        .replace(b"rm -f $TMPDIR/notwrite", b"rmdir $TMPDIR/notwrite")
+        original_exec6.replace(b"/tmp", b"$TMPDIR")
+        .replace(b"chmod 400 $TMPDIR/notwrite", b"chmod u-w $TMPDIR/notwrite")
+        .replace(b"rm -f $TMPDIR/notwrite", b"chmod u+w $TMPDIR/notwrite\nrm -f $TMPDIR/notwrite")
     )
     windows_exec_files["exec7.sub"] = (
-        b"[ $UID -eq 0 ] && { echo \"exec7.sub: the test suite should not be run as root\" >&2 ; }\n\n"
-        b": ${TMPDIR:=/tmp}\n\ncd $TMPDIR || { echo \"cannot cd to $TMPDIR\" >&2 ; exit 2; }\n\n"
-        b"mkdir testa testb\necho 'echo \"testb\"' > testb/foo\n\n"
-        b"PATH=$TMPDIR/testa:$TMPDIR/testb $THIS_SH -c foo\n\nrm -rf testa testb\n"
+        original_exec7.replace(b"/tmp", b"$TMPDIR")
+        .replace(b"chmod 655 testa/foo", b'"$WBASH_ICACLS" testa/foo /deny "*S-1-1-0:(X)" >/dev/null')
+        .replace(b"chmod 755 testb/foo", b'"$WBASH_ICACLS" testb/foo /grant "*S-1-1-0:(X)" >/dev/null')
     )
     windows_exec_files["exec10.sub"] = windows_exec_files["exec10.sub"].replace(
-        b"hash cat", b"hash -r"
+        b"xpath=/usr/local/bin:/usr/GNU/bin:/usr/bin:/bin:.", b"xpath=$WBASH_PACKAGE"
     )
     windows_exec_files["exec13.sub"] = windows_exec_files["exec13.sub"].replace(
         b"SRCF=$TMPDIR/bash-src-$$", b"SRCF=./bash-src-$$"
@@ -5598,6 +5603,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
             b"/tmp/bash: notthere: No such file or directory",
             b"{WBASH_EXECUTABLE}: notthere: No such file or directory",
         )
+        .replace(b"PATH = /usr/local/bin:/usr/GNU/bin:/usr/bin:/bin:.", b"PATH = {WBASH_PACKAGE}")
     )
     windows_exec_files["bin/sh"] = bytes(512)
     windows_new_exp_files = dict(fixtures["new-exp"])
@@ -5775,6 +5781,70 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
     ]
 
 
+def validate_execscript_fixtures(archive, reference_files, windows_files):
+    names = {
+        "run-execscript", "execscript", "exec.right",
+        *(f"exec{index}.sub" for index in range(1, 14)),
+    }
+    originals = {}
+    for name in names:
+        with archive.extractfile(f"bash-4.4/tests/{name}") as source:
+            originals[name] = source.read().replace(b"\r\n", b"\n")
+    reference = dict(originals)
+    reference["execscript"], count = re.subn(
+        rb"if \[ \$UID -eq 0 \]; then\n.*?\nfi\n\n",
+        b"if [ $UID -eq 0 ]; then\n:\nfi\n\n",
+        reference["execscript"], count=1, flags=re.DOTALL,
+    )
+    if count != 1:
+        raise ValueError("execscript: missing root guard")
+    reference["execscript"] = reference["execscript"].replace(
+        b"${THIS_SH} -i ./exec8.sub", b"${THIS_SH} -i ./exec8.sub 2>/dev/null"
+    )
+    reference["exec7.sub"] = reference["exec7.sub"].replace(
+        b'[ $UID -eq 0 ] && { echo "exec7.sub: the test suite should not be run as root" >&2 ; }', b":"
+    ).replace(b"chmod 655 testa/foo", b"chmod 644 testa/foo")
+    reference["exec6.sub"] = reference["exec6.sub"].replace(
+        b"touch /tmp/notwrite\nchmod 400 /tmp/notwrite", b"mkdir /tmp/notwrite"
+    ).replace(b"rm -f /tmp/notwrite", b"rmdir /tmp/notwrite")
+    windows = dict(reference)
+    for name, contents in windows.items():
+        if name.endswith((".sub", "execscript", "run-execscript")):
+            windows[name] = contents.replace(b"/tmp", b"$TMPDIR")
+    windows["execscript"] = windows["execscript"].replace(
+        b"${THIS_SH} /bin/sh", b"${THIS_SH} ./bin/sh"
+    ).replace(b"/bin/echo", b"echo")
+    for name in ("run-execscript", "exec3.sub"):
+        windows[name] = windows[name].replace(b"$TMPDIR/bash-notthere", b"/tmp/bash-notthere")
+    windows["exec6.sub"] = originals["exec6.sub"].replace(b"/tmp", b"$TMPDIR").replace(
+        b"chmod 400 $TMPDIR/notwrite", b"chmod u-w $TMPDIR/notwrite"
+    ).replace(b"rm -f $TMPDIR/notwrite", b"chmod u+w $TMPDIR/notwrite\nrm -f $TMPDIR/notwrite")
+    windows["exec7.sub"] = originals["exec7.sub"].replace(b"/tmp", b"$TMPDIR").replace(
+        b"chmod 655 testa/foo", b'"$WBASH_ICACLS" testa/foo /deny "*S-1-1-0:(X)" >/dev/null'
+    ).replace(b"chmod 755 testb/foo", b'"$WBASH_ICACLS" testb/foo /grant "*S-1-1-0:(X)" >/dev/null')
+    windows["exec10.sub"] = windows["exec10.sub"].replace(
+        b"xpath=/usr/local/bin:/usr/GNU/bin:/usr/bin:/bin:.", b"xpath=$WBASH_PACKAGE"
+    )
+    windows["exec13.sub"] = windows["exec13.sub"].replace(
+        b"SRCF=$TMPDIR/bash-src-$$", b"SRCF=./bash-src-$$"
+    )
+    windows["exec.right"] = windows["exec.right"].replace(
+        b"/bin/sh: /bin/sh: cannot execute binary file\n", b"./bin/sh: ./bin/sh: cannot execute binary file\n"
+    ).replace(
+        b"/tmp/bash: notthere: No such file or directory",
+        b"{WBASH_EXECUTABLE}: notthere: No such file or directory",
+    ).replace(b"PATH = /usr/local/bin:/usr/GNU/bin:/usr/bin:/bin:.", b"PATH = {WBASH_PACKAGE}")
+    windows["bin/sh"] = bytes(512)
+    for platform, actual, expected in (
+        ("reference", reference_files, reference), ("windows", windows_files, windows),
+    ):
+        if set(actual) != set(expected):
+            raise ValueError(f"execscript: unexpected {platform} fixture names")
+        for name, contents in expected.items():
+            if actual[name] is None or actual[name].replace(b"\r\n", b"\n") != contents:
+                raise ValueError(f"execscript: modified {platform} fixture {name}")
+
+
 def validate_original_fixtures(archive, group, reference_files, windows_files):
     count = {"nameref": 18, "new-exp": 10}[group]
     expected_names = {
@@ -5820,9 +5890,12 @@ def main():
             for group, stem in groups.items():
                 case = next(case for case in CASES if case.name == f"upstream-run-{group}")
                 files = dict(case.windows_files or case.files)
-                if group in ("nameref", "new-exp"):
+                if group in ("execscript", "nameref", "new-exp"):
                     try:
-                        validate_original_fixtures(archive, group, case.files, files)
+                        if group == "execscript":
+                            validate_execscript_fixtures(archive, case.files, files)
+                        else:
+                            validate_original_fixtures(archive, group, case.files, files)
                     except (KeyError, ValueError, tarfile.TarError) as error:
                         parser.error(str(error))
                 with archive.extractfile(f"bash-4.4/tests/{stem}.right") as source:
@@ -5832,6 +5905,7 @@ def main():
                         files["exec.right"]
                         .replace(b"/bin/sh: /bin/sh: cannot execute binary file\n", b"./bin/sh: ./bin/sh: cannot execute binary file\n")
                         .replace(b"/tmp/bash: notthere: No such file or directory", b"{WBASH_EXECUTABLE}: notthere: No such file or directory")
+                        .replace(b"PATH = /usr/local/bin:/usr/GNU/bin:/usr/bin:/bin:.", b"PATH = {WBASH_PACKAGE}")
                     )
                 case.windows_files = files
         if not options.selected_cases:

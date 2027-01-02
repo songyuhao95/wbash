@@ -24,10 +24,18 @@ pub(crate) fn search_shell_with_path(
         crate::files::split_path_list(&search_path)
     };
     let mut matches = Vec::new();
+    let mut denied = None;
     for directory in directories {
         let candidate = std::path::absolute(directory.join(&path))?;
         let resolved = if is_shell_script(&candidate) {
-            Some(candidate)
+            match script_execute_access(&candidate) {
+                Ok(()) => Some(candidate),
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    denied = Some(error);
+                    None
+                }
+                Err(error) => return Err(error),
+            }
         } else {
             search_with_path(candidate.as_os_str(), false, None)
                 .ok()
@@ -41,10 +49,19 @@ pub(crate) fn search_shell_with_path(
         }
     }
     if matches.is_empty() {
-        Err(io::ErrorKind::NotFound.into())
+        Err(denied.unwrap_or_else(|| io::ErrorKind::NotFound.into()))
     } else {
         Ok(matches)
     }
+}
+
+fn script_execute_access(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_EXECUTE;
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_EXECUTE)
+        .open(path)
+        .map(|_| ())
 }
 
 pub(crate) fn is_shell_script(path: &Path) -> bool {
@@ -86,6 +103,7 @@ fn resolve_script_candidate(candidate: &Path) -> io::Result<PathBuf> {
     if !metadata.is_file() {
         return Err(io::ErrorKind::NotFound.into());
     }
+    script_execute_access(candidate)?;
     std::path::absolute(candidate)
 }
 
