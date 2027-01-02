@@ -25,9 +25,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
-- 本批修复历史搜索期间修饰键误退出，支持正反向查找、失败提示和取消，保留 Unicode 代理项输入。定向及完整 Windows 串行测试、fmt、Clippy、release、package、verify-package 133/133 和 OpenSSH 均通过。发布 SHA-256：`24abf4fd80337c40d8abf0314b78ee30077bdefbe8c2029fba8d1493198b40e8`。
-- `target/centos-interactive-original-57abb73c44d14ea08ec5774c83b3d7e8` 的 nameref、new-exp、execscript 原始期望审计双端 status=0，P0-DATA/P0-END 和报告完整；输入仍有 Windows 平台适配，不等于未经适配的官方通过。
-- 固定适配矩阵 `target/centos-interactive-57abb73c44d14ea08ec5774c83b3d7e8-{0,16,32,48,64}` 覆盖 79 组；trap 首轮参考端调度差异 status=1，`16-trap-retry` 单独重跑双端 0。所选报告双端 status=0，P0-DATA/P0-END 完整。正式基线仍为 76/79，长期目标未完成。
+- 本批为交互编辑增加剪切环、Ctrl+Y 和 Alt+Y，支持连续剪切合并与 Unicode。定向及完整 Windows 串行测试、fmt、Clippy、release、package、verify-package 133/133 和 OpenSSH 均通过。发布 SHA-256：`78647d7150f65bdcca9403bf99054cac168929950082b021b3af609a782d1bb8`。
+- `target/centos-killring-original-b5c8944db6bc4140ac09fc656bc2deb1` 的 nameref、new-exp、execscript 原始期望审计双端 status=0，P0-DATA/P0-END 和报告完整；输入仍有 Windows 平台适配，不等于未经适配的官方通过。
+- 固定适配矩阵 `target/centos-killring-cc829d299df2451bb9511ea5e564e7e5-{0,16}` 与 `target/centos-killring-b5c8944db6bc4140ac09fc656bc2deb1-{trap-2,32,48,64}` 覆盖 79 组。trap 参考端两次调度差异 status=1 后单独重跑双端 0；所选报告双端 status=0，P0-DATA/P0-END 完整。正式基线仍为 76/79，长期目标未完成。
 
 ### 当前实现亮点
 

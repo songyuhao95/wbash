@@ -561,6 +561,27 @@ fn line_editor_searches_history_and_edits_with_shortcuts() {
 }
 
 #[test]
+fn line_editor_yanks_and_cycles_killed_text() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("printf '旧😀' > result\u{15}printf '新' > result\u{15}\u{19}\u{1b}y\r");
+    shell.expect("wbash$");
+    assert_eq!(
+        fs::read(directory.path().join("result")).unwrap(),
+        "旧😀".as_bytes()
+    );
+    shell.send("\u{19}\r");
+    shell.expect("wbash$");
+    assert_eq!(
+        fs::read(directory.path().join("result")).unwrap(),
+        "旧😀".as_bytes()
+    );
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn history_search_does_not_wrap_and_can_change_direction() {
     let directory = tempfile::tempdir().unwrap();
     let history = directory.path().join("history");

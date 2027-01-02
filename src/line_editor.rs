@@ -672,6 +672,31 @@ fn next_word_boundary(line: &str, cursor: usize) -> usize {
     position
 }
 
+fn kill_range(
+    line: &mut String,
+    range: std::ops::Range<usize>,
+    ring: &mut Vec<String>,
+    backward: bool,
+    merge: bool,
+) -> bool {
+    if range.is_empty() {
+        return false;
+    }
+    let removed = line[range.clone()].to_owned();
+    line.replace_range(range, "");
+    if merge && let Some(previous) = ring.first_mut() {
+        if backward {
+            previous.insert_str(0, &removed);
+        } else {
+            previous.push_str(&removed);
+        }
+    } else {
+        ring.insert(0, removed);
+        ring.truncate(60);
+    }
+    true
+}
+
 fn transpose_characters(line: &mut String, cursor: &mut usize) {
     if *cursor == 0 || line.is_empty() {
         return;
@@ -766,6 +791,8 @@ impl LineEditor {
         let mut surrogate = None;
         let mut last_tab = false;
         let mut pending_meta = false;
+        let mut last_kill = false;
+        let mut last_yank: Option<(usize, usize)> = None;
         let prompt = crate::interactive::prompt_text(state, "PS1", "wbash$ ", status);
         display.draw(&prompt, &line, cursor)?;
         loop {
@@ -890,17 +917,37 @@ impl LineEditor {
                 }
                 search = None;
             }
+            let merge_kill = last_kill;
+            last_kill = false;
+            let previous_yank = last_yank.take();
             if let Some(letter) = meta_letter {
                 match letter {
                     'B' => cursor = previous_word_boundary(&line, cursor),
                     'F' => cursor = next_word_boundary(&line, cursor),
                     'D' => {
                         let end = next_word_boundary(&line, cursor);
-                        line.replace_range(cursor..end, "");
+                        last_kill = kill_range(
+                            &mut line,
+                            cursor..end,
+                            &mut state.readline_kill_ring,
+                            false,
+                            merge_kill,
+                        );
+                    }
+                    'Y' => {
+                        if let Some((start, end)) = previous_yank
+                            && !state.readline_kill_ring.is_empty()
+                        {
+                            state.readline_kill_ring.rotate_left(1);
+                            let value = &state.readline_kill_ring[0];
+                            line.replace_range(start..end, value);
+                            cursor = start + value.len();
+                            last_yank = Some((start, cursor));
+                        }
                     }
                     _ => {}
                 }
-                if matches!(letter, 'B' | 'F' | 'D') {
+                if matches!(letter, 'B' | 'F' | 'D' | 'Y') {
                     last_tab = false;
                     display.draw(&prompt, &line, cursor)?;
                     continue;
@@ -940,11 +987,24 @@ impl LineEditor {
                     line.replace_range(cursor..next_boundary(&line, cursor), "");
                 }
                 (_, Some('U')) => {
-                    line.replace_range(..cursor, "");
+                    last_kill = kill_range(
+                        &mut line,
+                        0..cursor,
+                        &mut state.readline_kill_ring,
+                        true,
+                        merge_kill,
+                    );
                     cursor = 0;
                 }
                 (_, Some('K')) => {
-                    line.truncate(cursor);
+                    let end = line.len();
+                    last_kill = kill_range(
+                        &mut line,
+                        cursor..end,
+                        &mut state.readline_kill_ring,
+                        false,
+                        merge_kill,
+                    );
                 }
                 (_, Some('W')) => {
                     let mut previous = cursor;
@@ -964,8 +1024,22 @@ impl LineEditor {
                     {
                         previous = previous_boundary(&line, previous);
                     }
-                    line.replace_range(previous..cursor, "");
+                    last_kill = kill_range(
+                        &mut line,
+                        previous..cursor,
+                        &mut state.readline_kill_ring,
+                        true,
+                        merge_kill,
+                    );
                     cursor = previous;
+                }
+                (_, Some('Y')) => {
+                    if let Some(value) = state.readline_kill_ring.first() {
+                        let start = cursor;
+                        line.insert_str(cursor, value);
+                        cursor += value.len();
+                        last_yank = Some((start, cursor));
+                    }
                 }
                 (_, Some('T')) => {
                     transpose_characters(&mut line, &mut cursor);
