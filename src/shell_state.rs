@@ -5949,10 +5949,18 @@ impl ShellState {
             match mode {
                 's' => {
                     self.disabled_shopt.remove(&option);
+                    if option == "extdebug" {
+                        self.set_option("functrace", true);
+                        self.set_option("errtrace", true);
+                    }
                     self.shopt.insert(option);
                 }
                 'u' => {
                     self.shopt.remove(&option);
+                    if option == "extdebug" {
+                        self.set_option("functrace", false);
+                        self.set_option("errtrace", false);
+                    }
                     self.disabled_shopt.insert(option);
                 }
                 'q' => status |= i32::from(!self.shopt_enabled(&option)),

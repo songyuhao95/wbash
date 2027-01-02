@@ -3116,7 +3116,7 @@ fn run_case(compound: CaseCommand, streams: &mut Streams, session: &mut Session<
     session.line = sequence_first_line;
     if session.run_debug_trap(&debug_command, Some(streams)) {
         session.line = saved_line;
-        return 2;
+        return session.status;
     }
     session.line = saved_line;
     let result = (|| -> io::Result<i32> {
@@ -3243,7 +3243,7 @@ fn run_for(compound: ForCommand, streams: &mut Streams, session: &mut Session<'_
         let stopped = session.run_debug_trap(&compound.debug_command, Some(streams));
         session.line = control_outer_line;
         if stopped {
-            status = 2;
+            status = session.status;
             break;
         }
         session.trace(
@@ -3484,7 +3484,7 @@ fn evaluate_arithmetic_for(
     let stopped = session.run_debug_trap(&debug_command, Some(streams));
     session.line = previous_line;
     if stopped {
-        return Err(2);
+        return Err(session.status);
     }
     let result = crate::shell::arithmetic_word(expression)
         .and_then(|word| session.resolve_word(word, true, &mut None, streams))
@@ -4185,7 +4185,13 @@ impl<'a> Session<'a> {
         {
             return false;
         }
-        let Some(action) = self.state.traps.get("DEBUG").cloned() else {
+        let Some(action) = self
+            .state
+            .traps
+            .get("DEBUG")
+            .filter(|action| !action.is_empty())
+            .cloned()
+        else {
             return false;
         };
         let streams = inherited
@@ -4195,6 +4201,7 @@ impl<'a> Session<'a> {
             .flatten()
             .unwrap_or_default();
         let previous_command = self.state.debug_trap_command.replace(command.to_owned());
+        let previous_status = self.status;
         let pipeline_status = self.state.save_pipeline_status();
         let previous_command_line = self.command_line;
         self.debug_trap_active = true;
@@ -4208,7 +4215,20 @@ impl<'a> Session<'a> {
         self.state.debug_trap_command = previous_command;
         self.command_line = previous_command_line;
         self.debug_trap_active = false;
-        self.status == 2
+        if self.sequence_stopped() {
+            return true;
+        }
+        let skip = self.state.shopt_enabled("extdebug") && self.status != 0;
+        if skip {
+            if self.status == 2 && (self.function_depth > 0 || self.source_depth > 0) {
+                self.return_requested = true;
+            } else {
+                self.status = 0;
+            }
+        } else {
+            self.status = previous_status;
+        }
+        skip
     }
 
     fn run_return_trap(&mut self, inherited: Option<&Streams>) {
@@ -5443,7 +5463,7 @@ fn run_pipeline_inner(
             && !debug_command.is_empty()
             && session.run_debug_trap(debug_command, inherited)
         {
-            return Some(2);
+            return Some(session.status);
         }
         let source = stage.substitution_source.take().or_else(|| {
             let declaration = stage
@@ -5529,7 +5549,7 @@ fn run_pipeline_inner(
             && !debug_command.is_empty()
             && session.run_debug_trap(debug_command, inherited)
         {
-            return Some(2);
+            return Some(session.status);
         }
         let exec_redirected = std::mem::take(&mut session.exec_redirected);
         let saved_input = session.exec_streams.input.take();
@@ -7900,6 +7920,7 @@ fn execute_prepared(
             };
             session.line = entry_line;
             if session.run_debug_trap(name, Some(&streams)) {
+                let status = session.status;
                 session.return_requested = false;
                 session.function_depth -= 1;
                 session.state.leave_named_function();
@@ -7910,7 +7931,7 @@ fn execute_prepared(
                 if let Some(scope) = scope {
                     scope.leave(session);
                 }
-                return StageResult::Status(2);
+                return StageResult::Status(status);
             }
             session.line = caller_line;
         }

@@ -25,10 +25,10 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
-- 正式通过组为 **79/79**。execscript 通过真实 Windows 执行 ACL、只读文件和发布工具路径映射验证；脚本和诊断路径存在平台适配，不代表 Linux 脚本未经适配即可在 Windows 原样运行。
-- `--original-assertions` 对 execscript、nameref、new-exp 校验归档夹具及允许的平台映射，拒绝其他改动；execscript 篡改反例被拒绝。三组原始期望审计双端 status=0，证据为 `target/centos-original-125b0d80a20d499ab07c3e7a8f64291e`。
-- 当前发布包固定适配矩阵：`target/centos-final-543c74027f74497bab2e3def6a5f155b-0`、同前缀 `-16`，以及 `target/centos-final-bbc7c8a9730047ad8f56945b61f45ca0-{32,48,64,trap}`。首次 trap 参考端 status=1（调度顺序差异），保留该报告；独立重跑双端 0。所选 79 组均双端 status=0，P0-DATA/P0-END 和 report.json 完整。
-- 本批定向测试、Windows 完整串行测试、fmt、Clippy、release、package、verify-package 133/133 和真实 OpenSSH SSH/SCP 验证通过。发布 wbash.exe SHA-256：`f0f685191215e3680e4d880e36a3b774f2afb6d2392312a49c33b3b68c627ada`。长期目标仍未完成，继续下列路线。
+- 正式通过组为 **79/79**。execscript 使用真实 Windows 执行 ACL、只读文件和发布工具路径映射；脚本及诊断路径存在平台适配。原始期望审计校验 execscript、nameref、new-exp 的归档夹具及允许的映射。
+- 本批修复 DEBUG 的状态恢复、非 extdebug 下不跳过命令、extdebug 非零跳过及函数返回，并使 extdebug 同步切换 functrace/errtrace。使用固定 CentOS 定向对照，校正了两项与参考端不符的旧测试预期。
+- 当前发布包矩阵：`target/centos-debug-final-ef32e60e5d80424aba489ed98e8ce0de-0` 中 jobs 首次 Windows 拒绝访问、status=1；独立双端零报告为 `target/centos-debug-jobs-3151d79fe59e452f9df20aab0827482d`。其余批次为 `target/centos-debug-final-ac6c2bc8fa67498b886efbe2393768bf-{16,32,48,64}`，trap 参考端调度差异的独立双端零报告为 `target/centos-debug-trap-86bf07b130e446e8814124920bc376a2`。保留失败报告，所选 79 组双端零及 P0-DATA/P0-END 完整。
+- 三组原始期望审计双端零：`target/centos-debug-original-8d3c1aab8aa7470db9f5bb0bd4a5b532`。本批定向测试、Windows 完整串行测试、fmt、Clippy、release、package、verify-package 133/133 和 OpenSSH SSH/SCP 验证通过。发布 wbash.exe SHA-256：`43189423d876b991264a91eac3f145438ef62541bac033526117ee8ae966f5a5`。长期目标仍未完成。
 
 ### 当前实现亮点
 

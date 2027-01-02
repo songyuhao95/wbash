@@ -10068,11 +10068,61 @@ fn functrace_short_options_toggle_the_shell_option() {
 }
 
 #[test]
+fn extdebug_toggles_function_and_error_tracing() {
+    let result = Command::new(WBASH)
+        .args([
+            "-c",
+            r#"set -T -E; shopt -s extdebug; [[ -o functrace ]]; printf 'T:%s\n' "$?"; [[ -o errtrace ]]; printf 'E:%s\n' "$?"; shopt -u extdebug; [[ -o functrace ]]; printf 'T:%s\n' "$?"; [[ -o errtrace ]]; printf 'E:%s\n' "$?""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"T:0\nE:0\nT:1\nE:1\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn debug_traps_preserve_status_and_only_skip_with_extdebug() {
+    let cases = [
+        (
+            r#"trap '(exit 2)' DEBUG; false; printf 'after:%s\n' "$?""#,
+            b"after:1\n".as_slice(),
+        ),
+        (
+            r#"trap ':' DEBUG; (exit 2); printf 'after:%s\n' "$?""#,
+            b"after:2\n".as_slice(),
+        ),
+        (
+            r#"shopt -s extdebug; trap '' DEBUG; (exit 2); printf 'after:%s\n' "$?""#,
+            b"after:2\n".as_slice(),
+        ),
+        (
+            r#"shopt -s extdebug; trap 'if [[ $BASH_COMMAND == "printf skip" ]]; then false; else :; fi' DEBUG; false; printf skip; printf 'after:%s\n' "$?""#,
+            b"after:0\n".as_slice(),
+        ),
+        (
+            r#"shopt -s extdebug; f(){ printf before; printf skip; printf unreachable; }; trap 'if [[ $BASH_COMMAND == "printf skip" ]]; then (exit 2); else :; fi' DEBUG; f; printf 'after:%s\n' "$?""#,
+            b"beforeafter:2\n".as_slice(),
+        ),
+        (
+            r#"shopt -s extdebug; f(){ printf before; printf skip; printf end; }; trap 'if [[ $BASH_COMMAND == "printf skip" ]]; then false; else :; fi' DEBUG; f; printf 'after:%s\n' "$?""#,
+            b"beforeendafter:0\n".as_slice(),
+        ),
+    ];
+    for (source, expected) in cases {
+        let result = Command::new(WBASH).args(["-c", source]).output().unwrap();
+        assert!(result.status.success(), "{source}: {result:?}");
+        assert_eq!(result.stdout, expected, "{source}: {result:?}");
+        assert!(result.stderr.is_empty(), "{source}: {result:?}");
+    }
+}
+
+#[test]
 fn debug_trap_return_two_skips_the_current_command() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
             "-c",
-            "debug_exit=0; print_trap() { printf 'debug:%s\\n' \"$1\"; if [ \"$debug_exit\" -eq 2 ]; then debug_exit=0; return 2; fi; }; trap 'print_trap $LINENO' DEBUG; x=1; debug_exit=2; x=2; printf 'x=%s\\n' \"$x\"",
+            "shopt -s extdebug; debug_exit=0; print_trap() { printf 'debug:%s\\n' \"$1\"; if [ \"$debug_exit\" -eq 2 ]; then debug_exit=0; return 2; fi; }; trap 'print_trap $LINENO' DEBUG; x=1; debug_exit=2; x=2; printf 'x=%s\\n' \"$x\"",
         ])
         .output()
         .unwrap();
@@ -10103,7 +10153,7 @@ fn arithmetic_for_debug_return_two_skips_the_loop() {
     let result = Command::new(WBASH)
         .args([
             "-c",
-            r#"skip_for() { case "$BASH_COMMAND" in \(\(index=0\)\)) return 2;; esac; }; trap skip_for DEBUG; for ((index=0; index<2; index++)); do printf body; done; printf after"#,
+            r#"shopt -s extdebug; skip_for() { case "$BASH_COMMAND" in \(\(index=0\)\)) return 2;; esac; }; trap skip_for DEBUG; for ((index=0; index<2; index++)); do printf body; done; printf after"#,
         ])
         .output()
         .unwrap();
@@ -10477,7 +10527,7 @@ fn debug_trap_actions_do_not_trigger_return_traps() {
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"D\nD\nD\nD\nD\nR\n", "{result:?}");
+    assert_eq!(result.stdout, b"D\nD\nD\nD\nD\nD\nD\nD\nR\n", "{result:?}");
     assert!(result.stderr.is_empty(), "{result:?}");
 }
 
@@ -10518,16 +10568,16 @@ fn exit_trap_remains_installed_while_it_runs() {
 }
 
 #[test]
-fn extdebug_without_functrace_does_not_inherit_return_traps() {
+fn extdebug_enables_return_tracing_until_functrace_is_disabled() {
     let output = Command::new(WBASH)
         .args([
             "-c",
-            r#"shopt -s extdebug; trap 'printf "return:%s\n" "$FUNCNAME"' RETURN; f() { :; }; f"#,
+            r#"shopt -s extdebug; trap 'printf "return:%s\n" "$FUNCNAME"' RETURN; f() { :; }; f; set +T; f"#,
         ])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(output.stdout, b"return:f\n", "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
 }
 
