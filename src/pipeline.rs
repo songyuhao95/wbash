@@ -4255,6 +4255,12 @@ impl<'a> Session<'a> {
 
     fn dispatch_signals(&mut self, inherited: Option<&Streams>) {
         self.state.refresh_background_jobs();
+        if !self.active_signals.contains(&17) {
+            let completed = std::mem::take(&mut self.state.pending_background_chld);
+            self.state
+                .pending_signals
+                .extend((0..completed).map(|_| 17));
+        }
         self.state
             .pending_signals
             .extend(children::take_pending_signals());
@@ -4299,6 +4305,12 @@ impl<'a> Session<'a> {
             if self.sequence_stopped() {
                 break;
             }
+        }
+        if self.state.pending_background_chld > 0
+            && !self.active_signals.contains(&17)
+            && !self.sequence_stopped()
+        {
+            self.dispatch_signals(inherited);
         }
     }
 
@@ -8276,6 +8288,17 @@ fn execute_prepared(
         let path_variable = session.state.variable("PATH").unwrap_or_default();
         match external::resolve_with_path(program, &path_variable) {
             Ok(executable) => {
+                if let Some(script_path) =
+                    external::earlier_script(program, &path_variable, &executable)
+                {
+                    return spawn_script_command(
+                        session,
+                        &mut streams,
+                        program,
+                        script_path,
+                        arguments,
+                    );
+                }
                 if let Some(name) = command_name {
                     session.state.remember_command(name, &executable);
                 }
@@ -8317,16 +8340,13 @@ fn execute_prepared(
                         return launch_failed(&mut streams, program, error, 126);
                     }
                 };
-                let executable = match std::env::current_exe() {
-                    Ok(executable) => executable,
-                    Err(error) => return launch_failed(&mut streams, program, error, 126),
-                };
-                let mut operands = Vec::with_capacity(arguments.len() + 3);
-                operands.push(crate::pipeline::SCRIPT_PATH_FLAG.into());
-                operands.push(program.to_os_string());
-                operands.push(script_path.into_os_string());
-                operands.extend_from_slice(arguments);
-                return spawn_shell(session, &mut streams, program, &executable, &operands);
+                return spawn_script_command(
+                    session,
+                    &mut streams,
+                    program,
+                    script_path,
+                    arguments,
+                );
             }
             Err(error) => {
                 if error.kind() == io::ErrorKind::NotFound {
@@ -8342,6 +8362,25 @@ fn execute_prepared(
         }
     };
     spawn(session, &mut streams, program, &executable, arguments, true)
+}
+
+fn spawn_script_command(
+    session: &mut Session<'_>,
+    streams: &mut Streams,
+    program: &OsStr,
+    script_path: std::path::PathBuf,
+    arguments: &[OsString],
+) -> StageResult {
+    let executable = match std::env::current_exe() {
+        Ok(executable) => executable,
+        Err(error) => return launch_failed(streams, program, error, 126),
+    };
+    let mut operands = Vec::with_capacity(arguments.len() + 3);
+    operands.push(SCRIPT_PATH_FLAG.into());
+    operands.push(program.to_os_string());
+    operands.push(script_path.into_os_string());
+    operands.extend_from_slice(arguments);
+    spawn_shell(session, streams, program, &executable, &operands)
 }
 
 fn is_wbash_executable(program: &OsString) -> bool {

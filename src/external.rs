@@ -2,6 +2,33 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+#[allow(dead_code)]
+pub(crate) fn earlier_script(
+    program: &OsStr,
+    path_variable: &OsStr,
+    executable: &Path,
+) -> Option<PathBuf> {
+    let path = crate::files::windows_path(program);
+    if is_explicit_path(&path) {
+        return None;
+    }
+    for directory in crate::files::split_path_list(path_variable) {
+        let candidate = std::path::absolute(directory.join(&path)).ok()?;
+        if candidate.is_file()
+            && !is_pe_executable(&candidate)
+            && !candidate
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+        {
+            return Some(candidate);
+        }
+        if executable.parent() == candidate.parent() {
+            return None;
+        }
+    }
+    None
+}
+
 pub fn resolve(program: &OsStr) -> io::Result<PathBuf> {
     let mut matches = search(program, false)?;
     Ok(matches.remove(0))

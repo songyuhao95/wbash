@@ -3361,6 +3361,30 @@ fn public_source_searches_path_only_when_sourcepath_is_enabled() {
 }
 
 #[test]
+fn public_path_search_prefers_an_earlier_shell_script_to_a_later_executable() {
+    let directory = TestDirectory::new();
+    let scripts = directory.path().join("scripts");
+    let binaries = directory.path().join("binaries");
+    fs::create_dir(&scripts).unwrap();
+    fs::create_dir(&binaries).unwrap();
+    fs::write(scripts.join("pathprobe"), b"printf script").unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_wbash"), binaries.join("pathprobe.exe")).unwrap();
+    for (paths, expected) in [
+        ([&scripts, &binaries], b"script".as_slice()),
+        ([&binaries, &scripts], b"native".as_slice()),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+            .env("PATH", std::env::join_paths(paths).unwrap())
+            .args(["-c", "pathprobe -c 'printf native'"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        assert_eq!(result.stdout, expected, "{result:?}");
+        assert!(result.stderr.is_empty(), "{result:?}");
+    }
+}
+
+#[test]
 fn public_source_uses_temporary_assignment_prefixes() {
     let directory = TestDirectory::new();
     let path_directory = directory.path().join("scripts");
@@ -11183,6 +11207,23 @@ cat chld"#,
         .unwrap();
     assert_eq!(result.status.code(), Some(0), "{result:?}");
     assert_eq!(result.stdout, b"chld:0\nchld:0\nchld:0\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn chld_trap_does_not_retrigger_for_its_own_foreground_children() {
+    let binary = env!("CARGO_BIN_EXE_wbash").replace('\\', "/");
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .env("WBASH_PROBE", binary)
+        .env_remove("BASH_ENV")
+        .args([
+            "-c",
+            r#"trap '"$WBASH_PROBE" -c :; printf C' CHLD; "$WBASH_PROBE" -c :; :; :; printf done"#,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, b"Cdone");
     assert!(result.stderr.is_empty(), "{result:?}");
 }
 

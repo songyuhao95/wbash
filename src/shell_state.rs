@@ -650,6 +650,8 @@ pub struct ShellState {
     #[serde(skip)]
     pub(crate) pending_signals: Vec<i32>,
     #[serde(skip)]
+    pub(crate) pending_background_chld: usize,
+    #[serde(skip)]
     pub(crate) random_seed: Cell<i64>,
     #[serde(skip)]
     pub(crate) last_random_value: Cell<i32>,
@@ -4984,7 +4986,7 @@ impl ShellState {
             }
         }
         if chld_trapped {
-            self.pending_signals.extend((0..completed).map(|_| 17));
+            self.pending_background_chld += completed;
         }
     }
 
