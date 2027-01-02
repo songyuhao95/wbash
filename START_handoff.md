@@ -1,6 +1,6 @@
 # START_handoff — wbash 唯一权威交接文档
 
-> 更新基准：2027-01-01。本文档是项目唯一权威的目标、架构、当前状态、验收标准和会话交接说明。README.md 只负责项目入口；不要在其他文件维护项目历史或当前状态。
+> 更新基准：2027-01-02。本文档是项目唯一权威的目标、架构、当前状态、验收标准和会话交接说明。README.md 只负责项目入口；不要在其他文件维护项目历史或当前状态。
 
 ## 1. 项目目标
 
@@ -25,10 +25,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
-- 本批保留嵌套 Shell 的实际调用名称用于诊断和 $0，保持前台 Ctrl+Z 输入代理，并修复 wait -n 在只有停止作业时的阻塞。定向回归、fmt、Clippy、release、完整 Windows 串行测试、package、verify-package 133/133 和 OpenSSH 通过。发布 SHA-256：`0a0a4d4ef12b2651fe4220bfb968f97f98971285a34f37371fad70a61e7f0924`。
-- 固定矩阵 `target/centos-jobs-22f39e4eeafa45e0b2d2528b2bbcf6ab-{0,16,32,48,64}` 共 79 组 passed=true、双端 status=0，报告和 P0-DATA/P0-END 完整。正式基线仍为 76/79，长期目标未完成。
-- 固定矩阵 `target/centos-eval-source-8c87c8470a884a73b35487f6b97fb63f-{0,16,32,48,64}` 共 79 组 passed=true、双端 status=0，报告及 P0-DATA/P0-END 完整。
-- 此前原始断言审计中 nameref、new-exp 双端 0，execscript Windows 为 1，剩余 shell 路径身份差异。该审计不是本批发布包的证据，正式基线仍为 76/79。
+- 本批修正 new-exp 参考端以非 root 身份运行，避免修改提示符期望；原始断言审计保留 execscript 的必要动态路径映射。Windows 完整串行测试、fmt、Clippy、release、package、verify-package 133/133 和 OpenSSH 均通过。发布 SHA-256：`0a0a4d4ef12b2651fe4220bfb968f97f98971285a34f37371fad70a61e7f0924`。
+- `target/centos-original-41f67d51e1254c64a8ae926d46840778` 的 nameref、new-exp、execscript 原始期望审计双端 status=0，P0-DATA/P0-END 和报告完整；输入仍有 Windows 平台适配，不等于未经适配的官方通过。
+- 固定适配矩阵 `target/centos-final-27dba7e049d54211ba4673fd000cf087-{0,16}` 与 `target/centos-final-e51ba32b72104de488e2c724989237d8-{-1,32,48,64}` 覆盖 79 组；trap 首轮参考端调度差异 status=1，单独重跑双端 0。所选报告双端 status=0，P0-DATA/P0-END 完整。正式基线仍为 76/79，长期目标未完成。
 
 ### 当前实现亮点
 

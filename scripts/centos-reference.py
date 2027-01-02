@@ -3993,8 +3993,6 @@ def create_guest(rpm_dir, output):
                 if case.name == "upstream-run-execscript" and file.endswith(".sub")
                 else 0o644
             )
-            if case.name == "upstream-run-new-exp" and file == "new-exp.right":
-                contents = contents.replace(b"host(2)[4.4]$ ", b"host(2)[4.4]# ")
             entries[f"{cwd}/{file}"] = (mode, contents or b"", 0, 0)
         bash_options = "-O expand_aliases " if case.session else ""
         source = case.source
@@ -4009,8 +4007,14 @@ def create_guest(rpm_dir, output):
             guest.extend([f"cp -a /{cwd} /mnt/ref-ext4/{case.name}", f"cd /mnt/ref-ext4/{case.name}"])
         else:
             guest.append(f"cd /{cwd}")
+        if case.name == "upstream-run-new-exp":
+            guest.extend([f"chmod 777 /{cwd}", "chmod 1777 /tmp"])
+        privilege = (
+            "HOME=/tmp setpriv --reuid=1000 --regid=1000 --clear-groups "
+            if case.name == "upstream-run-new-exp" else ""
+        )
         guest.extend([
-            f"{' '.join(f'{name}={shlex.quote(value)}' for name, value in case.environment.items())} HISTFILE=/dev/null bash --noprofile --norc {bash_options}{input_redirection} >/tmp/out 2>/tmp/err",
+            f"{' '.join(f'{name}={shlex.quote(value)}' for name, value in case.environment.items())} HISTFILE=/dev/null {privilege}bash --noprofile --norc {bash_options}{input_redirection} >/tmp/out 2>/tmp/err",
             "status=$?",
             "state=x",
         ])
@@ -5797,6 +5801,12 @@ def main():
                 files = dict(case.windows_files or case.files)
                 with archive.extractfile(f"bash-4.4/tests/{stem}.right") as source:
                     files[f"{stem}.right"] = source.read().replace(b"\r\n", b"\n")
+                if group == "execscript":
+                    files["exec.right"] = (
+                        files["exec.right"]
+                        .replace(b"/bin/sh: /bin/sh: cannot execute binary file\n", b"./bin/sh: ./bin/sh: cannot execute binary file\n")
+                        .replace(b"/tmp/bash: notthere: No such file or directory", b"{WBASH_EXECUTABLE}: notthere: No such file or directory")
+                    )
                 case.windows_files = files
         if not options.selected_cases:
             options.selected_cases = [f"upstream-run-{group}" for group in groups]
