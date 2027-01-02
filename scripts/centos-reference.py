@@ -230,6 +230,11 @@ printf 'declare:<%s>\\n' "$status"
 """
 
 CASES = [
+    Case("public-exec-compound-redirections",
+         "exec 3>&1; exec >outer; { printf inner; } >inner; printf after; "
+         "{ exec >nested; printf nested; } >temporary; printf end; exec 1>&3; "
+         "for name in outer inner nested temporary; do printf '%s:' \"$name\"; "
+         "cat \"$name\"; printf '\\n'; done"),
     public_invocation(
         "public-debug-arithmetic-for-command", "-c",
         r'''trap 'printf "D:%s\\n" "$BASH_COMMAND"' DEBUG

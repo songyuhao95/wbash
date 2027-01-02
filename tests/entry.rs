@@ -5735,6 +5735,68 @@ fn percent_in_function_names_survives_eval_and_printing() {
 }
 
 #[test]
+fn exec_streams_respect_compound_and_function_redirect_scopes() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "exec 3>&1; exec >outer; { printf inner; } >inner; printf after; \
+             { exec >nested; printf nested; } >temporary; printf end; \
+             f() { printf function; }; f >function; exec 1>&3; printf done",
+        ])
+        .current_dir(directory.path())
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"done");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    for (name, expected) in [
+        ("outer", "afterend"),
+        ("inner", "inner"),
+        ("nested", "nested"),
+        ("temporary", ""),
+        ("function", "function"),
+    ] {
+        assert_eq!(
+            std::fs::read(directory.path().join(name)).unwrap(),
+            expected.as_bytes(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn compound_extra_descriptors_restore_only_locally_redirected_fds() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "exec 3>original; { printf local >&3; exec 4>other; } 3>local; \
+             printf restored >&3; printf persistent >&4; \
+             { exec 3>replacement; printf reopened >&3; } 3>&-; printf final >&3",
+        ])
+        .current_dir(directory.path())
+        .env_remove("BASH_ENV")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    for (name, expected) in [
+        ("original", "restoredfinal"),
+        ("local", "local"),
+        ("other", "persistent"),
+        ("replacement", "reopened"),
+    ] {
+        assert_eq!(
+            std::fs::read(directory.path().join(name)).unwrap(),
+            expected.as_bytes(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn compound_function_redirects_print_on_the_correct_command() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([

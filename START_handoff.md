@@ -25,23 +25,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
-- 本批让行编辑器和历史搜索复用前台输入的 UTF-16 解码，修复 ConPTY 补充平面字符丢失。fmt、Clippy、release、完整 Windows 串行测试（entry 549/549、interactive 68/68）、package、verify-package 133/133、OpenSSH 通过。发布 SHA-256：`8a40ac6b1dc2c092672cffe256d58851c453fea75786e793c147f4c01a45e4b2`。
-- 固定矩阵 `target/centos-editor-unicode-20270102-{0,16,32,48,64}` 共 79 组 passed=true、双端 status=0，五份报告及 P0-DATA/P0-END 完整。正式基线仍为 76/79，长期目标未完成。
-
-- 本批修复前台控制台 UTF-16 代理对与 ConPTY 抬键事件的转发，支持按键重复，新增前台中文及补充平面字符回归。fmt、Clippy、release、完整 Windows 串行测试（entry 549/549、interactive 67/67）、package、verify-package 133/133、OpenSSH 通过。发布 SHA-256：`fa76997f83ee50951bba1df09615b0f3174ae81fa7ddfcf496e32b80e139ebd9`。
-- 固定矩阵 `target/centos-console-unicode-20270102-{0,16,32,48,64}` 五份报告及 P0-DATA/P0-END 完整，79 组 passed=true。trap 参考端因 trace 调度返回 1，Windows 为 0；独立复测 `target/centos-console-unicode-trap-recheck-20270102` 仍为参考端 1、Windows 0，其余组双端 0。正式基线仍为 76/79，长期目标未完成。
-
-- 本批修复显式目录执行的 Bash 风格诊断、source 二进制文件状态与 NUL 处理，并增加原始 `.right` 断言审计开关。fmt、Clippy、release、完整 Windows 串行测试（entry 549/549、interactive 66/66）、package、verify-package 133/133 和 OpenSSH 通过。发布 SHA-256：`f5f5279a11f718113cdd89f0ce6253860f7163750b1ec6bafa665cf6a1e990d9`。
-- 固定矩阵 `target/centos-source-binary-final-20270102-{0,16,32,48,64}` 共 79 组 passed=true、双端 status=0，五份报告及 P0-DATA/P0-END 完整。`--original-assertions` 使用原始 `.right` 及现有 Windows 输入夹具，nameref、new-exp 双端 0，execscript 仍失败（路径、Shell 身份和 Linux 二进制差异）。适配差分通过不等于官方原始测试全部通过，正式基线仍为 76/79，长期目标未完成。
-
-- 本批恢复子 Shell 自建 CHLD trap 对自身子进程完成事件的调度，新增回归。fmt、Clippy、release、完整 Windows 串行测试（entry 547/547、interactive 66/66）、package、133/133 和 OpenSSH 通过。发布 SHA-256：`f0e3a881c96cde5d56a3ae60a52b0143c2a426af17eb0a71273b7a57bf84d885`。
-- 固定矩阵 `target/centos-chld-final-20270102-{0,16,32,48,64}` 报告和 P0 标记完整；trap 参考端首轮因 trace 顺序返回 1，单独复核 `target/centos-chld-trap-recheck-20270102` 双端 0。其余组双端 0。正式基线仍为 76/79，长期目标未完成。
-
-- 本批分离子 Shell 捕获信号的实际处理器与 `trap` 自省列表：保留忽略信号，按 functrace/errtrace 继承 DEBUG、RETURN、ERR，允许子 Shell 重新设置相同 EXIT 动作。新增回归。
-- 定向回归、fmt、Clippy、release、完整 Windows 串行测试（entry 546/546、interactive 66/66）、package、verify-package 133/133 和 OpenSSH 均通过。发布 wbash.exe SHA-256：`797ec0c425f144ca7d51441ca1bd994aaa1906d2367141227569bd9d321b2338`。
-- 固定矩阵 `target/centos-traps-verified-20270102-{0,16,32,48,64}` 共 79 组均 passed=true、双端 status=0，报告及串口 P0-DATA/P0-END 完整。此前矩阵曾出现 execscript 自省差异，已修复。正式 GNU 基线仍为 76/79，差分结果不等于原始官方断言全通过；长期目标未完成。
-
-- 上批修复脚本子 Shell、命令替换和负子串诊断来源及行号，恢复 new-exp 三处原始诊断期望，仅映射临时路径。
+- 本批修复持久 exec 与复合命令、函数局部重定向的作用域：标准流及额外描述符按局部变更恢复，未被局部覆盖的 exec 修改保留。新增标准流和额外描述符回归及 CentOS 对照用例。
+- fmt、Clippy、release、完整 Windows 串行测试（entry 551/551）、package、verify-package 133/133 和 OpenSSH 均通过。发布 wbash.exe SHA-256：`813a03336324ac5601a2b7d3eaf3114ccfd28ae177fbf7d8e43119b4177f465b`。
+- 固定矩阵 `target/centos-exec-scope-b20f88137ee6485e9d3ea325323d9f53-{0,16,32,48,64}` 共 79 个上游组和新增用例均 passed=true、双端 status=0，五份报告及 P0-DATA/P0-END 完整。正式基线仍为 76/79；适配差分不等于原始官方断言全部通过。原始断言审计中 nameref、new-exp 通过，execscript 仍有平台差异。长期目标未完成。
 
 ### 当前实现亮点
 

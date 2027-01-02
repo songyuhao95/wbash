@@ -98,6 +98,76 @@ struct Streams {
     dynamic_descriptors: BTreeSet<u32>,
 }
 
+struct RedirectScope {
+    streams: Streams,
+    redirected: bool,
+    generations: [u64; 3],
+    local: [bool; 3],
+    extra: BTreeMap<u32, Option<File>>,
+}
+
+impl RedirectScope {
+    fn enter(session: &mut Session<'_>, streams: &Streams) -> io::Result<Option<Self>> {
+        if !streams.changed_standard.iter().any(|changed| *changed)
+            && streams.changed_extra.is_empty()
+        {
+            return Ok(None);
+        }
+        let mut local = streams.try_clone()?;
+        let mut extra = BTreeMap::new();
+        for fd in &streams.changed_extra {
+            extra.insert(*fd, session.state.descriptors.remove(fd));
+            if let Some(file) = local.extra.remove(fd) {
+                session.state.descriptors.insert(*fd, file);
+                local.closed_extra.remove(fd);
+            } else {
+                local.closed_extra.insert(*fd);
+            }
+        }
+        let saved = std::mem::replace(&mut session.exec_streams, local);
+        let redirected = std::mem::replace(&mut session.exec_redirected, true);
+        Ok(Some(Self {
+            streams: saved,
+            redirected,
+            generations: session.exec_generations,
+            local: streams.changed_standard,
+            extra,
+        }))
+    }
+
+    fn leave(mut self, session: &mut Session<'_>) {
+        for (fd, file) in self.extra {
+            session.state.descriptors.remove(&fd);
+            if let Some(file) = file {
+                session.state.descriptors.insert(fd, file);
+            }
+        }
+        std::mem::swap(&mut self.streams.extra, &mut session.exec_streams.extra);
+        std::mem::swap(
+            &mut self.streams.closed_extra,
+            &mut session.exec_streams.closed_extra,
+        );
+        let mut persistent = false;
+        for fd in 0..3 {
+            if !self.local[fd] && self.generations[fd] != session.exec_generations[fd] {
+                persistent = true;
+                continue;
+            }
+            match fd {
+                0 => std::mem::swap(&mut self.streams.input, &mut session.exec_streams.input),
+                1 => std::mem::swap(&mut self.streams.output, &mut session.exec_streams.output),
+                _ => std::mem::swap(&mut self.streams.errors, &mut session.exec_streams.errors),
+            }
+            std::mem::swap(
+                &mut self.streams.closed_standard[fd],
+                &mut session.exec_streams.closed_standard[fd],
+            );
+            session.exec_generations[fd] = self.generations[fd];
+        }
+        session.exec_redirected = self.redirected || persistent;
+    }
+}
+
 struct DynamicDescriptorCleanup {
     descriptors: *mut BTreeMap<u32, File>,
     fds: BTreeSet<u32>,
@@ -1379,6 +1449,7 @@ struct Session<'a> {
     output_process_substitutions: Vec<OutputProcessSubstitution>,
     exec_streams: Streams,
     exec_redirected: bool,
+    exec_generations: [u64; 3],
     exec_context: bool,
     #[cfg(windows)]
     foreground_command: Option<String>,
@@ -3539,6 +3610,7 @@ impl<'a> Session<'a> {
             output_process_substitutions: Vec::new(),
             exec_streams: Streams::default(),
             exec_redirected: false,
+            exec_generations: [0; 3],
             exec_context: false,
             #[cfg(windows)]
             foreground_command: None,
@@ -5902,6 +5974,23 @@ fn start(
                 | shell::CompoundCommand::Conditional(_)
                 | shell::CompoundCommand::Subshell { .. }
         );
+        let scope = if matches!(
+            compound,
+            shell::CompoundCommand::Group(_)
+                | shell::CompoundCommand::If(_)
+                | shell::CompoundCommand::For(_)
+                | shell::CompoundCommand::Select(_)
+                | shell::CompoundCommand::ArithmeticFor(_)
+                | shell::CompoundCommand::While(_)
+                | shell::CompoundCommand::Case(_)
+        ) {
+            match RedirectScope::enter(session, &streams) {
+                Ok(scope) => scope,
+                Err(error) => return launch_failed(&mut streams, OsStr::new("redirect"), error, 1),
+            }
+        } else {
+            None
+        };
         let status = match compound {
             crate::shell::CompoundCommand::Subshell { body, first_line } => {
                 let worker = std::env::current_exe()
@@ -6044,6 +6133,9 @@ fn start(
                 run_case(compound, &mut streams, session)
             }
         };
+        if let Some(scope) = scope {
+            scope.leave(session);
+        }
         let result = if check_errexit {
             StageResult::Status(status)
         } else {
@@ -7518,6 +7610,11 @@ fn execute_prepared(
             }
         }) else {
             let [input, output, errors] = streams.changed_standard;
+            for (fd, changed) in streams.changed_standard.iter().enumerate() {
+                if *changed {
+                    session.exec_generations[fd] = session.exec_generations[fd].wrapping_add(1);
+                }
+            }
             if input {
                 session.exec_streams.input = streams.input;
                 session.exec_streams.closed_standard[0] = streams.closed_standard[0];
@@ -7534,6 +7631,8 @@ fn execute_prepared(
                 session.exec_redirected = true;
             }
             for fd in streams.changed_extra {
+                session.exec_streams.extra.remove(&fd);
+                session.exec_streams.closed_extra.remove(&fd);
                 if let Some(file) = streams.extra.remove(&fd) {
                     session.state.descriptors.insert(fd, file);
                 } else if streams.closed_extra.contains(&fd) {
@@ -7764,6 +7863,16 @@ fn execute_prepared(
         session.return_requested = false;
         let positionals_set = session.positionals_set;
         let caller_line = session.line;
+        let scope = match RedirectScope::enter(session, &streams) {
+            Ok(scope) => scope,
+            Err(error) => {
+                session.state.leave_named_function();
+                session.function_depth -= 1;
+                session.state.suppressed_err_trap = suppressed_err_trap;
+                session.state.invocation.arguments = previous_arguments;
+                return launch_failed(&mut streams, OsStr::new("redirect"), error, 1);
+            }
+        };
         if traced_function || session.state.set_option_enabled("functrace") {
             let entry_line = if traced_function {
                 definition_line.saturating_sub(2).max(1)
@@ -7779,6 +7888,9 @@ fn execute_prepared(
                 session.state.invocation.arguments = previous_arguments;
                 session.positionals_set = positionals_set;
                 session.line = caller_line;
+                if let Some(scope) = scope {
+                    scope.leave(session);
+                }
                 return StageResult::Status(2);
             }
             session.line = caller_line;
@@ -7812,6 +7924,9 @@ fn execute_prepared(
         session.state.invocation.arguments = previous_arguments;
         session.positionals_set = positionals_set;
         session.line = caller_line;
+        if let Some(scope) = scope {
+            scope.leave(session);
+        }
         return StageResult::Status(status);
     }
     if program == "compgen" && !in_pipeline {
