@@ -5775,6 +5775,27 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
     ]
 
 
+def validate_original_fixtures(archive, group, reference_files, windows_files):
+    count = {"nameref": 18, "new-exp": 10}[group]
+    expected_names = {
+        f"run-{group}", f"{group}.tests", f"{group}.right",
+        *(f"{group}{index}.sub" for index in range(1, count + 1)),
+    }
+    for platform, files in (("reference", reference_files), ("windows", windows_files)):
+        if set(files) - {"gnu-helper"} != expected_names:
+            raise ValueError(f"{group}: unexpected {platform} fixture names")
+        for name in expected_names:
+            with archive.extractfile(f"bash-4.4/tests/{name}") as source:
+                original = source.read().replace(b"\r\n", b"\n")
+            if platform == "windows" and name in ("new-exp1.sub", "new-exp2.sub"):
+                original = original.replace(b"/tmp/", b"$TMPDIR/")
+            contents = files[name]
+            if contents is None or contents.replace(b"\r\n", b"\n") != original:
+                raise ValueError(f"{group}: modified {platform} fixture {name}")
+            if b"gnu-helper" in contents:
+                raise ValueError(f"{group}: generated helper used by {name}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--rpm-dir", type=Path, required=True)
@@ -5799,6 +5820,11 @@ def main():
             for group, stem in groups.items():
                 case = next(case for case in CASES if case.name == f"upstream-run-{group}")
                 files = dict(case.windows_files or case.files)
+                if group in ("nameref", "new-exp"):
+                    try:
+                        validate_original_fixtures(archive, group, case.files, files)
+                    except (KeyError, ValueError, tarfile.TarError) as error:
+                        parser.error(str(error))
                 with archive.extractfile(f"bash-4.4/tests/{stem}.right") as source:
                     files[f"{stem}.right"] = source.read().replace(b"\r\n", b"\n")
                 if group == "execscript":

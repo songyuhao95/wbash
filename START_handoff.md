@@ -25,9 +25,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
-- 本批为交互编辑增加剪切环、Ctrl+Y 和 Alt+Y，支持连续剪切合并与 Unicode。定向及完整 Windows 串行测试、fmt、Clippy、release、package、verify-package 133/133 和 OpenSSH 均通过。发布 SHA-256：`78647d7150f65bdcca9403bf99054cac168929950082b021b3af609a782d1bb8`。
-- `target/centos-killring-original-b5c8944db6bc4140ac09fc656bc2deb1` 的 nameref、new-exp、execscript 原始期望审计双端 status=0，P0-DATA/P0-END 和报告完整；输入仍有 Windows 平台适配，不等于未经适配的官方通过。
-- 固定适配矩阵 `target/centos-killring-cc829d299df2451bb9511ea5e564e7e5-{0,16}` 与 `target/centos-killring-b5c8944db6bc4140ac09fc656bc2deb1-{trap-2,32,48,64}` 覆盖 79 组。trap 参考端两次调度差异 status=1 后单独重跑双端 0；所选报告双端 status=0，P0-DATA/P0-END 完整。正式基线仍为 76/79，长期目标未完成。
+- 本批增加 nameref、new-exp 官方夹具逐文件校验：参考端须与归档一致，Windows 仅允许 new-exp 两个脚本的临时路径替换，禁止使用生成的辅助脚本。定向篡改验证被拒绝。Windows 完整串行测试、fmt、Clippy、release、package、verify-package 133/133 和 OpenSSH 通过。发布 SHA-256：`78647d7150f65bdcca9403bf99054cac168929950082b021b3af609a782d1bb8`。
+- 正式通过组由 76/79 增至 **78/79**：nameref、new-exp 的夹具校验和原始期望审计双端 status=0，见 `target/centos-fixture-original-da5622a8d96b4696a19296ce36d1c93c`。new-exp 的路径映射仅替换临时文件路径与对应诊断路径。execscript 仍有权限相关夹具适配，不能登记正式通过。
+- 固定适配矩阵 `target/centos-fixture-da5622a8d96b4696a19296ce36d1c93c-{0,16,32,48,64}` 覆盖 79 组；trap 参考端调度差异后 `16-trap-2` 单独重跑双端 0。所选报告双端 status=0，P0-DATA/P0-END 完整。长期目标未完成。
 
 ### 当前实现亮点
 
