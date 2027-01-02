@@ -1351,6 +1351,18 @@ fn foregrounded_job_receives_unicode_console_input() {
 }
 
 #[test]
+fn line_editor_accepts_supplementary_unicode_characters() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("printf 'editor-value:%s\\n' '中文😀'\r");
+    shell.expect("editor-value:中文😀");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn foregrounding_one_background_job_keeps_another_job_usable() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

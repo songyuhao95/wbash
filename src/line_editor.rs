@@ -752,13 +752,14 @@ impl LineEditor {
                 continue;
             }
             let key = unsafe { record.Event.KeyEvent };
-            if key.bKeyDown == 0 {
+            let character = unsafe { key.uChar.UnicodeChar };
+            let is_surrogate = (0xd800..=0xdfff).contains(&character);
+            if (key.bKeyDown == 0) != is_surrogate {
                 continue;
             }
             let code = key.wVirtualKeyCode;
             let control = key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED) != 0;
             let alt = key.dwControlKeyState & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED) != 0;
-            let character = unsafe { key.uChar.UnicodeChar };
             if code == VK_ESCAPE && !control && !alt {
                 pending_meta = true;
                 continue;
@@ -802,7 +803,10 @@ impl LineEditor {
                         *index = history.len();
                     }
                     (_, _) if !control && !alt && character >= 32 => {
-                        if let Some(value) = char::from_u32(u32::from(character)) {
+                        for value in crate::children::decode_console_unit(character, &mut surrogate)
+                            .into_iter()
+                            .flatten()
+                        {
                             query.push(value);
                         }
                         *index = history.len();
@@ -969,17 +973,10 @@ impl LineEditor {
                         && (!alt || key.dwControlKeyState & RIGHT_ALT_PRESSED != 0)
                         && character >= 32 =>
                 {
-                    let value = if (0xd800..0xdc00).contains(&character) {
-                        surrogate = Some(character);
-                        None
-                    } else if let Some(high) = surrogate.take() {
-                        char::decode_utf16([high, character])
-                            .next()
-                            .and_then(Result::ok)
-                    } else {
-                        char::from_u32(u32::from(character))
-                    };
-                    if let Some(value) = value {
+                    for value in crate::children::decode_console_unit(character, &mut surrogate)
+                        .into_iter()
+                        .flatten()
+                    {
                         line.insert(cursor, value);
                         cursor += value.len_utf8();
                     }

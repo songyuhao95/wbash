@@ -379,7 +379,7 @@ fn forward_input(
     }
 }
 
-fn decode_console_unit(unit: u16, pending: &mut Option<u16>) -> [Option<char>; 2] {
+pub(crate) fn decode_console_unit(unit: u16, pending: &mut Option<u16>) -> [Option<char>; 2] {
     let previous = pending.take();
     if (0xd800..=0xdbff).contains(&unit) {
         *pending = Some(unit);

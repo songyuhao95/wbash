@@ -25,8 +25,11 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批让行编辑器和历史搜索复用前台输入的 UTF-16 解码，修复 ConPTY 补充平面字符丢失。fmt、Clippy、release、完整 Windows 串行测试（entry 549/549、interactive 68/68）、package、verify-package 133/133、OpenSSH 通过。发布 SHA-256：`8a40ac6b1dc2c092672cffe256d58851c453fea75786e793c147f4c01a45e4b2`。
+- 固定矩阵 `target/centos-editor-unicode-20270102-{0,16,32,48,64}` 共 79 组 passed=true、双端 status=0，五份报告及 P0-DATA/P0-END 完整。正式基线仍为 76/79，长期目标未完成。
+
 - 本批修复前台控制台 UTF-16 代理对与 ConPTY 抬键事件的转发，支持按键重复，新增前台中文及补充平面字符回归。fmt、Clippy、release、完整 Windows 串行测试（entry 549/549、interactive 67/67）、package、verify-package 133/133、OpenSSH 通过。发布 SHA-256：`fa76997f83ee50951bba1df09615b0f3174ae81fa7ddfcf496e32b80e139ebd9`。
-- 固定矩阵 `target/centos-console-unicode-20270102-{0,16,32,48,64}` 五份报告及 P0-DATA/P0-END 完整，79 组 passed=true。trap 参考端因 trace 调度返回 1，Windows 为 0；独立复测 `target/centos-console-unicode-trap-recheck-20270102` 双端 0，其余组双端 0。正式基线仍为 76/79，长期目标未完成。
+- 固定矩阵 `target/centos-console-unicode-20270102-{0,16,32,48,64}` 五份报告及 P0-DATA/P0-END 完整，79 组 passed=true。trap 参考端因 trace 调度返回 1，Windows 为 0；独立复测 `target/centos-console-unicode-trap-recheck-20270102` 仍为参考端 1、Windows 0，其余组双端 0。正式基线仍为 76/79，长期目标未完成。
 
 - 本批修复显式目录执行的 Bash 风格诊断、source 二进制文件状态与 NUL 处理，并增加原始 `.right` 断言审计开关。fmt、Clippy、release、完整 Windows 串行测试（entry 549/549、interactive 66/66）、package、verify-package 133/133 和 OpenSSH 通过。发布 SHA-256：`f5f5279a11f718113cdd89f0ce6253860f7163750b1ec6bafa665cf6a1e990d9`。
 - 固定矩阵 `target/centos-source-binary-final-20270102-{0,16,32,48,64}` 共 79 组 passed=true、双端 status=0，五份报告及 P0-DATA/P0-END 完整。`--original-assertions` 使用原始 `.right` 及现有 Windows 输入夹具，nameref、new-exp 双端 0，execscript 仍失败（路径、Shell 身份和 Linux 二进制差异）。适配差分通过不等于官方原始测试全部通过，正式基线仍为 76/79，长期目标未完成。
