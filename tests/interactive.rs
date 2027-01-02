@@ -1335,6 +1335,22 @@ fn foregrounded_background_job_receives_console_input() {
 }
 
 #[test]
+fn foregrounded_job_receives_unicode_console_input() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(directory.path());
+    shell.expect("wbash$");
+    shell.send("{ read value; printf 'unicode-value:%s\\n' \"$value\"; } &\r");
+    shell.expect("wbash$");
+    shell.send("fg %1\r");
+    shell.expect("{ read value; printf 'unicode-value:%s\\n' \"$value\"; }");
+    shell.send("中文😀\r");
+    shell.expect("unicode-value:中文😀");
+    shell.expect("wbash$");
+    shell.send("exit\r");
+    assert_eq!(shell.exit_code(), 0);
+}
+
+#[test]
 fn foregrounding_one_background_job_keeps_another_job_usable() {
     let directory = tempfile::tempdir().unwrap();
     let mut shell = Shell::start(directory.path());

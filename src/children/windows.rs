@@ -219,11 +219,18 @@ impl ForegroundInput {
             .name("wbash-foreground-input".to_owned())
             .spawn(move || {
                 let mut buffer = [0u8; 4096];
+                let mut pending_surrogate = None;
                 loop {
                     if thread_stop.load(Ordering::Acquire) || suspend.load(Ordering::Acquire) {
                         break;
                     }
-                    match forward_input(&source, &mut writer, &mut buffer, &suspend) {
+                    match forward_input(
+                        &source,
+                        &mut writer,
+                        &mut buffer,
+                        &suspend,
+                        &mut pending_surrogate,
+                    ) {
                         Ok(true) => {}
                         Ok(false) => std::thread::sleep(Duration::from_millis(5)),
                         Err(_) => break,
@@ -296,6 +303,7 @@ fn forward_input(
     writer: &mut File,
     buffer: &mut [u8],
     suspend: &AtomicBool,
+    pending_surrogate: &mut Option<u16>,
 ) -> io::Result<bool> {
     match source {
         InputSource::Pipe(input) => {
@@ -343,10 +351,11 @@ fn forward_input(
                 return Ok(true);
             }
             let key = unsafe { record.Event.KeyEvent };
-            if key.bKeyDown == 0 {
+            let character = unsafe { key.uChar.UnicodeChar };
+            let surrogate = (0xd800..=0xdfff).contains(&character);
+            if (key.bKeyDown == 0) != surrogate {
                 return Ok(true);
             }
-            let character = unsafe { key.uChar.UnicodeChar };
             let control = key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED) != 0;
             if character == 0x1a || (control && key.wVirtualKeyCode == u16::from(b'Z')) {
                 suspend.store(true, Ordering::Release);
@@ -355,16 +364,37 @@ fn forward_input(
             if character == 0 {
                 return Ok(true);
             }
-            let character = if character == u16::from(b'\r') {
-                '\n'
-            } else {
-                char::from_u32(u32::from(character)).unwrap_or('\u{fffd}')
-            };
-            let encoded = character.encode_utf8(buffer);
-            writer.write_all(encoded.as_bytes())?;
+            for character in decode_console_unit(character, pending_surrogate)
+                .into_iter()
+                .flatten()
+            {
+                let character = if character == '\r' { '\n' } else { character };
+                let encoded = character.encode_utf8(buffer);
+                for _ in 0..key.wRepeatCount.max(1) {
+                    writer.write_all(encoded.as_bytes())?;
+                }
+            }
             Ok(true)
         }
     }
+}
+
+fn decode_console_unit(unit: u16, pending: &mut Option<u16>) -> [Option<char>; 2] {
+    let previous = pending.take();
+    if (0xd800..=0xdbff).contains(&unit) {
+        *pending = Some(unit);
+        return [previous.map(|_| '\u{fffd}'), None];
+    }
+    if (0xdc00..=0xdfff).contains(&unit) {
+        let character = previous.and_then(|high| {
+            char::from_u32(0x10000 + ((u32::from(high) - 0xd800) << 10) + u32::from(unit) - 0xdc00)
+        });
+        return [Some(character.unwrap_or('\u{fffd}')), None];
+    }
+    [
+        previous.map(|_| '\u{fffd}'),
+        char::from_u32(u32::from(unit)),
+    ]
 }
 
 fn peek_pipe_bytes(input: HANDLE, buffer: &mut [u8]) -> io::Result<Option<usize>> {
@@ -1273,7 +1303,10 @@ fn command_line(executable: &OsStr, arguments: &[OsString]) -> io::Result<Vec<u1
 
 #[cfg(test)]
 mod tests {
-    use super::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, console_signal_for_event};
+    use super::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, console_signal_for_event,
+        decode_console_unit,
+    };
     use windows_sys::Win32::System::Console::{CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT};
 
     #[test]
@@ -1284,5 +1317,25 @@ mod tests {
         assert_eq!(console_signal_for_event(CTRL_LOGOFF_EVENT), Some(1));
         assert_eq!(console_signal_for_event(CTRL_SHUTDOWN_EVENT), Some(1));
         assert_eq!(console_signal_for_event(99), None);
+    }
+
+    #[test]
+    fn decodes_console_surrogate_pairs_and_invalid_units() {
+        let mut pending = None;
+        assert_eq!(decode_console_unit(0xd83d, &mut pending), [None, None]);
+        assert_eq!(
+            decode_console_unit(0xde00, &mut pending),
+            [Some('😀'), None]
+        );
+        assert_eq!(
+            decode_console_unit(0xde00, &mut pending),
+            [Some('\u{fffd}'), None]
+        );
+        assert_eq!(decode_console_unit(0xd800, &mut pending), [None, None]);
+        assert_eq!(
+            decode_console_unit(u16::from(b'A'), &mut pending),
+            [Some('\u{fffd}'), Some('A')]
+        );
+        assert_eq!(pending, None);
     }
 }
