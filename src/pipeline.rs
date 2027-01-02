@@ -3480,9 +3480,6 @@ impl<'a> Session<'a> {
     }
 
     fn record_child_completion(&mut self) {
-        if self.mode == RunMode::Worker {
-            return;
-        }
         if self
             .state
             .traps

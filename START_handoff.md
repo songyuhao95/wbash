@@ -25,6 +25,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
+- 本批恢复子 Shell 自建 CHLD trap 对自身子进程完成事件的调度，新增回归。fmt、Clippy、release、完整 Windows 串行测试（entry 547/547、interactive 66/66）、package、133/133 和 OpenSSH 通过。发布 SHA-256：`f0e3a881c96cde5d56a3ae60a52b0143c2a426af17eb0a71273b7a57bf84d885`。
+- 固定矩阵 `target/centos-chld-final-20270102-{0,16,32,48,64}` 报告和 P0 标记完整；trap 参考端首轮因 trace 顺序返回 1，单独复核 `target/centos-chld-trap-recheck-20270102` 双端 0。其余组双端 0。正式基线仍为 76/79，长期目标未完成。
+
 - 本批分离子 Shell 捕获信号的实际处理器与 `trap` 自省列表：保留忽略信号，按 functrace/errtrace 继承 DEBUG、RETURN、ERR，允许子 Shell 重新设置相同 EXIT 动作。新增回归。
 - 定向回归、fmt、Clippy、release、完整 Windows 串行测试（entry 546/546、interactive 66/66）、package、verify-package 133/133 和 OpenSSH 均通过。发布 wbash.exe SHA-256：`797ec0c425f144ca7d51441ca1bd994aaa1906d2367141227569bd9d321b2338`。
 - 固定矩阵 `target/centos-traps-verified-20270102-{0,16,32,48,64}` 共 79 组均 passed=true、双端 status=0，报告及串口 P0-DATA/P0-END 完整。此前矩阵曾出现 execscript 自省差异，已修复。正式 GNU 基线仍为 76/79，差分结果不等于原始官方断言全通过；长期目标未完成。

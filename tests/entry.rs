@@ -10987,6 +10987,20 @@ printf 'job:%s\n' "$?"
 }
 
 #[test]
+fn subshell_chld_trap_runs_for_its_own_children() {
+    let result = Command::new(WBASH)
+        .args([
+            "-c",
+            r#"(trap 'printf C' CHLD; value=$(printf x); printf '%s' "$value")"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"Cx");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
 fn chld_trap_runs_when_a_background_job_finishes() {
     let directory = tempfile::tempdir().unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
