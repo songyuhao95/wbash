@@ -10082,6 +10082,30 @@ fn extdebug_toggles_function_and_error_tracing() {
 }
 
 #[test]
+fn err_traps_report_the_last_command_of_failed_functions() {
+    let cases = [
+        (
+            r#"trap 'printf "E:%s:%s\n" "$?" "$BASH_COMMAND"' ERR; f(){ false; }; f; printf 'A:%s\n' "$?""#,
+            b"E:1:false\nA:1\n".as_slice(),
+        ),
+        (
+            r#"trap 'printf "E:%s:%s\n" "$?" "$BASH_COMMAND"' ERR; set -E; f(){ false; return 3; }; f; printf 'A:%s\n' "$?""#,
+            b"E:1:false\nE:3:return 3\nA:3\n".as_slice(),
+        ),
+        (
+            r#"trap 'printf "E:%s:%s\n" "$?" "$BASH_COMMAND"' ERR; set -E; f(){ false; }; g(){ f; }; g; printf 'A:%s\n' "$?""#,
+            b"E:1:false\nE:1:false\nE:1:false\nA:1\n".as_slice(),
+        ),
+    ];
+    for (source, expected) in cases {
+        let result = Command::new(WBASH).args(["-c", source]).output().unwrap();
+        assert!(result.status.success(), "{source}: {result:?}");
+        assert_eq!(result.stdout, expected, "{source}: {result:?}");
+        assert!(result.stderr.is_empty(), "{source}: {result:?}");
+    }
+}
+
+#[test]
 fn debug_traps_preserve_status_and_only_skip_with_extdebug() {
     let cases = [
         (

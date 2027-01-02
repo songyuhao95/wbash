@@ -26,9 +26,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 ## 2. 当前状态
 
 - 正式通过组为 **79/79**。execscript 使用真实 Windows 执行 ACL、只读文件和发布工具路径映射；脚本及诊断路径存在平台适配。原始期望审计校验 execscript、nameref、new-exp 的归档夹具及允许的映射。
-- 本批修复 DEBUG 的状态恢复、非 extdebug 下不跳过命令、extdebug 非零跳过及函数返回，并使 extdebug 同步切换 functrace/errtrace。使用固定 CentOS 定向对照，校正了两项与参考端不符的旧测试预期。
-- 当前发布包矩阵：`target/centos-debug-final-ef32e60e5d80424aba489ed98e8ce0de-0` 中 jobs 首次 Windows 拒绝访问、status=1；独立双端零报告为 `target/centos-debug-jobs-3151d79fe59e452f9df20aab0827482d`。其余批次为 `target/centos-debug-final-ac6c2bc8fa67498b886efbe2393768bf-{16,32,48,64}`，trap 参考端调度差异的独立双端零报告为 `target/centos-debug-trap-86bf07b130e446e8814124920bc376a2`。保留失败报告，所选 79 组双端零及 P0-DATA/P0-END 完整。
-- 三组原始期望审计双端零：`target/centos-debug-original-8d3c1aab8aa7470db9f5bb0bd4a5b532`。本批定向测试、Windows 完整串行测试、fmt、Clippy、release、package、verify-package 133/133 和 OpenSSH SSH/SCP 验证通过。发布 wbash.exe SHA-256：`43189423d876b991264a91eac3f145438ef62541bac033526117ee8ae966f5a5`。长期目标仍未完成。
+- 本批保留函数失败时最后执行的命令供 ERR 的 BASH_COMMAND 使用，并隔离 DEBUG/ERR trap 自身的命令状态。新增普通、errtrace 和嵌套函数回归。
+- 当前发布包固定矩阵：`target/centos-err-final-2dc027d2cb574900b3615d9f5b00223e-{0,16,32,48,64}`，79 组双端零，P0-DATA/P0-END 完整。原始期望审计双端零：`target/centos-err-original-2dc027d2cb574900b3615d9f5b00223e`。
+- 本批定向测试、Windows 完整串行测试、fmt、Clippy、release、package、verify-package 133/133 和 OpenSSH SSH/SCP 验证通过。发布 wbash.exe SHA-256：`3974b79dbb705754994e830c1fd42ff38565906ba04a1f440ab03ffb60a26ea8`。长期目标仍未完成。
 
 ### 当前实现亮点
 

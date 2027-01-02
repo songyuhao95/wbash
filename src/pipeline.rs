@@ -1436,6 +1436,8 @@ struct Session<'a> {
     expansion_in_pipeline: bool,
     loop_jump: Option<LoopJump>,
     status: i32,
+    last_command: Option<String>,
+    function_failure_command: Option<String>,
     line: usize,
     mode: RunMode,
     source_file: Option<OsString>,
@@ -3597,6 +3599,8 @@ impl<'a> Session<'a> {
             expansion_in_pipeline: false,
             loop_jump: None,
             status,
+            last_command: None,
+            function_failure_command: None,
             line: 1,
             mode,
             source_file: None,
@@ -4152,6 +4156,8 @@ impl<'a> Session<'a> {
                 self.state.source_boundary_trap = true;
             }
             self.status = status;
+            let last_command = self.last_command.clone();
+            let function_failure_command = self.function_failure_command.take();
             self.state.err_trap_command = Some(command.unwrap_or_default().trim().to_owned());
             shell::set_parser_options(self.state.posix, self.state.shopt_enabled("extquote"));
             self.state.xtrace_depth += 1;
@@ -4162,6 +4168,8 @@ impl<'a> Session<'a> {
             }
             self.state.xtrace_depth = self.state.xtrace_depth.saturating_sub(1);
             self.state.err_trap_command = None;
+            self.last_command = last_command;
+            self.function_failure_command = function_failure_command;
             self.state.pop_temporary_assignment(pipeline_status);
             self.state.source_boundary_trap = previous_source_boundary_trap;
             self.line = line;
@@ -4202,6 +4210,8 @@ impl<'a> Session<'a> {
             .unwrap_or_default();
         let previous_command = self.state.debug_trap_command.replace(command.to_owned());
         let previous_status = self.status;
+        let last_command = self.last_command.clone();
+        let function_failure_command = self.function_failure_command.take();
         let pipeline_status = self.state.save_pipeline_status();
         let previous_command_line = self.command_line;
         self.debug_trap_active = true;
@@ -4213,6 +4223,8 @@ impl<'a> Session<'a> {
         }
         self.state.pop_temporary_assignment(pipeline_status);
         self.state.debug_trap_command = previous_command;
+        self.last_command = last_command;
+        self.function_failure_command = function_failure_command;
         self.command_line = previous_command_line;
         self.debug_trap_active = false;
         if self.sequence_stopped() {
@@ -5399,6 +5411,8 @@ fn run_pipeline_inner(
         };
         let mut stage = stages.pop().unwrap();
         let command = stage.source.take();
+        session.last_command = command.clone();
+        session.function_failure_command = None;
         let test = matches!(
             stage.compound,
             Some(shell::CompoundCommand::Arithmetic(_) | shell::CompoundCommand::Conditional(_))
@@ -5420,6 +5434,7 @@ fn run_pipeline_inner(
             .flatten(),
         );
         let result = start(stage, streams, false, session);
+        let function_failure_command = session.function_failure_command.take();
         #[cfg(windows)]
         {
             session.foreground_command = saved_foreground;
@@ -5434,7 +5449,11 @@ fn run_pipeline_inner(
             }]);
         }
         return Some(if check_failure {
-            session.handle_failure(status, command.as_deref(), inherited)
+            session.handle_failure(
+                status,
+                function_failure_command.as_deref().or(command.as_deref()),
+                inherited,
+            )
         } else {
             status
         });
@@ -7948,6 +7967,7 @@ fn execute_prepared(
             });
         }
         let status = session.status;
+        let last_command = session.last_command.clone();
         let return_line = definition_line.saturating_sub(1).max(1);
         session.line = return_line;
         if traced_function || session.state.set_option_enabled("functrace") {
@@ -7966,6 +7986,9 @@ fn execute_prepared(
         session.line = caller_line;
         if let Some(scope) = scope {
             scope.leave(session);
+        }
+        if status != 0 {
+            session.function_failure_command = last_command;
         }
         return StageResult::Status(status);
     }
