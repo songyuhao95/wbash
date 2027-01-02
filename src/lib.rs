@@ -366,6 +366,7 @@ fn run(test_driver: bool) -> i32 {
             parameters,
             descriptors,
             script_name_override.as_deref(),
+            argv_zero_override.as_deref(),
         ),
     }
 }
@@ -616,6 +617,7 @@ fn run_script(
     parameters: &[OsString],
     descriptors: std::collections::BTreeMap<u32, std::fs::File>,
     display_name: Option<&OsStr>,
+    shell_name: Option<&OsStr>,
 ) -> i32 {
     let path = resolve_script_path(script);
     let display_name = display_script_name(display_name.unwrap_or(script));
@@ -644,7 +646,10 @@ fn run_script(
             {
                 display_name.to_string_lossy().into_owned()
             } else {
-                "wbash".to_owned()
+                shell_name
+                    .unwrap_or(OsStr::new("wbash"))
+                    .to_string_lossy()
+                    .into_owned()
             };
             eprintln!(
                 "{prefix}: {}: {}",

@@ -5178,8 +5178,8 @@ impl ShellState {
                 }
                 if !self.background_jobs.iter().any(|job| {
                     (targets.is_empty() || !job.internal)
-                        && (job.status.is_none() || job.stop_signal.is_some())
-                        && (job.suspension.is_none() || job.stop_signal.is_some())
+                        && (job.status.is_none() && job.suspension.is_none()
+                            || !targets.is_empty() && job.stop_signal.is_some())
                         && (targets.is_empty()
                             || targets.iter().any(|target| match target {
                                 WaitTarget::Pid(pid) => job.pid == *pid,

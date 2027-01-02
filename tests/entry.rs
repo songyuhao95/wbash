@@ -3385,6 +3385,26 @@ fn public_path_search_prefers_an_earlier_shell_script_to_a_later_executable() {
 }
 
 #[test]
+fn public_nested_shell_reports_its_invoked_name_for_missing_scripts() {
+    let binary = env!("CARGO_BIN_EXE_wbash").replace('\\', "/");
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .env("WBASH_PROBE", &binary)
+        .env_remove("BASH_ENV")
+        .args([
+            "-c",
+            r#""$WBASH_PROBE" missing-script; printf '%s' "$?"; "$WBASH_PROBE" -c 'printf ":%s" "$0"'"#,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(result.stdout, format!("127:{binary}").as_bytes());
+    assert_eq!(
+        result.stderr,
+        format!("{binary}: missing-script: No such file or directory\n").as_bytes()
+    );
+}
+
+#[test]
 fn public_type_hash_and_execution_share_the_shell_path() {
     let directory = TestDirectory::new();
     let scripts = directory.path().join("scripts");
@@ -10997,6 +11017,20 @@ fn wait_n_returns_the_stop_status_for_an_explicit_stopped_job() {
         .unwrap();
     assert!(result.status.success(), "{result:?}");
     assert_eq!(result.stdout, b"stopped:147\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
+#[test]
+fn wait_n_without_running_jobs_does_not_block_on_a_stopped_job() {
+    let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
+        .args([
+            "-c",
+            "(sleep 0.1; exit 7) &\nkill -STOP %1\nwait -n\nprintf 'empty:%s\\n' \"$?\"\nkill -CONT %1\nwait %1 || true",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"empty:127\n");
     assert!(result.stderr.is_empty(), "{result:?}");
 }
 

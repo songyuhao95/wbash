@@ -25,8 +25,8 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 
 ## 2. 当前状态
 
-- 本批统一命令执行、type 和 hash 的脚本 PATH 查找顺序，hash 使用当前 Shell 的 PATH，并复用缓存中的脚本路径。定向回归、fmt、Clippy、release、完整 Windows 串行测试、package、verify-package 133/133 和 OpenSSH 通过。发布 SHA-256：`a3530468d97ba9efccfd8c3076b75f0859702aaaff0291644d75cde01d624f89`。
-- 固定矩阵 `target/centos-resolution-31a4c83dfed944ce82e5f7e82657344a-{0,16,32,48,64}` 共 79 组 passed=true、双端 status=0，报告和 P0-DATA/P0-END 完整。正式基线仍为 76/79，长期目标未完成。
+- 本批保留嵌套 Shell 的实际调用名称用于诊断和 $0，保持前台 Ctrl+Z 输入代理，并修复 wait -n 在只有停止作业时的阻塞。定向回归、fmt、Clippy、release、完整 Windows 串行测试、package、verify-package 133/133 和 OpenSSH 通过。发布 SHA-256：`0a0a4d4ef12b2651fe4220bfb968f97f98971285a34f37371fad70a61e7f0924`。
+- 固定矩阵 `target/centos-jobs-22f39e4eeafa45e0b2d2528b2bbcf6ab-{0,16,32,48,64}` 共 79 组 passed=true、双端 status=0，报告和 P0-DATA/P0-END 完整。正式基线仍为 76/79，长期目标未完成。
 - 固定矩阵 `target/centos-eval-source-8c87c8470a884a73b35487f6b97fb63f-{0,16,32,48,64}` 共 79 组 passed=true、双端 status=0，报告及 P0-DATA/P0-END 完整。
 - 此前原始断言审计中 nameref、new-exp 双端 0，execscript Windows 为 1，剩余 shell 路径身份差异。该审计不是本批发布包的证据，正式基线仍为 76/79。
 

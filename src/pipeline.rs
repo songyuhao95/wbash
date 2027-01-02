@@ -8354,6 +8354,12 @@ fn execute_prepared(
     if external::is_shell_script(&executable) {
         return spawn_script_command(session, &mut streams, program, executable, arguments);
     }
+    if is_wbash_executable(&program.to_os_string()) {
+        let mut operands = Vec::with_capacity(arguments.len() + 2);
+        operands.extend([ARGV0_FLAG.into(), program.to_os_string()]);
+        operands.extend_from_slice(arguments);
+        return spawn(session, &mut streams, program, &executable, &operands, true);
+    }
     spawn(session, &mut streams, program, &executable, arguments, true)
 }
 
@@ -8873,9 +8879,9 @@ fn spawn_foreground(
     if streams.input.is_some()
         || session.exec_context
         || (shell_executable
-            && arguments
-                .first()
-                .is_some_and(|argument| argument.to_string_lossy().starts_with("--wbash-")))
+            && arguments.first().is_some_and(|argument| {
+                argument != ARGV0_FLAG && argument.to_string_lossy().starts_with("--wbash-")
+            }))
     {
         return None;
     }

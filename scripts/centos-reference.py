@@ -4343,6 +4343,10 @@ def compare(guest, shell_driver, package, output):
                             b"./new-exp2.sub: line 35: /tmp/redir-notthere",
                             b"./new-exp2.sub: line 35: " + root + b"/redir-notthere",
                         )
+                    if case.name == "upstream-run-execscript" and file == "exec.right":
+                        contents = contents.replace(
+                            b"{WBASH_EXECUTABLE}", os.fsencode(str(package / "wbash.exe"))
+                        )
                     if case.name == "upstream-run-type" and file == "type.right":
                         contents = (contents
                             .replace(b"/bin/sh", os.fsencode(str(package / "wbash.exe")))
@@ -5588,7 +5592,7 @@ diff ${BASH_TSTOUT}.normalized dstack2.right && cmd.exe /d /c del /q ${BASH_TSTO
         .replace(b"/bin/sh: /bin/sh: cannot execute binary file\n", b"./bin/sh: ./bin/sh: cannot execute binary file\n")
         .replace(
             b"/tmp/bash: notthere: No such file or directory",
-            b"wbash: notthere: No such file or directory",
+            b"{WBASH_EXECUTABLE}: notthere: No such file or directory",
         )
     )
     windows_exec_files["bin/sh"] = bytes(512)
