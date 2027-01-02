@@ -11328,11 +11328,35 @@ printf 'job:%s\n' "$?"
 }
 
 #[test]
+fn chld_trap_follows_job_control_mode() {
+    let cases = [
+        (
+            "trap 'printf C' CHLD; ( : ); value=$(printf x); printf '%s' \"$value\"",
+            b"x".as_slice(),
+        ),
+        (
+            "trap 'printf C' CHLD; (exit 7) & pid=$!; wait \"$pid\"; printf 'W:%s' \"$?\"",
+            b"W:7".as_slice(),
+        ),
+        (
+            "trap 'printf C' CHLD; set -m; ( : ); set +m; ( : ); printf done",
+            b"Cdone".as_slice(),
+        ),
+    ];
+    for (source, expected) in cases {
+        let result = Command::new(WBASH).args(["-c", source]).output().unwrap();
+        assert!(result.status.success(), "{source}: {result:?}");
+        assert_eq!(result.stdout, expected, "{source}: {result:?}");
+        assert!(result.stderr.is_empty(), "{source}: {result:?}");
+    }
+}
+
+#[test]
 fn subshell_chld_trap_runs_for_its_own_children() {
     let result = Command::new(WBASH)
         .args([
             "-c",
-            r#"(trap 'printf C' CHLD; value=$(printf x); printf '%s' "$value")"#,
+            r#"(set -m; trap 'printf C' CHLD; value=$(printf x); printf '%s' "$value")"#,
         ])
         .output()
         .unwrap();
@@ -11347,7 +11371,7 @@ fn chld_trap_runs_when_a_background_job_finishes() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
             "-c",
-            "trap 'printf caught > chld' CHLD\n(sleep 0.05) &\nsleep 0.2\ntest -f chld\ncat chld",
+            "set -m\ntrap 'printf caught > chld' CHLD\n(sleep 0.05) &\nsleep 0.2\ntest -f chld\ncat chld",
         ])
         .env_remove("BASH_ENV")
         .current_dir(directory.path())
@@ -11364,7 +11388,8 @@ fn chld_trap_runs_once_for_each_completed_background_job() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
             "-c",
-            r#"trap 'printf "chld:%s\n" "$?" >>chld' CHLD
+            r#"set -m
+trap 'printf "chld:%s\n" "$?" >>chld' CHLD
 (sleep 0.05) &
 (sleep 0.10) &
 (sleep 0.15) &
@@ -11388,7 +11413,7 @@ fn chld_trap_does_not_retrigger_for_its_own_foreground_children() {
         .env_remove("BASH_ENV")
         .args([
             "-c",
-            r#"trap '"$WBASH_PROBE" -c :; printf C' CHLD; "$WBASH_PROBE" -c :; :; :; printf done"#,
+            r#"set -m; trap '"$WBASH_PROBE" -c :; printf C' CHLD; "$WBASH_PROBE" -c :; :; :; printf done"#,
         ])
         .output()
         .unwrap();
@@ -11404,7 +11429,7 @@ fn chld_trap_runs_for_each_foreground_child_process() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
             "-c",
-            &format!("trap 'printf chld' CHLD\n'{binary}' -c :\n'{binary}' -c :"),
+            &format!("set -m\ntrap 'printf chld' CHLD\n'{binary}' -c :\n'{binary}' -c :"),
         ])
         .env_remove("BASH_ENV")
         .current_dir(directory.path())
@@ -11421,7 +11446,7 @@ fn chld_trap_runs_after_command_substitution_child_exits() {
     let result = Command::new(env!("CARGO_BIN_EXE_wbash"))
         .args([
             "-c",
-            "trap 'printf chld' CHLD\nvalue=$(printf x)\nprintf 'value:%s' \"$value\"",
+            "set -m\ntrap 'printf chld' CHLD\nvalue=$(printf x)\nprintf 'value:%s' \"$value\"",
         ])
         .env_remove("BASH_ENV")
         .current_dir(directory.path())

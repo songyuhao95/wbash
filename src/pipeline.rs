@@ -3553,11 +3553,12 @@ impl<'a> Session<'a> {
     }
 
     fn record_child_completion(&mut self) {
-        if self
-            .state
-            .traps
-            .get("CHLD")
-            .is_some_and(|action| !action.is_empty())
+        if self.state.set_option_enabled("monitor")
+            && self
+                .state
+                .traps
+                .get("CHLD")
+                .is_some_and(|action| !action.is_empty())
         {
             self.state.pending_signals.push(17);
         }

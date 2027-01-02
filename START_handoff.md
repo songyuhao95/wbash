@@ -26,9 +26,9 @@ wbash 是 Rust + Win32 实现的 Windows x64 原生 Shell，目标是成为 **GN
 ## 2. 当前状态
 
 - 正式通过组为 **79/79**。execscript 使用真实 Windows 执行 ACL、只读文件和发布工具路径映射；脚本及诊断路径存在平台适配。原始期望审计校验 execscript、nameref、new-exp 的归档夹具及允许的映射。
-- 本批保留函数失败时最后执行的命令供 ERR 的 BASH_COMMAND 使用，并隔离 DEBUG/ERR trap 自身的命令状态。新增普通、errtrace 和嵌套函数回归。
-- 当前发布包固定矩阵：`target/centos-err-final-2dc027d2cb574900b3615d9f5b00223e-{0,16,32,48,64}`，79 组双端零，P0-DATA/P0-END 完整。原始期望审计双端零：`target/centos-err-original-2dc027d2cb574900b3615d9f5b00223e`。
-- 本批定向测试、Windows 完整串行测试、fmt、Clippy、release、package、verify-package 133/133 和 OpenSSH SSH/SCP 验证通过。发布 wbash.exe SHA-256：`3974b79dbb705754994e830c1fd42ff38565906ba04a1f440ab03ffb60a26ea8`。长期目标仍未完成。
+- 本批依据 Bash jobs.c 和固定 CentOS 对照修正 CHLD trap 的 job_control 条件：非监控模式不因内部等待而触发，监控模式保留子进程事件。增加模式切换回归，并显式开启需要监控模式的测试。
+- 当前发布包固定矩阵：`target/centos-chld-final-8fdca6db2ff74e88b98a7b3e0437a03b-{0,16,32,48,64}`。其中 trap 参考端首次因调度差异 status=1，独立双端零报告为 `target/centos-chld-trap-8fdca6db2ff74e88b98a7b3e0437a03b-1`；所选 79 组双端零，P0-DATA/P0-END 完整。原始期望审计双端零：`target/centos-chld-original-8fdca6db2ff74e88b98a7b3e0437a03b`。
+- 本批定向测试、Windows 完整串行测试（entry 563、interactive 70）、fmt、Clippy、release、package、verify-package 133/133 和 OpenSSH SSH/SCP 验证通过。发布 wbash.exe SHA-256：`f4da7d80714839d2215f97f109672c36329404a845905dc5c9470a1c0428bfb2`。长期目标仍未完成。
 
 ### 当前实现亮点
 
